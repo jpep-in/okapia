@@ -177,7 +177,11 @@ PPCFLAGS  = $(OPTIMIZE) -g -std=gnu++14 -w \
             -I. -I$(CIRCLE)/sheepshaver -I$(CIRCLE) -I$(COMMON) -I$(FIRMWARE) \
             -I$(CHOST)/firmware -I$(KERNEL) -I$(GEN) -I$(CPUGEN) -I$(LIBHFS) \
             -I$(SS)/include -I$(SS)/Unix -I$(SS)/CrossPlatform \
-            -I$(KPX)/include -I$(KPX)/src $(SDL_CFLAGS)
+            -I$(KPX)/include -I$(KPX)/src $(SDL_CFLAGS) $(PPCEXTRA)
+# PPCEXTRA: switches for the PowerPC objects alone, kpx's among them since
+# patches/macemu/0016, e.g. PPCEXTRA=-DPPC_FLIGHT_RECORDER=2 or
+# -DPPC_DECODE_CACHE=0. A change of value needs a clean OUT.
+PPCEXTRA ?=
 PPC_CORE  = $(filter-out $(SS)/bincue.cpp,$(wildcard $(SS)/*.cpp))
 PPC_CPU   = $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
             $(KPX)/src/cpu/ppc/ppc-cpu.cpp $(KPX)/src/cpu/ppc/ppc-decode.cpp \
@@ -238,6 +242,12 @@ define ppccompile
 endef
 $(PPCOBJ)/up_%.o: $(SS)/%.cpp | $(PPCOBJ) $(STR_IDS) $(KEYCODES_H) $(MACROMAN_H)
 	$(ppccompile)
+# kpx's handler table, generated from its decoder (scripts/gen-ppc-exec.sh) and
+# made again when the decoder changes, as the kernel's Makefile does.
+$(CPUGEN)/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl
+	@$(ROOT)/scripts/gen-ppc-exec.sh
+$(PPCOBJ)/cpu_ppc-execute.o: $(CPUGEN)/ppc-execute-impl.cpp
+
 $(PPCOBJ)/cpu_%.o: $(KPX)/src/mathlib/%.cpp | $(PPCOBJ)
 	$(ppccompile)
 $(PPCOBJ)/cpu_%.o: $(KPX)/src/cpu/ppc/%.cpp | $(PPCOBJ)

@@ -446,8 +446,13 @@ ENGINE_WRAPS = --wrap=_Z11extfs_writeiPvm --wrap=_Z6EmulOptP13M68kRegisters \
 # functions at link time rather than patching external/ (docs/contributing/build.md). Circle
 # invokes ld directly, so these are bare --wrap, not -Wl,--wrap. The symbols are
 # Sys_read(void*, void*, loff_t, size_t) and Exception(int, uaecptr), mangled.
+# They are the 68k engine's alone: its trace sources define the wrappers
+# (TRACE_SRCS), and a --wrap on the PowerPC partial link, which defines none,
+# would bind that half's Sys_read and Sys_write to the 68k's wrapper and the
+# 68k's copy of sys_unix.cpp. The merge refuses such a link (check-wraps.sh).
+ENGINE68K_WRAPS =
 ifeq ($(OKAPIA_TRACE),1)
-ENGINE_WRAPS += --wrap=_Z8Sys_readPvS_lm --wrap=_Z9Sys_writePvS_lm --wrap=_Z9Exceptionij \
+ENGINE68K_WRAPS += --wrap=_Z8Sys_readPvS_lm --wrap=_Z9Sys_writePvS_lm --wrap=_Z9Exceptionij \
                 --wrap=_Z9op_illg_1j --wrap=_Z16fpuop_arithmeticjj \
                 --wrap=_Z9fpuop_bccjjj --wrap=_Z10fpuop_dbccjj --wrap=_Z9fpuop_sccjj
 # One compare per guest memory access, naming the guest address of a stray one
@@ -575,6 +580,13 @@ $(CPUEMU_NF_OBJS): $(OBJ)/cpuemu%_nf.o: $(CPUGEN)/cpuemu.cpp | $(OBJ)
 	@printf '  CC    cpuemu part %s, no flags\n' "$*"
 	@$(CPP) $(CPPFLAGS) $(EMU_FLAGS) -DPART_$* -DNOFLAGS -MMD -MP -c -o $@ $<
 
+# kpx's handler table is generated from its decoder (scripts/gen-ppc-exec.sh)
+# and made again when the decoder changes: a form whose handler changed has no
+# instantiation in an old table, and the link fails on it.
+$(GEN)/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl
+	@../../scripts/gen-ppc-exec.sh
+$(OBJ)/ppc-execute.o: $(GEN)/ppc-execute-impl.cpp
+
 $(COMPEMU_OBJS): $(OBJ)/compemu%.o: $(CPUGEN)/compemu.cpp | $(OBJ)
 	@printf '  CC    compemu part %s\n' "$*"
 	@$(CPP) $(CPPFLAGS) $(EMU_FLAGS) -DPART_$* -MMD -MP -c -o $@ $<
@@ -667,9 +679,10 @@ okapia: patches-check
 
 merge: $(SHARED_OBJS)
 	@printf '  LD -r  emu-basilisk\n'
-	@$(LD) -r $(ENGINE_WRAPS) -o engine-68k.o emu-basilisk/*.o
+	@$(LD) -r $(ENGINE_WRAPS) $(ENGINE68K_WRAPS) -o engine-68k.o emu-basilisk/*.o
 	@printf '  LD -r  emu-sheepshaver\n'
 	@$(LD) -r $(ENGINE_WRAPS) -o engine-ppc.o emu-sheepshaver/*.o
+	@../../scripts/check-wraps.sh $(PREFIX)nm engine-68k.o engine-ppc.o
 	@printf '  RENAME engine-ppc.o\n'
 	@{ $(PREFIX)nm --defined-only --extern-only engine-ppc.o | awk '$$3 != "" { print $$3 }'; \
 	   $(PREFIX)nm -u engine-ppc.o | awk '$$2 ~ /^__real_/ { print $$2 }'; } \

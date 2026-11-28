@@ -72,8 +72,12 @@ SOURCES=(
 )
 
 # ppc-execute.cpp includes a table generated from the decode file, so it has to
-# exist before anything asks whether that file compiles.
-if [ ! -s "${REPO_ROOT}/build/generated/ppc-execute-impl.cpp" ]; then
+# exist before anything asks whether that file compiles, and be made again when
+# the decode file changes: a form whose handler changed has no instantiation in
+# an old table, and the link fails on it.
+IMPL="${REPO_ROOT}/build/generated/ppc-execute-impl.cpp"
+DECODE="${REPO_ROOT}/external/macemu/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp"
+if [ ! -s "${IMPL}" ] || [ "${DECODE}" -nt "${IMPL}" ]; then
     "${REPO_ROOT}/scripts/gen-ppc-exec.sh"
 fi
 FLAGS+=(-I"${REPO_ROOT}/build/generated")

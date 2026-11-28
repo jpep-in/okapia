@@ -183,7 +183,9 @@ Plus `DIRECT_ADDRESSING_GUARD` (stray guest addresses, `patches/macemu/0007`), `
 and the digest of `src/common/fpu_selftest.h`, which must match `tests/host/check_fpu`'s), `SOUND_SELFTEST` and
 `NET_SELFTEST` ([QEMU network](#qemu-network)).
 Only calls crossing a translation unit are wrapped, and the wraps must be on the engine's partial link
-([Build](build.md)).
+([Build](build.md)). These are the 68k engine's (`ENGINE68K_WRAPS`): the merge runs `scripts/check-wraps.sh`, which
+refuses a half that calls a wrapper it does not define, as the PowerPC half did with `Sys_read` and `Sys_write`
+before 2026-11-28.
 
 ### GDB and hardware debugging
 
