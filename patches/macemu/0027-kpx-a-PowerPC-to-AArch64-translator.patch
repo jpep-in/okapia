@@ -96,6 +96,13 @@ most, every other form staying a call to its handler:
   and the access resumes at the offset it gives, the flags and every
   caller-saved register kept. The fast path is used only when the block
   lies above the zero page and below both Kernel Data windows.
+- lmw, stmw (one range check for the whole run, then LDR/STR and REV
+  per register) and dcbz (two STP of xzr on the aligned line): when
+  the range is not all in the block, a stub runs the form through its
+  handler and the block resumes after it, CR made whole before;
+- lwarx and stwcx.: the interpreter's reservation in regs, stwcx.
+  storing only while it is valid and on the same EA, CR0 written
+  without flags;
 
 Blocks reach each other without the loop:
 
@@ -372,7 +379,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2355 @@
+@@ -0,0 +1,2482 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -749,6 +756,8 @@ new file mode 100644
 +const uint32 OFF_SPCFLAGS = offsetof(powerpc_registers, spcflags);
 +const uint32 OFF_LR = offsetof(powerpc_registers, lr);
 +const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
++const uint32 OFF_RESERVE_VALID = offsetof(powerpc_registers, reserve_valid);
++const uint32 OFF_RESERVE_ADDR = offsetof(powerpc_registers, reserve_addr);
 +// powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
 +// order (ppc_jit_arm64_init checks it)
 +const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
@@ -1193,18 +1202,20 @@ new file mode 100644
 +const unsigned MAX_INSNS = 64;
 +// Room, in words, kept for one instruction, for each exit stub still to come,
 +// and for the block's end. Nothing is checked while one instruction is emitted.
-+const size_t INSN_MAX_WORDS = 64;
++const size_t INSN_MAX_WORDS = 128;			// lmw r0: 92
 +const size_t STUB_MAX_WORDS = 32;
 +const size_t TAIL_WORDS = 64;
 +const unsigned MAX_STUBS = 2 * MAX_INSNS;
 +
 +// Code emitted out of line, after the block's end
-+enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE };
++enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE, STUB_HANDLER };
 +struct stub_t {
 +	int kind;
 +	uint32 *branch;			// the branch to it, to be fixed
 +	bool tbz;				// that branch is a TBZ/TBNZ (14-bit offset)
-+	uint32 *back;			// STUB_MEM: where the access resumes
++	uint32 *back;			// STUB_MEM, STUB_HANDLER: where the block resumes
++	uint32 opcode;			// STUB_HANDLER: the form, through its handler
++	const instr_info_t *ii;
 +	uint32 target;			// STUB_EXIT: the guest PC; STUB_LEAVE: the fields, a bit per GPR
 +	uint32 from;			// the branch's own PC
 +	int lazy;				// the CR field still in NZCV there, or -1
@@ -1998,6 +2009,70 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
++// x16 = EA - gGuestLow for EA in w0, and a branch to a stub that runs the
++// form through its handler unless the bytes [EA, EA + len) all lie in the
++// block (EA below gGuestLow wraps to a large x16). Then x17 = the host
++// address of EA. The stub's `back` is set by the caller.
++stub_t *emit_range_check(uint32 len, uint32 opcode)
++{
++	MOV_wimm(IP1, guest_low());
++	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
++	ADD_xi(IP1, IP0, len - 1);
++	addsub_reg(true, true, false, IP1, IP1, X_SIZE);	// negative when the last byte is inside
++	stub_t *t = add_stub(STUB_HANDLER, TBZ_fwd(false, IP1, 63), true);
++	t->opcode = opcode;
++	t->ii = ppc_jit_access::decode(cx.cpu, opcode);
++	addsub_reg(true, false, false, IP1, X_BASE, IP0);	// x17 = host address
++	return t;
++}
++
++// lmw, stmw: rD..r31 from or to EA (execute_loadstore_multiple), one range
++// check for the whole run, the handler when it fails (a bank, a stray)
++int translate_multiple(uint32 op, bool load)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const int32 d = (int16)(op & 0xffff);
++	materialise();
++	if (ra == 0) MOV_wimm(0, d);
++	else ADD_wimm(0, rget(ra, 1), d);
++	stub_t *t = emit_range_check(4 * (32 - rd), op);
++	for (int r = rd; r < 32; r++) {
++		const uint32 off = 4 * (r - rd);
++		if (load) {
++			const int h = host_of[r] >= 0 ? host_of[r] : 3;
++			LDR_wi(h, IP1, off);
++			REV_w(h, h);
++			if (host_of[r] < 0)
++				STR_wi(3, X_REGS, gpr_off(r));
++		} else {
++			REV_w(3, rget(r, 3));
++			STR_wi(3, IP1, off);
++		}
++	}
++	t->back = code_ptr;
++	return T_NEXT;
++}
++
++// dcbz: the 32 bytes at EA & ~31 zeroed, as vm_memset does
++int translate_dcbz(uint32 op)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	const int ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	materialise();
++	const int b = rget(rb, 2);
++	if (ra == 0) MOV_ww(0, b);
++	else addsub_reg(false, false, false, 0, rget(ra, 1), b);
++	logic_wimm(0, 0, 0, ~31u);
++	stub_t *t = emit_range_check(32, op);
++	STP_x(XZR, XZR, IP1, 0);
++	STP_x(XZR, XZR, IP1, 16);
++	t->back = code_ptr;
++	return T_NEXT;
++}
++
 +// Loads and stores, D-form and X-form: EA in w0, then x16 = EA - gGuestLow
 +// checked against gGuestSize with no flag set, and the access at X_BASE + x16.
 +// Outside the block, the cold thunk gives x16 the offset vm.hpp's routing
@@ -2047,6 +2122,51 @@ new file mode 100644
 +		MOV_ww(a, 0);
 +		rput(ra, a);
 +	}
++	return T_NEXT;
++}
++
++// lwarx and stwcx. keep the interpreter's reservation in regs (one CPU: no
++// reserve_data). lwarx: the load, then the reservation on its EA. stwcx.:
++// the store only while the reservation is valid and on the same EA; the
++// reservation is cleared either way; CR0 = EQ if stored, and SO. No flag is
++// set, so a lazy field other than CR0 stays in NZCV; a lazy CR0 is replaced.
++int translate_lwarx(uint32 op)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	translate_mem(op, M_LWZ, false, true);	// w0 keeps the EA
++	STR_wi(0, X_REGS, OFF_RESERVE_ADDR);
++	movw(2, false, 3, 1, 0);
++	STR_wi(3, X_REGS, OFF_RESERVE_VALID);
++	return T_NEXT;
++}
++
++int translate_stwcx(uint32 op)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	const int ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	if (cx.lazy == 0)
++		cx.lazy = -1;
++	const int b = rget(rb, 2);
++	if (ra == 0) MOV_ww(0, b);
++	else addsub_reg(false, false, false, 0, rget(ra, 1), b);
++	LDR_wi(3, X_REGS, OFF_RESERVE_VALID);
++	uint32 *invalid = CBZ_w_fwd(3);
++	STR_wi(XZR, X_REGS, OFF_RESERVE_VALID);
++	LDR_wi(4, X_REGS, OFF_RESERVE_ADDR);
++	logic_reg(false, 2, false, 4, 4, 0);
++	uint32 *other = CBNZ_w_fwd(4);
++	translate_mem(op, M_STW, false, true);
++	movw(2, false, 3, 2, 0);				// EQ
++	uint32 *done = B_fwd();
++	fix19(invalid, code_ptr);
++	fix19(other, code_ptr);
++	MOV_ww(3, XZR);
++	fix26(done, code_ptr);
++	LDRB_wi(4, X_REGS, OFF_XER_SO);
++	logic_reg(false, 1, false, 3, 3, 4);
++	BFI_w(W_CR, 3, 28, 4);
 +	return T_NEXT;
 +}
 +
@@ -2138,6 +2258,9 @@ new file mode 100644
 +		case 790: return translate_mem(op, M_LHBR, false, true);	// lhbrx
 +		case 662: return translate_mem(op, M_STWBR, false, true);	// stwbrx
 +		case 918: return translate_mem(op, M_STHBR, false, true);	// sthbrx
++		case 1014: return translate_dcbz(op);
++		case 20: return translate_lwarx(op);
++		case 150: return translate_stwcx(op);
 +		case 19: return translate_mfcr(op);
 +		case 144: return translate_mtcrf(op);
 +		case 598: case 854:								// sync, eieio
@@ -2174,6 +2297,8 @@ new file mode 100644
 +	case 43: return translate_mem(op, M_LHA, true);
 +	case 44: return translate_mem(op, M_STH, false);
 +	case 45: return translate_mem(op, M_STH, true);
++	case 46: return translate_multiple(op, true);			// lmw
++	case 47: return translate_multiple(op, false);			// stmw
 +	}
 +	return T_NONE;
 +}
@@ -2207,6 +2332,15 @@ new file mode 100644
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
 +			emit_exit_static(t.target, t.from, CHAIN_STUB);
++			break;
++		case STUB_HANDLER:
++			// The form whose fast path did not hold, through its handler (CR
++			// was made whole before it, so nothing is lazy on either path)
++			MOV_wimm(0, t.from);
++			MOV_wimm(1, t.opcode);
++			MOV_ximm(2, (uintptr)t.ii->execute.ptr());
++			BL_to(handler_thunk);
++			B_to(t.back);
 +			break;
 +		case STUB_LEAVE:
 +			// The handler left spcflags set: the file gets the kept pinned

@@ -196,6 +196,7 @@ setting from `SPVolCtl` — see [Input](input.md).
     - [x] Sign extension, `cntlzw`, `andc`/`orc`/`eqv`/`nand`/`nor`: 7.28× and 7.76× (2026-11-28)
     - [x] `rlwimi`, `rlwnm`: 7.47× and 7.94× (2026-11-28)
     - [x] The condition register's moves and logic, kpx's nops (`sync`, `eieio`, `dcb*`): 7.71× and 8.03× (2026-11-28)
+    - [x] `lmw`, `stmw`, `dcbz`, `lwarx`, `stwcx.`: 8.34× and 8.99× (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep

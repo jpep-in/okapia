@@ -1064,6 +1064,12 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   `dcbtst`, `dcbst`, `dcbf`, `dcbi`): `mfcr`, `mcrf` and the CR logic make CR whole first; `mtcrf` writes under its
   field mask and forgets a lazy field it replaces, keeping any other in NZCV (a mutant forgetting it always fails 136
   vectors); the nops emit nothing (`sync` was 0.24 G calls on 8.6). 32,516 vectors. All 7.71× and 8.03×; Toolbox 9.10× and 8.62×, QuickDraw 8.73× and 9.11×.
+- **`lmw`, `stmw`, `dcbz`, `lwarx`, `stwcx.`**: one range check for a whole run or line (`x16 + len − 1` against
+  gGuestSize, no flag), then the accesses at fixed offsets from its host address; when it fails (a bank, a stray, the
+  block's end), a stub calls the form's handler and the block resumes after it, CR having been made whole before (a
+  mutant whose stub skips the handler fails 49 vectors). `lwarx`/`stwcx.` keep kpx's reservation in regs
+  (`reserve_valid`, `reserve_addr`; one CPU), `stwcx.` writing CR0 without flags. `INSN_MAX_WORDS` 128 (`lmw r0`:
+  92 words). 32,606 vectors. All 8.34× and 8.99×; QuickDraw 9.72× and 11.1×, Color QuickDraw 9.57× and 10.3×, Toolbox 9.80× and 9.51×.
 
 #### Integer forms where AArch64 and kpx disagree
 
