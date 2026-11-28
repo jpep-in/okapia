@@ -166,10 +166,10 @@ failing copy is kept. Given an image (`qemu/sd-contents/boot71.img`), it builds 
 The structure is judged by a full `fsck_hfs -n`, whose findings are compared with the same check of the volume
 before the run: Mac OS leaves non-zero reserved catalog fields and unerased freed B-tree nodes on healthy volumes.
 The MDB's file and folder counts (`drFilCnt`, `drDirCnt`, `drNmRtDirs`), which libhfs's scavenge does not recount,
-are reported as minor and do not fail the verdict; a stale next catalog ID (`drNxtCNID`) does, unless the volume is
-still marked in use for Mac OS to check. In use means drAtrb bit 8 clear **or bit 11 set**: Mac OS 7.6 and later set
-bit 11 on the boot volume while mounted and leave bit 8 alone. Bit 8 still clear after the repair fails the verdict;
-bit 11 alone, with nothing structural, passes it as a volume left to Mac OS's own mount check (below). Until
+are reported as minor and do not fail the verdict; a stale next catalog ID (`drNxtCNID`) always does. In use means
+drAtrb bit 8 clear **or bit 11 set**: Mac OS 7.6 and later set bit 11 on the boot volume while mounted and leave bit 8
+alone. A volume left in use that nothing scavenged fails the verdict; bit 11 still set after the scavenge, with
+nothing structural, passes it, since Mac OS clears it itself (below). Until
 2026-11-28 the check was `fsck_hfs -q`, which reads the clean flag and nothing else, so the earlier "verified on
 System 7.1 and 7.6" said only that bit 8 was set.
 
@@ -188,14 +188,15 @@ System 7.1 and 7.6" said only that bit 8 was set.
       QEMU on a 7.6 volume marked in use and started on SheepShaver (2026-09-15)
 - [x] Images read past 2 GiB, up to FAT32's 4 GiB − 1: `patches/circle-stdlib/0002`, `check-large-volume.sh`
       (2026-09-15)
-- [ ] **The repair reads bit 8 only** (`hfs_volume_okapia.cpp`, `kUnmounted`): a 7.6 or later boot volume left by a
-      pulled plug is `0900`, reported clean by the inventory and handed to the Mac unscavenged. Measured on 7.6.1
-      under QEMU with the PowerPC engine and `jitppc true` (2026-11-28): after a SIGKILL during OkapiaBench,
-      `0900` and a stale MDB (counts and `drNxtCNID`), nothing else new; three folders made, the plug pulled
-      (`drNxtCNID` stale), the next boot handed it over unscavenged, three more folders made and Shut Down: `0100`
-      and a structure equal to the clean volume's, so Mac OS 7.6.1 rebuilt the MDB at mount and gave no ID twice.
-      Whether Okapia should scavenge such a volume anyway (and clear bit 11 with bit 8, which libhfs does not) is
-      open. On 7.5.5 (68k) the scavenge rebuilds `drNxtCNID` and leaves the counts stale
+- [x] **A volume Mac OS 7.6 and later left in use is scavenged** (2026-11-28). The repair read drAtrb bit 8 only, and
+      libhfs scavenged only without it, so a boot volume left at `0900` by a pulled plug (bit 11 set, bit 8 alone)
+      was reported clean and handed to the Mac unscavenged, its MDB stale (counts and `drNxtCNID`). Mac OS 7.6.1
+      rebuilt it at mount when measured, but the repair no longer leaves that to it: in use is bit 8 clear or bit 11
+      set (`hfs_volume_okapia.cpp`), and `patches/hfsutils/0001` scavenges either. Bit 11 is left set, so Mac OS's
+      own check at mount still runs and clears it at its next Shut Down; until then the volume reads in use and a
+      new start scavenges it again. `check_platform` makes such a volume and fails without the patch. `run-test.sh`,
+      7.6.1 on the PowerPC engine killed after 150 s: `0900` with a stale `drNxtCNID`, scavenged, only the stale
+      counts left (minor), OK. On 7.5.5 (68k) the scavenge rebuilds `drNxtCNID` and leaves the counts stale too
 - [ ] Repair dialog instead of a silent scavenge — tracked in [Boot menu](boot-menu.md)
 - [ ] Error cases never exercised: full card, a write error from the SD layer, a read-only image, removal
       mid-write, shutdown during a write — each owes a test

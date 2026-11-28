@@ -963,7 +963,8 @@ ROM's `SynchIdleTime` patch logs `Macintosh idle` on this engine too, about 22 s
 `jitppc true`), and `run-test.sh` judging a PowerPC card or image (`OKAPIA_ENGINE=powerpc`), its verdict now a full
 `fsck_hfs` against the volume before the run, with drAtrb bit 11 read as in use. 7.6.1 with `jitppc true` killed
 after 150 s: OK, no structural damage, the volume left in use by bit 11 with a stale MDB for Mac OS's own mount
-check, which rebuilt it when measured ([Storage](../../topics/storage.md#status): the repair reads bit 8 only). `JIT_PPC_SELFTEST` (`OKAPIA_JIT_PPC_SELFTEST=1` or the trace build) runs the translator once
+check, which rebuilt it when measured; the repair read bit 8 only, and since `patches/hfsutils/0001` scavenges a
+`0900` volume too ([Storage](../../topics/storage.md#status)). `JIT_PPC_SELFTEST` (`OKAPIA_JIT_PPC_SELFTEST=1` or the trace build) runs the translator once
 through `call_macos5` before the Macintosh: `self-test PASS: loop 370 (want 370), marked 410 (want 410), re-emitted
 1111 2222 3333`, the counters moved (`in_place=2`), the heap unchanged. Five in-place restarts of 7.6.1 from the
 Finder with `jitppc true`, driven through the monitor on a card without OkapiaBench: 605,151 KB free after the

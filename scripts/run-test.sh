@@ -183,10 +183,9 @@ fsck_findings() {
 # nothing is read through them. A freed B-tree node not erased and non-zero
 # reserved catalog fields: what Mac OS itself leaves on a healthy volume.
 MINOR_FINDINGS='^(Master Directory Block needs minor repair|invalid MDB (drNmRtDirs|drFilCnt|drDirCnt|drNmFls)|Unused node is not erased|Reserved fields in the catalog record have incorrect data)$'
-# The next catalog ID as well, but only on a volume still marked in use, which
-# Mac OS checks when it mounts it: on one marked clean, a stale drNxtCNID is
-# the next file created with an ID already taken.
-INUSE_FINDINGS='^invalid MDB drNxtCNID$'
+# Never the next catalog ID: a stale drNxtCNID is the next file created with an
+# ID already taken, and the scavenge sets it right on a volume left at 0000 or,
+# since patches/hfsutils/0001, at 0900.
 
 
 # The baseline, from the volume before the run: the image given, or the boot
@@ -265,8 +264,7 @@ inspect_card() {
         VOL_NEW="$(comm -13 <(printf '%s\n' "$BASELINE") <(fsck_findings "$IMAGE_DEV") | sed '/^$/d')"
         if [ -z "$VOL_NEW" ]; then
             VOL_FSCK="ok"
-        elif [ -z "$(printf '%s\n' "$VOL_NEW" | grep -vE "$MINOR_FINDINGS" \
-                     | { [ "$VOL_INUSE" = "no" ] && cat || grep -vE "$INUSE_FINDINGS"; } || true)" ]; then
+        elif [ -z "$(printf '%s\n' "$VOL_NEW" | grep -vE "$MINOR_FINDINGS" || true)" ]; then
             VOL_FSCK="minor"
         else
             VOL_FSCK="bad"
@@ -316,11 +314,14 @@ wait $RPID 2>/dev/null || true
 RESULT=0
 if grep -q "repaired and marked clean" "$RECOVER_LOG" 2>/dev/null; then
     echo "recovery  : the volume was scavenged and remounted clean"
+elif grep -q "repaired, still marked inconsistent" "$RECOVER_LOG" 2>/dev/null; then
+    echo "recovery  : the volume was scavenged; bit 11 is left for Mac OS's own check at mount"
 elif grep -q "marked in use" "$RECOVER_LOG" 2>/dev/null; then
     echo "recovery  : FAILED — the volume stayed dirty" >&2
     RESULT=1
-elif [ "$KILL_INUSE" = "bit11" ]; then
-    echo "recovery  : nothing scavenged: the repair reads bit 8, which Mac OS 7.6+ leaves set (bit 11 says in use)"
+elif [ "$KILL_INUSE" != "no" ]; then
+    echo "recovery  : FAILED — the volume was left in use (flag after the kill) and nothing scavenged it" >&2
+    RESULT=1
 else
     echo "recovery  : nothing to repair (the guest never dirtied the volume)"
 fi
@@ -359,12 +360,11 @@ elif [ "$RESULT" -eq 0 ]; then
     NOTE=""; [ "$BOOTED" = "untimed" ] && NOTE=" (boot not timed: no idle patch)"
     [ "$VOL_FSCK" = "minor" ] && NOTE="${NOTE} (minor findings only: stale MDB counts, which the scavenge does not recount, or what Mac OS leaves itself)"
     if [ "$VOL_INUSE" = "bit11" ]; then
-        # Bit 8 set and bit 11 set: Okapia's repair reads bit 8 and passed it
-        # on; Mac OS 7.6 and later check such a boot volume when they mount it.
-        # Measured on 7.6.1 (docs/topics/storage.md): a stale drNxtCNID handed
-        # over this way was rebuilt, and the folders made next were sound.
-        echo "VERDICT   : OK — no structural damage; the volume is left in use (bit 11) for Mac OS's own"
-        echo "            mount check, which Okapia's repair does not replace${NOTE}"
+        # Bit 8 set and bit 11 set: scavenged (patches/hfsutils/0001), bit 11
+        # left as it was, so Mac OS 7.6 and later check the volume at mount
+        # as well (docs/topics/storage.md).
+        echo "VERDICT   : OK — scavenged, no structural damage; bit 11 is left for Mac OS's own"
+        echo "            mount check as well${NOTE}"
     else
         echo "VERDICT   : OK — a hard kill costs nothing the repair cannot undo${NOTE}"
     fi

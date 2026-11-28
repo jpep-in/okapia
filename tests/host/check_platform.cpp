@@ -32,6 +32,10 @@
 #include "prefs.h"
 #include "rom_chime.h"
 
+extern "C" {
+#include "hfs.h"
+}
+
 // prefs_okapia.cpp. Declared here rather than in a header of its own: it has
 // exactly one caller in the kernel, SavePrefs(), a few lines below it.
 extern unsigned PrefsCollectUnknown (const char *pPath, char *pBuffer, size_t nSize,
@@ -735,6 +739,85 @@ int main (void)
         // Refused, and the volume from before is still there.
         Expect (HfsDescribe (pPath, &Info) && strcmp (Info.Name, "Macintosh HD") == 0,
                 "and a refusal does not destroy the volume that was there");
+        unlink (pPath);
+    }
+
+    // What a pulled plug under Mac OS 7.6 and later leaves, measured on 7.6.1
+    // (docs/topics/storage.md): drAtrb 0900, bit 8 still set and bit 11 saying
+    // in use, and an MDB older than the catalog, its next catalog ID among them.
+    // Read as clean, it went to the Mac unscavenged; the next folder made would
+    // have taken an ID already in the catalog.
+    printf ("\na volume Mac OS 7.6 left in use\n");
+    {
+        const char *pPath = "/tmp/okapia-check-bit11.image";
+        const unsigned long nBytes = 20UL * 1024 * 1024;
+        enum { kAtrb = 1024 + 0x0A, kNxtCNID = 1024 + 0x1E };
+
+        unlink (pPath);
+        int nFD = open (pPath, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        Expect (nFD >= 0 && ftruncate (nFD, (off_t) nBytes) == 0, "a 20 MB file");
+        if (nFD >= 0)
+        {
+            close (nFD);
+        }
+        Expect (HfsFormat (pPath, "Macintosh HD"), "formatted");
+
+        // The MDB as it was before three folders were made: what the disk
+        // holds when the plug is pulled before Mac OS writes it again
+        uint8_t Before[4];
+        nFD = open (pPath, O_RDWR);
+        Expect (nFD >= 0 && pread (nFD, Before, 4, kNxtCNID) == 4, "the next catalog ID read");
+        if (nFD >= 0)
+        {
+            close (nFD);
+        }
+        hfsvol *pVolume = hfs_mount (pPath, 0, HFS_MODE_RDWR);
+        Expect (pVolume != 0 && hfs_mkdir (pVolume, ":A") == 0 && hfs_mkdir (pVolume, ":B") == 0
+                && hfs_mkdir (pVolume, ":C") == 0 && hfs_umount (pVolume) == 0,
+                "three folders made, the volume unmounted cleanly");
+
+        const uint8_t Atrb[2] = {0x09, 0x00};
+        nFD = open (pPath, O_RDWR);
+        Expect (nFD >= 0 && pwrite (nFD, Atrb, 2, kAtrb) == 2 && pwrite (nFD, Before, 4, kNxtCNID) == 4,
+                "drAtrb set to 0900 and the next catalog ID put back");
+        if (nFD >= 0)
+        {
+            close (nFD);
+        }
+
+        Expect (!HfsInspect (pPath), "0900 reads as in use, not clean");
+        THfsVolumeInfo Info;
+        Expect (HfsDescribe (pPath, &Info) && !Info.bClean, "and the inventory says so");
+        Expect (HfsRepair (pPath), "the repair mounts and unmounts it");
+
+        uint8_t After[6];
+        nFD = open (pPath, O_RDONLY);
+        Expect (nFD >= 0 && pread (nFD, After, 2, kAtrb) == 2 && pread (nFD, After + 2, 4, kNxtCNID) == 4,
+                "the MDB read back");
+        if (nFD >= 0)
+        {
+            close (nFD);
+        }
+        const unsigned nAtrb = (After[0] << 8) | After[1];
+        const unsigned long nOld = ((unsigned long) Before[0] << 24) | (Before[1] << 16) | (Before[2] << 8) | Before[3];
+        const unsigned long nNew = ((unsigned long) After[2] << 24) | (After[3] << 16) | (After[4] << 8) | After[5];
+        Expect (nNew == nOld + 3, "scavenged: the next catalog ID is past the three folders");
+        Expect ((nAtrb & 0x0100) != 0 && (nAtrb & 0x0800) != 0,
+                "bit 8 set, bit 11 left for Mac OS's own check at mount");
+
+        // The scavenge marks nothing clean: a later start scavenges again
+        // until Mac OS shuts the volume down and clears bit 11 itself
+        Expect (!HfsInspect (pPath), "still read as in use after the repair");
+
+        // A clean one is left alone
+        const uint8_t Clean[2] = {0x01, 0x00};
+        nFD = open (pPath, O_RDWR);
+        Expect (nFD >= 0 && pwrite (nFD, Clean, 2, kAtrb) == 2, "drAtrb set to 0100");
+        if (nFD >= 0)
+        {
+            close (nFD);
+        }
+        Expect (HfsInspect (pPath), "0100 reads as clean");
         unlink (pPath);
     }
 

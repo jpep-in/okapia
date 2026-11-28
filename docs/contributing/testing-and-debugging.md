@@ -242,7 +242,7 @@ the emulator quitting by itself.
   volume (non-zero reserved catalog fields, freed B-tree nodes not erased): compare with the volume before the run.
 - **Mac OS 7.6 and later mark the boot volume in use with drAtrb bit 11 and leave bit 8 set** (TN1150's
   `kHFSBootVolumeInconsistentBit`): `0900` after a pulled plug is a volume in use, which a test reading bit 8 alone
-  calls clean.
+  calls clean. The repair read bit 8 alone too, and libhfs scavenged only without it, until `patches/hfsutils/0001`.
 - **`timeout` and backgrounding**: a session killed by anything but Shut Down is a pulled plug; use `run-test.sh`,
   which works on a copy.
 
