@@ -346,7 +346,12 @@ the host and the menu stay undefined and meet the shared objects at the final li
 - **The translator**: on an arm64 host the 68k→AArch64 translator is built in (`OKAPIA_JIT_ARM64 ?= 1`), with
   patch 0012's own `MAP_JIT` memory. The `jit` preference decides whether a Macintosh uses it; the log says
   *Translator running*.
-- **The 68k opcode tables** are the kernel's, in `build/generated/`, from `scripts/gen-cpu.sh`.
+- **The 68k opcode tables** are the kernel's, in `build/generated/`, from `scripts/gen-cpu.sh`. kpx's handler table
+  (`ppc-execute-impl.cpp`) is there too, made again by `scripts/gen-ppc-exec.sh` whenever `ppc-decode.cpp` changes.
+- **`PPCEXTRA`**: switches for the PowerPC objects alone, kpx's among them since `patches/macemu/0016`
+  (`PPCEXTRA=-DPPC_FLIGHT_RECORDER=2`, `-DPPC_DECODE_CACHE=0`). Objects do not depend on it: build into a clean `OUT`.
+- **`OUT`**: where objects and the binary go (default `build/desktop`); a separate one keeps a measured binary away
+  from other sessions' builds.
 
 ## Status
 
