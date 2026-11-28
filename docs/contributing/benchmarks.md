@@ -522,6 +522,23 @@ runs, changed from one call to the next (fixed since, [Pitfalls](#pitfalls)). At
   seconds on the interpreted PowerPC and tens of seconds under the double emulation. A Pi's interpreter or a period
   machine will take an hour or more.
 
+### OkapiaBench 2, the PowerPC engine interpreted, on the M3 (2026-11-28)
+
+The reference for the PowerPC translator ([plan](../notes/research/jit-ppc.md#decisions-of-2026-11-28)): desktop
+Okapia headless on an Apple M3 at rest, `run.py okapia --engine powerpc --shutdown`, the Power Macintosh 9500 ROM,
+interpreter with `patches/macemu/0016`–`0026`. OkapiaBench built here with Retro68 (GCC 16.1) and `-DSHUTDOWN`,
+sha256 `0e655fad20fb455b2e5a8ce51770ac8b05b90de99a632d6399e97df2b3f0a16f`; result files and JSON kept locally in
+`build/okapiabench/reference-m3-2026-11-28/`.
+
+| System | Screen | Tests | Time of tests | Wall | Header |
+|---|---|---|---|---|---|
+| 7.6.1 | 640×480×8 | 96 | 279.4 s | 289.7 s, Shut Down | `cput 0000010c`, `ppcf none` |
+| 8.6 (French) | 1280×800×8 | 96 | 458.7 s | 479.1 s, Shut Down | `cput 0000010c`, `ppcf none` |
+
+Against the M4 of 2026-11-27 (269 s and 414 s) these are another host and another OkapiaBench build; they are compared
+with nothing but runs on this M3 with this binary. The checks of the first full run of the fixed interpreter (the
+M4's binary, `63dec63c…`) equal those of the run before the fixes, all 96.
+
 ## Status
 
 - [x] First QEMU baseline (2026-08-27)

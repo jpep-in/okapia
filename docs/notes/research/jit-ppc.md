@@ -67,7 +67,7 @@
 | [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit) | PowerPC → AArch64, direct emission (`SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/`, 4,637 lines, `ppc-jit.cpp` 4,215 of them) | the tree's `SheepShaver/COPYING` is GPLv2; the JIT files carry no notice (`ppc-jit.cpp:1-8`) | hooked into the decode-cache loop with a cache of its own, not into kpx's JIT frame; guest addresses used as host addresses (`ppc-jit.cpp:49-50`); forward chaining on by default (`:136-143`), backward branches back to C (`:966-970`); register cache refused in any block with a `bc` (`:3909`); `fmul`, the `fmadd` family and single-precision arithmetic declined (`:3466-3479`, `:3525-3566`); boots the Old World desktop; 303 equivalence cases; one timing, 1.889× slower than the interpreter. Last SheepShaver commit seen: 2026-08-03 |
 | Dolphin `JitArm64` | Gekko/Broadway (GameCube, Wii) → AArch64 | GPL-2.0-or-later (`COPYING`, `Jit.cpp:2`) | in production for the GameCube and Wii, with fastmem through host faults ([issue 13444](https://bugs.dolphin-emu.org/issues/13444)); tied to its console's processor and memory model. A source of design, not of code: read in Phase 1 |
 | Emu68 (`src/PPC_*.cpp`) | PowerPC → AArch64, bare metal on a Pi (8,256 lines, last changed 2026-11-10) | MPL-2.0 (`LICENSE`) | the same author's design as its 68k translator, on a PowerPC guest: `LRUCache`, `ReturnStack`, pinned `GPR`/`FPR` (`PPC_Translator.cpp:10-16`). The closest in host and constraints; read in Phase 1 |
-| PearPC (`src/cpu/cpu_jitc_aarch64/`) | PowerPC → AArch64 (18,700 lines, 2026-07), beside its x86 ones | GPL-2.0-or-later | a translator built for Mac OS workloads, with a flag liveness analysis (`ppc_liveness.h`); read in Phase 1 |
+| PearPC (`src/cpu/cpu_jitc_aarch64/`) | PowerPC → AArch64 (18,700 lines, 2026-07), beside its x86 ones | GPL-2.0 only for the AArch64 translator (`jitc.h:8-10`), so ideas and never code; GPL-2.0-or-later elsewhere | a translator built for Mac OS workloads, with a flag liveness analysis (`ppc_liveness.h`); read in Phase 1 |
 | Cemu (`src/Cafe/HW/Espresso/Recompiler/`) | Espresso (a 750 descendant) → IML → x86-64 and AArch64 | MPL-2.0 | an intermediate form and a register allocator between PowerPC and the host; read in Phase 1 |
 | DingusPPC | a PowerPC interpreter in a Power Macintosh emulator | GPL-3.0 | a second reading of FPU and FPSCR semantics and of what the Mac ROMs expect, for the known answers |
 | QEMU TCG (`qemu-system-ppc`) | the whole machine → any host | not checked | what UTM runs Mac OS 9 with on Apple silicon ([The Register](https://www.theregister.com/2023/09/29/utm_apple_hypervisor_foss_fest/)); a whole-machine emulator, far beyond a lean kernel |
@@ -250,8 +250,7 @@ Taken by the owner after Phase 0 landed; each overrides what this page says else
 - **`0001` and `0004` are rewritten in place**, in that worktree, in one step each: the recorder's freeze at the
   first stray needs a line among `0001`'s, and 0004's wording counts blocks.
 - **The translator is ours, after reading emu68's and PearPC's** (and Cemu's allocator): route G's conventions, the
-  banked memory, the seam, the harness. Code is borrowed where its licence allows it (GPL-2.0-or-later, GPL-3.0,
-  MPL-2.0 per file), named in the file's header and in the patch; ideas freely. A memory management unit is not in
+  banked memory, the seam, the harness. Code is borrowed where its licence allows it (GPL-2.0-or-later, GPL-3.0, MPL-2.0; not PearPC's AArch64 translator, GPL-2.0 only), named in the file's header and in the patch; ideas freely. A memory management unit is not in
   kpx or SheepShaver; Mac OS 9.1 and later and Mac OS X need one, and PearPC's MMU path is the reference for that
   later step, which this translator does not preclude (its memory path stays one function).
 - **Phase 1 is a targeted reading**, the skeleton's four or five decisions first (pinning, CR, chaining, memory),
@@ -348,6 +347,16 @@ the way:
   word; the flight recorder hid it (twice the decoded entries, more whole flushes); bisecting the series on pristine
   copies, then on variants of the patch, found it. `selfmod.txt` now has a block before `execute()`'s entry
   (`ENTRY=`), and a desktop boot with OkapiaBench belongs to every change of the decode cache.
+
+Then, on the M3 at rest with the canonical OkapiaBench (`0e655fad…`, Retro68 GCC 16.1, `-DSHUTDOWN`; results in
+[Benchmarks](../../contributing/benchmarks.md)): 7.6.1 runs its 96 tests in 279.4 s, 8.6 in 458.7 s at 1280×800, each
+ending with a Shut Down; **8.6 has no Gestalt `ppcf` either**, so on the Systems the Old World ROM boots, nothing
+chooses AltiVec through it. The profile of 8.6 (`OKAPIA_PPC_PROFILE`, a sample at each visit of the seam) answers
+where the time goes: at boot 93 % in the ROM's 68k emulator (64 % its code, 29 % its dispatch table); under
+OkapiaBench 80 to 100 % native code in RAM, the ROM returning to 5–20 % in the Toolbox and QuickDraw phases. Both are
+the translator's targets: an application's native code first, the emulator's dispatch for the System. Which GPRs
+each class uses (the pinning map) needs `PPC_PROFILE_REGS_USE` per run mode, not written yet. Phase 1's reading is in
+[PowerPC JIT designs](ppc-jit-designs.md).
 
 Still open in this phase: the PowerPC trace build with the FP stream on the board (the digest equal to the
 desktop's), the profile, the recorder's freeze at the first stray (it needs `0001`'s lines in `vm.hpp`) and the
