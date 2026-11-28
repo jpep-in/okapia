@@ -1034,6 +1034,10 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   bits lost are the source XOR the result shifted back, made one bit by `NEG`/`ORR` and ANDed with the sign;
   `srawi` the same on a logical-immediate mask. 23,398 vectors. All 4.53× and 4.88×; Color QuickDraw 4.50× and
   5.42×, applications 4.74× and 4.64×, processor 3.48× and 3.59×.
+- **Indexed loads and stores** (`lwzx`, `lbzx`, `lhzx`, `lhax`, `stwx`, `stbx`, `sthx`, their update forms, `lwbrx`,
+  `lhbrx`, `stwbrx`, `sthbrx`): the D forms' path with rA|0 + rB, the byte-reversed forms without `REV`. 23,647
+  vectors. All 5.95× and 6.63×; Embench 10.9× and 10.8×, processor 5.00× and 5.34×, applications 6.21× and 6.36×,
+  QuickDraw 5.69× and 6.77×, Color QuickDraw 5.52× and 7.25×.
 
 #### Integer forms where AArch64 and kpx disagree
 
