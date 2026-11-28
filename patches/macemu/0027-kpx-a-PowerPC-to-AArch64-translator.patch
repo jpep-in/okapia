@@ -12,6 +12,14 @@ Its conventions, from the first form on:
 - Sixteen GPRs (r0-r12, r24, r27, r29, the most used under Mac OS 8.6,
   measured) live in host registers while translated code runs, loaded
   at entry, stored at exit and around every handler call; CR in w22.
+  A handler that touches no GPR but its fields (all but SheepShaver's
+  opcode, sc, rfi, lmw, stmw and the string forms) gets the light call:
+  only the eleven pinned in registers a C call clobbers (x5-x15) go to
+  the file and back, the fields pinned in kept registers (x24-x28) are
+  stored before and reloaded after at the call site, and a handler that
+  leaves spcflags set exits by a stub that first writes the other kept
+  registers to the file. PPC_JIT_LIGHT=0 gives every call the full
+  save.
 - A block is at most 64 instructions and ends after a form that ends a
   block for kpx (branch, trap, SheepShaver's opcode); after any handler
   that leaves spcflags non-empty, translated code is left.
@@ -106,7 +114,8 @@ periodic report. Every handler call counts in a slot of its decoded
 entry (by Rc and OE, and by register for mfspr and mtspr) as it runs:
 PPC_JIT_STATS prints the thirty most frequent after the counters, the
 order in which the forms left to handlers are worth translating;
-PPC_JIT_FORMS=0 drops the count.
+PPC_JIT_FORMS=1 counts without the counters, PPC_JIT_FORMS=0 does not
+count with them.
 
 Test modes: PPC_JIT_PARANOID=1 compares every block the loop enters
 with its source, marked or not, and logs code changed with no
@@ -354,7 +363,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2093 @@
+@@ -0,0 +1,2192 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -472,7 +481,8 @@ new file mode 100644
 +	bool lut;				// PPC_JIT_LUT=0: no inline lookup at bclr, bcctr and handler branches
 +	unsigned lut_bits;		// PPC_JIT_LUT_BITS: the lookup table's size, 0 to 16 (one entry: every lookup collides)
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
-+	bool forms;				// PPC_JIT_FORMS=0: no count of the forms run through their handler
++	bool forms;				// PPC_JIT_FORMS=1: the forms run through their handler counted (on with PPC_JIT_STATS)
++	bool light;				// PPC_JIT_LIGHT=0: every handler call stores and reloads every pinned GPR
 +	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
 +	unsigned n_decline;
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
@@ -737,14 +747,19 @@ new file mode 100644
 +
 +inline uint32 gpr_off(int r) { return OFF_GPR + 4 * r; }
 +
-+// Every pinned register to the register file, or back from it: by pairs where
-+// two neighbours in the file are both pinned
-+void move_pinned(bool store)
++// Pinned in a register a C call may clobber (x5-x15), rather than one it keeps
++// (x24-x28)
++inline bool caller_saved(int r) { return host_of[r] >= 0 && host_of[r] < 19; }
++
++// Every pinned register to the register file, or back from it (only those a
++// C call clobbers, for the light handler thunk): by pairs where two
++// neighbours in the file are both moved
++void move_pinned(bool store, bool clobbered_only = false)
 +{
 +	for (int r = 0; r < 32; r++) {
-+		if (host_of[r] < 0)
++		if (host_of[r] < 0 || (clobbered_only && !caller_saved(r)))
 +			continue;
-+		if (r < 31 && host_of[r + 1] >= 0) {
++		if (r < 31 && host_of[r + 1] >= 0 && (!clobbered_only || caller_saved(r + 1))) {
 +			if (store) STP_w(host_of[r], host_of[r + 1], X_REGS, gpr_off(r));
 +			else LDP_w(host_of[r], host_of[r + 1], X_REGS, gpr_off(r));
 +			r++;
@@ -766,6 +781,7 @@ new file mode 100644
 +uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
 +uint32 *exit_nostore;				// the register file is already the truth
 +uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
++uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
 +uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE
 +
 +// The cold path of a load or store: where vm.hpp would put the access (the
@@ -881,6 +897,50 @@ new file mode 100644
 +	fix19(leave, code_ptr);
 +	ADD_xi(SP, SP, 16);
 +	B_to(exit_via[EXIT_LEAVE]);
++
++	// The light call, for a handler that reads and writes no GPR but those its
++	// opcode's fields name: only the pinned registers a C call clobbers go to
++	// the register file and back; the call site stores the fields pinned in
++	// registers the call keeps before, and reloads them after. Returns
++	// spcflags in w0: the call site leaves when it is not zero, by a stub that
++	// first writes the kept registers that are not fields to the file.
++	light_thunk = code_ptr;
++	STR_x_pre(30, SP, -16);
++	move_pinned(true, true);
++	STR_wi(W_CR, X_REGS, OFF_CR);
++	STR_wi(0, X_REGS, OFF_PC);
++	{
++		const uintptr delta = (uintptr)regs - (uintptr)cpu;
++		if (delta < 4096) SUB_xi(0, X_REGS, delta);
++		else MOV_ximm(0, (uintptr)cpu);
++	}
++	BLR(2);
++	move_pinned(false, true);
++	LDR_wi(W_CR, X_REGS, OFF_CR);
++	LDR_wi(0, X_REGS, OFF_SPCFLAGS);
++	if (sw.poison) {
++		uint32 *leaving = CBNZ_w_fwd(0);
++		if (sw.poison & POISON_SHADOW) {
++			// only the clobbered ones: the fields' copies are reloaded after
++			MOV_wimm(IP0, POISON_WORD);
++			for (int r = 0; r < 32; r++)
++				if (caller_saved(r))
++					STR_wi(IP0, X_REGS, gpr_off(r));
++		}
++		if (sw.poison & POISON_SCRATCH) {
++			MOV_ximm(IP0, ((uint64)POISON_WORD << 32) | POISON_WORD);
++			for (int r = 1; r <= 4; r++)
++				MOV_xx(r, IP0);
++			MOV_xx(IP1, IP0);
++		}
++		if (sw.poison & POISON_FLAGS) {
++			MOV_ximm(IP0, 0xf0000000);
++			emit(0xd51b4200 | IP0);			// MSR NZCV, x16
++		}
++		fix19(leaving, code_ptr);
++	}
++	LDR_x_post(30, SP, 16);
++	RET();
 +
 +	// Called by a load or store whose address is outside the block. Calls C,
 +	// so it keeps every caller-saved register a block may hold, and NZCV, which
@@ -1129,13 +1189,13 @@ new file mode 100644
 +const unsigned MAX_STUBS = 2 * MAX_INSNS;
 +
 +// Code emitted out of line, after the block's end
-+enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM };
++enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE };
 +struct stub_t {
 +	int kind;
 +	uint32 *branch;			// the branch to it, to be fixed
 +	bool tbz;				// that branch is a TBZ/TBNZ (14-bit offset)
 +	uint32 *back;			// STUB_MEM: where the access resumes
-+	uint32 target;			// STUB_EXIT: the guest PC
++	uint32 target;			// STUB_EXIT: the guest PC; STUB_LEAVE: the fields, a bit per GPR
 +	uint32 from;			// the branch's own PC
 +	int lazy;				// the CR field still in NZCV there, or -1
 +	bool lazy_unsigned;
@@ -1217,6 +1277,27 @@ new file mode 100644
 +	lazy_set(0, false);
 +}
 +
++// Whether a form's handler reads and writes no GPR but those its fields name
++// (rD/rS, rA, rB), so that the light call serves it. Not: SheepShaver's
++// opcode, sc, rfi, lmw, stmw, the string forms, an invalid form.
++bool light_ok(uint32 op, const instr_info_t *ii)
++{
++	if (!sw.light || ii->format == 0)		// INVALID_form
++		return false;
++	switch (op >> 26) {
++	case 6: case 17: case 46: case 47:
++		return false;
++	case 19:
++		return ((op >> 1) & 0x3ff) != 50;
++	case 31:
++		switch ((op >> 1) & 0x3ff) {
++		case 533: case 597: case 661: case 725:
++			return false;
++		}
++	}
++	return true;
++}
++
 +// The instruction through its handler, from inside the block
 +void emit_handler(uint32 opcode, const instr_info_t *ii)
 +{
@@ -1228,6 +1309,24 @@ new file mode 100644
 +			ADD_xi(3, 3, 1);
 +			STR_xi(3, 2, 0);
 +		}
++	if (light_ok(opcode, ii)) {
++		uint32 fields = 0;
++		for (int sh = 11; sh <= 21; sh += 5)
++			fields |= 1u << ((opcode >> sh) & 31);
++		for (int r = 0; r < 32; r++)
++			if ((fields & (1u << r)) && host_of[r] >= 0 && !caller_saved(r))
++				STR_wi(host_of[r], X_REGS, gpr_off(r));
++		MOV_wimm(0, cx.pc);
++		MOV_wimm(1, opcode);
++		MOV_ximm(2, (uintptr)ii->execute.ptr());
++		BL_to(light_thunk);
++		add_stub(STUB_LEAVE, CBNZ_w_fwd(0), false)->target = fields;
++		for (int r = 0; r < 32; r++)
++			if ((fields & (1u << r)) && host_of[r] >= 0 && !caller_saved(r))
++				LDR_wi(host_of[r], X_REGS, gpr_off(r));
++		stats.handlers++;
++		return;
++	}
 +	MOV_wimm(0, cx.pc);
 +	MOV_wimm(1, opcode);
 +	MOV_ximm(2, (uintptr)ii->execute.ptr());
@@ -1937,6 +2036,14 @@ new file mode 100644
 +				emit_materialise(t.lazy, t.lazy_unsigned);
 +			emit_exit_static(t.target, t.from, CHAIN_STUB);
 +			break;
++		case STUB_LEAVE:
++			// The handler left spcflags set: the file gets the kept pinned
++			// registers it did not have (the fields hold the handler's own)
++			for (int r = 0; r < 32; r++)
++				if (host_of[r] >= 0 && !caller_saved(r) && !(t.target & (1u << r)))
++					STR_wi(host_of[r], X_REGS, gpr_off(r));
++			B_to(exit_via[EXIT_LEAVE]);
++			break;
 +		case STUB_EXIT_DYNAMIC:
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
@@ -2239,7 +2346,8 @@ new file mode 100644
 +	if (sw.lut_bits > 16)
 +		sw.lut_bits = 16;
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
-+	sw.forms = env_ulong("PPC_JIT_FORMS", 1) != 0;
++	sw.forms = env_ulong("PPC_JIT_FORMS", sw.stats != 0) != 0;
++	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
 +	sw.n_decline = 0;
 +	if (const char *d = getenv("PPC_JIT_DECLINE"))
 +		while (*d && sw.n_decline < 16) {

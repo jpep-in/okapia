@@ -192,6 +192,7 @@ setting from `SPVolCtl` — see [Input](input.md).
     - [x] Multiply and divide, kpx's answers for a zero divisor and `0x80000000 / −1`: 3.97× and 4.23× (2026-11-28)
     - [x] Shifts with six-bit amounts and `sraw`'s CA: 4.53× and 4.88× (2026-11-28)
     - [x] Indexed loads and stores, byte-reversed included: 5.95× and 6.63× (2026-11-28)
+    - [x] The light handler call (only the pinned GPRs a C call clobbers, and the fields): 6.23× and 6.86× (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
