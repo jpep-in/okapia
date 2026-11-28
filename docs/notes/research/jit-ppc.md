@@ -1022,6 +1022,13 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   vectors more (15,827). All tests 2.78× → 3.71× and 3.57× → 3.98×; Toolbox 2.92× → 5.05× and 3.59× → 4.90×,
   QuickDraw 2.21× → 3.68× and 3.72× → 4.27×, Color QuickDraw 2.02× → 3.10× and 3.02× → 3.70×, Embench 4.50× →
   4.92×.
+- **Multiply and divide** (`mullw`, `mullwo`, `mulhw`, `mulhwu`, `mulli`, `divw`, `divwu`): `MUL`, `SMULL`/`UMULL`
+  and the high word by `LSR` of the X register (its upper half zero, as a W write leaves it); `mullwo` OV when the
+  product differs from its own low word sign-extended (`CMP x, w, SXTW`, flags free once the field is whole).
+  `divwu` is `UDIV`, whose zero divisor gives kpx's 0; `divw` is `SDIV` with divisors 0 and −1 (`(b + 1) >> 1 = 0`,
+  no flag) branching to kpx's answers: rA >> 31 for 0, −rA for −1 but −1 for `0x80000000`. A mutant without that
+  last case fails 8 vectors. `divwo`/`divwuo` stay the handler's. 19,890 vectors. All 3.97× and 4.23×; Toolbox
+  5.68× and 5.49×, Embench 6.19× and 6.23×, processor 3.13× and 3.30×.
 
 #### Integer forms where AArch64 and kpx disagree
 
