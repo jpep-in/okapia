@@ -366,8 +366,15 @@ instructions after it run but are not recorded. A 7.6.1 boot makes no stray at a
 inlined in every guest access, grew the kernel by 47 KB; `0001` now keeps the stray path out of line
 (`vm_stray_access`, noinline and cold), and the kernel is 3,262 KB, 13 KB below its size before the hook.
 
-Still open in this phase: the board's FP digest (Phase 2b, decided), the register-use profile for the pinning map,
-and the desktop fault handler.
+**The pinning map, measured** (8.6 under OkapiaBench, `PPCEXTRA="-DOKAPIA_PPC_PROFILE -DPPC_PROFILE_REGS_USE=1"`,
+`0026`'s `ppc_regs_use`, a share of GPR operands per five-second window): while the ROM's 68k emulator runs, r29 (the
+dispatch entry), r24 (the 68k PC) and r27 (the next extension word) lead with 14–18 % each, then r3, r4, r6, r0, r1,
+r5, r8; the 68k data and address registers r8–r22 stay under 2 % each. In native code, r0–r12 lead (stack, TOC,
+arguments, temporaries), then r28–r31. **r0–r12, r24, r27 and r29**, sixteen registers, cover 87 to 100 % of the GPR
+operands in every window; that is the skeleton's pinned set, which replaces the first choice of [Registers](#registers)
+(`execute_68k`'s r8–r22). r31 and r30 come next if a seventeenth host register is free.
+
+Still open in this phase: the board's FP digest (Phase 2b, decided) and the desktop fault handler.
 
 - **`VM_CAN_ACCESS_UNALIGNED` dropped.** GCC 15 already compiles the byte-wise 32-bit accessor (`vm.hpp:109-123`) to
   `LDR`+`REV` in the `lwz` handler and `REV`+`STR` in the `stw` one (objdump of `ppc-execute.o`; clang's `lwz` the

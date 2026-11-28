@@ -11,19 +11,33 @@ ppc_sample() returns the PC, r24 (the 68k PC while the ROM's emulator
 runs) and the depth, through a get_execute_depth() accessor; it answers
 false before the CPU exists.
 
+ppc_regs_use() hands the port kpx's register-use counts
+(PPC_PROFILE_REGS_USE, settable since 0016) and zeroes them, so a port can
+read them per window of time rather than once in the destructor: which
+GPRs a translator should keep in host registers.
+
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
-@@ -253,6 +253,9 @@
+@@ -253,6 +253,18 @@
+ 	int execute_depth;
  
  public:
- 
++
 +	// How deep execute() is nested now, for a port sampling where time goes
 +	int get_execute_depth() const { return execute_depth; }
 +
++	// The register-use counts since the last call, then zeroed: false unless
++	// PPC_PROFILE_REGS_USE counts them
++#if PPC_PROFILE_REGS_USE
++	bool take_reg_use(uint64 *counts)
++		{ for (int i = 0; i < 32; i++) { counts[reginfo[i].id] = reginfo[i].count; reginfo[i].count = 0; } return true; }
++#else
++	bool take_reg_use(uint64 *counts) { return false; }
++#endif
+ 
  	// Initialization & finalization
  	void initialize();
- #ifdef SHEEPSHAVER
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
@@ -39,10 +53,11 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  	// Make sure the SIGSEGV handler can access CPU registers
  	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
  };
-@@ -899,6 +904,16 @@
+@@ -912,6 +917,23 @@
+ /*
   *  Deinitialize emulation
   */
- 
++
 +// A port's profiler samples the CPU from its periodic seam (PPC_CHECK_TICKS),
 +// on the emulation thread, between two blocks. False before the CPU exists.
 +bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
@@ -53,6 +68,12 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +	return true;
 +}
 +
++// And how often each GPR was read or written since the last call (32
++// counts, then zeroed): false unless built with PPC_PROFILE_REGS_USE.
++bool ppc_regs_use(uint64 *p_counts)
++{
++	return ppc_cpu != NULL && ppc_cpu->take_reg_use(p_counts);
++}
+ 
  void exit_emul_ppc(void)
  {
- #if EMUL_TIME_STATS

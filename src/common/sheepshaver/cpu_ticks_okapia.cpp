@@ -66,6 +66,7 @@ static unsigned s_nLastReport;
  */
 #include "xlowmem.h"
 extern bool ppc_sample (uint32 *pPC, uint32 *pR24, int *pDepth);   // patches/macemu/0026
+extern bool ppc_regs_use (uint64 *pCounts);                         // the same, with PPC_PROFILE_REGS_USE
 
 enum { ProfEmuCode, ProfEmuTable, ProfRom, ProfRam, ProfOther, ProfModeNative, ProfModeEmulOp,
        ProfNested, ProfCount };
@@ -107,6 +108,43 @@ static void ProfileReport (void)
     #undef PCT
     memset (s_nProf, 0, sizeof s_nProf);
     s_nProfSamples = 0;
+
+    // Which GPRs the window used, most first, with their share of all GPR
+    // operands: the translator's pinned set is drawn from this. Only when the
+    // build counts them (PPCEXTRA=-DPPC_PROFILE_REGS_USE=1 as well).
+    uint64 nCount[32];
+    if (!ppc_regs_use (nCount))
+    {
+        return;
+    }
+    uint64 nTotal = 0;
+    unsigned nOrder[32];
+    for (unsigned i = 0; i < 32; i++)
+    {
+        nTotal += nCount[i];
+        nOrder[i] = i;
+    }
+    for (unsigned i = 1; i < 32; i++)          // 32 entries: an insertion sort
+    {
+        const unsigned k = nOrder[i];
+        unsigned j = i;
+        for (; j > 0 && nCount[nOrder[j - 1]] < nCount[k]; j--)
+        {
+            nOrder[j] = nOrder[j - 1];
+        }
+        nOrder[j] = k;
+    }
+    char Line[256];
+    unsigned nLen = 0;
+    uint64 nCum = 0;
+    for (unsigned i = 0; i < 16 && nTotal != 0; i++)
+    {
+        nCum += nCount[nOrder[i]];
+        nLen += snprintf (Line + nLen, sizeof Line - nLen, " r%u %u%%", nOrder[i],
+                          (unsigned) ((nCount[nOrder[i]] * 100 + nTotal / 2) / nTotal));
+    }
+    CLogger::Get ()->Write (FROM, LogNotice, "registers:%s (16 = %u%% of GPR operands)", Line,
+                            (unsigned) (nTotal ? (nCum * 100 + nTotal / 2) / nTotal : 0));
 }
 #endif
 
