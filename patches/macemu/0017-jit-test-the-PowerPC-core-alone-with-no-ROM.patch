@@ -876,7 +876,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,73 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -938,7 +938,8 @@ new file mode 100644
 +`compare.py` then compares it with the plain loop on every vector, and its
 +`--stream int 1 2000` and `--stream fp 1 2000` digests with the interpreter's.
 +`PPC_JIT=0` runs it interpreted; the translator's switches (`PPC_JIT_BLOCK=n`,
-+`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`)
++`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`,
++`PPC_JIT_FP=0`)
 +are read from the environment, so `PPC_JIT_BLOCK=1 ./compare.py` reruns
 +everything one instruction per block.
 +

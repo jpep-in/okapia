@@ -109,6 +109,29 @@ most, every other form staying a call to its handler:
 - lwarx and stwcx.: the interpreter's reservation in regs, stwcx.
   storing only while it is valid and on the same EA, CR0 written
   without flags;
+- the FPU: fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd, fnmsub and
+  their single forms, frsp, fctiw, fctiwz, fcmpu, fcmpo, fmr, fneg,
+  fabs, fnabs, mffs and mtfsf, record forms included (CR1 copied from
+  FPSCR, which these forms leave alone but for FPRF). The FPRs stay in
+  the register file, in d0-d3 for one form at a time, and the host's
+  own instructions compute what kpx's handlers compute under the same
+  FPCR (FPSCR[RN] reaches it through fesetround, and through mtfsf
+  here): a single form is the double operation then FCVT to single,
+  but a fused single form narrows its operands and fuses in single
+  (0020); fmsub is FNMSUB; fnmadd and fnmsub are FMADD and FNMSUB then
+  FNEG, never AArch64's FNMADD and FMSUB, which round the negated
+  exact value (0031). A result whose exponent is all ones, a NaN or an
+  infinity, goes to a stub that runs the form through its handler, the
+  PowerPC's NaN rules (0030) and the enabled exceptions being its; when
+  VE or ZE is set the handler may leave FRT and FPRF, and the stub then
+  leaves the block. FPRF is lazy: the FPR holding the last result is
+  classified (a thunk, no flag, x16 and x17 only) before an exit, a
+  handler call that may touch FPSCR, mffs, mtfsf, fcmpu, and before
+  the FPR is overwritten by another form. fctiw rounds with FRINTX and
+  converts with FCVTZS inside kpx's range, sign-extending; outside it,
+  and for a NaN, the handler. fcmpu writes the CR field and FPCC;
+  mtfsf makes VX and FEX again (0032) and writes FPCR's rounding mode
+  only when RN changes;
 
 Blocks reach each other without the loop:
 
@@ -129,7 +152,8 @@ skeleton), PPC_JIT_MEM=0 every load and store; PPC_JIT_CHAIN=0,
 PPC_JIT_LUT=0, PPC_JIT_LUT_BITS=0..16, PPC_JIT_BUDGET=n, and for
 bisection PPC_JIT_CHAIN_KINDS (which exits link),
 PPC_JIT_CHAIN_RANGE=lo-hi (which targets) and PPC_JIT_DECLINE=op[/xo],...
-(forms left to their handler). ppc_jit_report() gives the
+(forms left to their handler), PPC_JIT_FP=0 every FP arithmetic,
+compare and FPSCR form. ppc_jit_report() gives the
 counters as one line (blocks, handler sites, entries, links, flushes,
 marks, blocks kept and translated again, exits by kind) for a port's
 periodic report. Every handler call counts in a slot of its decoded
@@ -385,7 +409,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2582 @@
+@@ -0,0 +1,2956 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -505,6 +529,7 @@ new file mode 100644
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
 +	bool forms;				// PPC_JIT_FORMS=1: the forms run through their handler counted (on with PPC_JIT_STATS)
 +	bool light;				// PPC_JIT_LIGHT=0: every handler call stores and reloads every pinned GPR
++	bool fp;				// PPC_JIT_FP=0: every FP arithmetic, compare and FPSCR form through its handler
 +	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
 +	unsigned n_decline;
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
@@ -765,6 +790,7 @@ new file mode 100644
 +const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
 +const uint32 OFF_RESERVE_VALID = offsetof(powerpc_registers, reserve_valid);
 +const uint32 OFF_RESERVE_ADDR = offsetof(powerpc_registers, reserve_addr);
++const uint32 OFF_FPSCR = offsetof(powerpc_registers, fpscr);
 +// powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
 +// order (ppc_jit_arm64_init checks it)
 +const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
@@ -809,6 +835,7 @@ new file mode 100644
 +uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
 +uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
 +uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE
++uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
 +
 +// The cold path of a load or store: where vm.hpp would put the access (the
 +// zero page, the Kernel Data, the stray page), as an offset from X_BASE
@@ -987,6 +1014,61 @@ new file mode 100644
 +		LDP_x(r, r + 1, SP, 8 * r);
 +	LDP_x_post(0, 1, SP, 160);
 +	RET();
++
++	// FPRF from x16, an FPR's bits, as fp_classify sets it: C FL FG FE FU,
++	// 0x11 for a NaN, 0x05/0x09 for an infinity, 0x04/0x08 for a normal
++	// number, 0x14/0x18 for a denormal, 0x02/0x12 for a zero. [1] classifies
++	// the value as a single (a single's value held as a double: below 2^-126
++	// it is a single denormal). Uses x16 and x17 only, sets no flag: a CR
++	// field may wait in NZCV, and w0 may hold an exit's PC.
++	for (int single = 0; single < 2; single++) {
++		fprf_thunk[single] = code_ptr;
++		bitfield(true, 2, IP1, IP0, 52, 62);			// UBFX x17, x16, #52, #11
++		uint32 *small = CBZ_w_fwd(IP1);
++		ADD_wi(IP1, IP1, 1);
++		uint32 *special = TBZ_fwd(true, IP1, 11);		// exponent all ones
++		uint32 *single_den = NULL;
++		if (single) {
++			SUB_wi(IP1, IP1, 0x382);					// negative: exponent below 0x381
++			single_den = TBZ_fwd(true, IP1, 31);
++		}
++		LSR_xi(IP0, IP0, 63);							// normal: 4, or 8 if negative
++		movw(2, false, IP1, 4, 0);
++		emit(0x1ac02000 | (IP0 << 16) | (IP1 << 5) | IP0);	// LSLV w16, w17, w16
++		uint32 *done[4];
++		done[0] = B_fwd();
++		fix19(small, code_ptr);
++		bitfield(true, 2, IP1, IP0, 63, 62);			// LSL x17, x16, #1: zero?
++		uint32 *den = code_ptr;
++		emit(0xb5000000 | IP1);							// CBNZ x17, denormal
++		LSR_xi(IP0, IP0, 63);							// zero: 2, or 0x12
++		movw(2, false, IP1, 2, 0);
++		addsub_reg(false, false, false, IP0, IP1, IP0, 0, 4);
++		done[1] = B_fwd();
++		fix19(den, code_ptr);
++		if (single_den)
++			fix14(single_den, code_ptr);
++		LSR_xi(IP0, IP0, 63);							// denormal: 0x14, or 0x18
++		movw(2, false, IP1, 0x14, 0);
++		addsub_reg(false, false, false, IP0, IP1, IP0, 0, 2);
++		done[2] = B_fwd();
++		fix14(special, code_ptr);
++		bitfield(true, 2, IP1, IP0, 0, 51);				// the fraction
++		uint32 *nan = code_ptr;
++		emit(0xb5000000 | IP1);							// CBNZ x17, NaN
++		LSR_xi(IP0, IP0, 63);							// infinity: 5, or 9
++		movw(2, false, IP1, 5, 0);
++		addsub_reg(false, false, false, IP0, IP1, IP0, 0, 2);
++		done[3] = B_fwd();
++		fix19(nan, code_ptr);
++		movw(2, false, IP0, 0x11, 0);
++		for (int k = 0; k < 4; k++)
++			fix26(done[k], code_ptr);
++		LDR_wi(IP1, X_REGS, OFF_FPSCR);
++		BFI_w(IP1, IP0, 12, 5);
++		STR_wi(IP1, X_REGS, OFF_FPSCR);
++		RET();
++	}
 +
 +	code_after_thunks = code_ptr;
 +	if (sw.dump) {
@@ -1215,7 +1297,7 @@ new file mode 100644
 +const unsigned MAX_STUBS = 2 * MAX_INSNS;
 +
 +// Code emitted out of line, after the block's end
-+enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE, STUB_HANDLER };
++enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE, STUB_HANDLER, STUB_FP };
 +struct stub_t {
 +	int kind;
 +	uint32 *branch;			// the branch to it, to be fixed
@@ -1227,6 +1309,8 @@ new file mode 100644
 +	uint32 from;			// the branch's own PC
 +	int lazy;				// the CR field still in NZCV there, or -1
 +	bool lazy_unsigned;
++	int fprf;				// the FPR whose class FPRF does not have yet there, or -1
++	bool fprf_single;
 +};
 +stub_t stubs[MAX_STUBS];
 +unsigned n_stubs;
@@ -1236,6 +1320,8 @@ new file mode 100644
 +	uint32 pc;				// the instruction being translated
 +	int lazy;				// the CR field whose LT, GT, EQ are in NZCV and not in w22, or -1
 +	bool lazy_unsigned;		// from an unsigned compare: LO, HI, EQ
++	int fprf;				// the FPR holding the last FP result, whose class FPRF does not have yet, or -1
++	bool fprf_single;		// that result is a single's
 +} cx;
 +
 +stub_t *add_stub(int kind, uint32 *branch, bool tbz)
@@ -1249,8 +1335,29 @@ new file mode 100644
 +	t->from = cx.pc;
 +	t->lazy = cx.lazy;
 +	t->lazy_unsigned = cx.lazy_unsigned;
++	t->fprf = cx.fprf;
++	t->fprf_single = cx.fprf_single;
 +	return t;
 +}
++
++// FPRF, lazy: the arithmetic forms leave the class of their result for the
++// next reader to write, the last one standing. Written before any exit,
++// before a handler that may read or write FPSCR, before mffs, mtfsf, fcmpu,
++// and before something else overwrites the FPR (the class is the FPR's).
++// The thunk keeps NZCV and w0-w15.
++void emit_fprf(int fpr, bool single)
++{
++	if (fpr < 0)
++		return;
++	LDR_xi(IP0, X_REGS, OFF_FPR + 8 * fpr);
++	BL_to(fprf_thunk[single]);
++}
++void fprf_flush(void)
++{
++	emit_fprf(cx.fprf, cx.fprf_single);
++	cx.fprf = -1;
++}
++inline void fprf_before_write(int fpr) { if (cx.fprf == fpr) fprf_flush(); }
 +
 +// The lazy field into w22: LT GT EQ from NZCV, SO from XER as record_cr
 +// takes it. Flags are only read.
@@ -1330,6 +1437,8 @@ new file mode 100644
 +void emit_handler(uint32 opcode, const instr_info_t *ii)
 +{
 +	materialise();
++	if (!light_ok(opcode, ii) || (opcode >> 26) == 59 || (opcode >> 26) == 63)
++		fprf_flush();
 +	if (sw.forms)
 +		if (form_slot *f = form_find(ii, opcode)) {
 +			MOV_ximm(2, (uintptr)&f->count);
@@ -1904,6 +2013,7 @@ new file mode 100644
 +
 +int translate_branch(uint32 op)
 +{
++	fprf_flush();
 +	const int opcd = op >> 26;
 +	const bool lk = op & 1;
 +	if (opcd == 18) {						// b, bl, ba, bla
@@ -2154,6 +2264,8 @@ new file mode 100644
 +	const bool fp = kind == M_LFS || kind == M_LFD || kind == M_STFS || kind == M_STFD;
 +	if (update && (ra == 0 || (!store && !fp && ra == rd)))
 +		return T_NONE;						// invalid forms: the handler's answer
++	if (kind == M_LFS || kind == M_LFD)
++		fprf_before_write(rd);
 +	// An FP store's value first, in x3, which the cold path keeps
 +	if (kind == M_STFD) {
 +		LDR_xi(3, X_REGS, fpr_off(rd));
@@ -2258,6 +2370,260 @@ new file mode 100644
 +	logic_reg(false, 1, false, 3, 3, 4);
 +	BFI_w(W_CR, 3, 28, 4);
 +	return T_NEXT;
++}
++
++/*
++ *  The FPU. FPRs live in the register file, in d0-d3 for one form at a
++ *  time. Results are the host's own: kpx's handlers compute with the same
++ *  instructions under the same FPCR (FPSCR[RN] reaches it through
++ *  fesetround, and mtfsf here). Where the two differ, on a NaN or an
++ *  infinity, the handler does the form; FPRF is lazy (emit_fprf).
++ */
++
++inline void LDR_d(int rt, uint32 off) { ldst_uimm(0xfd400000, rt, X_REGS, off, 3); }
++inline void fp1(uint32 base, int rd, int rn) { emit(base | (rn << 5) | rd); }
++inline void fp2(uint32 base, int rd, int rn, int rm) { emit(base | (rm << 16) | (rn << 5) | rd); }
++inline void fp3(uint32 base, int rd, int rn, int rm, int ra) { emit(base | (rm << 16) | (ra << 10) | (rn << 5) | rd); }
++enum {
++	FADD_D = 0x1e602800, FSUB_D = 0x1e603800, FMUL_D = 0x1e600800, FDIV_D = 0x1e601800,
++	FMADD_S = 0x1f000000, FNMSUB_S = 0x1f208000, FNEG_S = 0x1e214000, FP_DOUBLE = 0x400000,
++	FCVT_SD = 0x1e624000, FCVT_DS = 0x1e22c000, FRINTX_D = 0x1e674000, FCVTZS_WD = 0x1e780000,
++	FCMP_D = 0x1e602000, FMOV_XD = 0x9e660000, FMOV_DX = 0x9e670000,
++};
++const uint32 FPSCR_FEX = 0x40000000, FPSCR_VX = 0x20000000, FPSCR_VX_ALL = 0x01f80700;
++
++// The result in d3 to FPR d, unless its exponent is all ones: a NaN or an
++// infinity goes to STUB_FP. The class is left pending.
++void emit_fp_result(uint32 op, int d, bool single)
++{
++	fp1(FMOV_XD, 0, 3);
++	bitfield(true, 2, 1, 0, 52, 62);				// UBFX x1, x0, #52, #11
++	ADD_wi(1, 1, 1);
++	stub_t *t = add_stub(STUB_FP, TBZ_fwd(true, 1, 11), true);
++	t->opcode = op;
++	t->ii = ppc_jit_access::decode(cx.cpu, op);
++	STR_xi(0, X_REGS, fpr_off(d));
++	t->back = code_ptr;
++	cx.fprf = d;
++	cx.fprf_single = single;
++}
++
++// fadd, fsub, fmul, fdiv, fmadd, fmsub, fnmadd, fnmsub and their single
++// forms, as kpx's ops compute them: a single form is the double operation
++// then FCVT to single (its C assignment to float), but a fused single form
++// narrows its operands first and fuses in single (0020); fmsub is
++// fma(a, c, -b), FNMSUB; fnmadd and fnmsub negate the rounded result
++// (0031), never AArch64's own FNMADD and FMSUB.
++int translate_fp_arith(uint32 op, int xo)
++{
++	const bool single = (op >> 26) == 59, fused = xo >= 28;
++	const int d = (op >> 21) & 31, a = (op >> 16) & 31, b = (op >> 11) & 31, c = (op >> 6) & 31;
++	materialise();
++	LDR_d(0, fpr_off(a));
++	LDR_d(1, fpr_off(xo == 25 || fused ? c : b));
++	if (fused)
++		LDR_d(2, fpr_off(b));
++	const bool in_single = fused && single;
++	if (in_single) {
++		fp1(FCVT_SD, 0, 0);
++		fp1(FCVT_SD, 1, 1);
++		fp1(FCVT_SD, 2, 2);
++	}
++	const uint32 type = in_single ? 0 : FP_DOUBLE;
++	switch (xo) {
++	case 18: fp2(FDIV_D, 3, 0, 1); break;
++	case 20: fp2(FSUB_D, 3, 0, 1); break;
++	case 21: fp2(FADD_D, 3, 0, 1); break;
++	case 25: fp2(FMUL_D, 3, 0, 1); break;
++	case 29: case 31: fp3(FMADD_S | type, 3, 0, 1, 2); break;	// a * c + b
++	case 28: case 30: fp3(FNMSUB_S | type, 3, 0, 1, 2); break;	// a * c - b
++	}
++	if (xo == 30 || xo == 31)
++		fp1(FNEG_S | type, 3, 3);
++	if (single) {
++		if (!in_single)
++			fp1(FCVT_SD, 3, 3);
++		fp1(FCVT_DS, 3, 3);
++	}
++	emit_fp_result(op, d, single);
++	return T_NEXT;
++}
++
++// frsp: (float)b, classified as a single
++int translate_frsp(uint32 op)
++{
++	materialise();
++	LDR_d(3, fpr_off((op >> 11) & 31));
++	fp1(FCVT_SD, 3, 3);
++	fp1(FCVT_DS, 3, 3);
++	emit_fp_result(op, (op >> 21) & 31, true);
++	return T_NEXT;
++}
++
++// fmr, fneg, fabs, fnabs: the bits, FPSCR untouched
++int translate_fp_move(uint32 op, int xo)
++{
++	const int d = (op >> 21) & 31, b = (op >> 11) & 31;
++	fprf_before_write(d);
++	LDR_xi(0, X_REGS, fpr_off(b));
++	switch (xo) {
++	case 40: emit(0xd2410000); break;				// EOR x0, x0, #1 << 63
++	case 264: emit(0x9240f800); break;				// AND x0, x0, #~(1 << 63)
++	case 136: emit(0xb2410000); break;				// ORR x0, x0, #1 << 63
++	}
++	STR_xi(0, X_REGS, fpr_off(d));
++	return T_NEXT;
++}
++
++// fctiw, fctiwz: inside [-2^31, 2^31 - 1] before rounding, the word rounded
++// (FRINTX under FPCR, which is RN; fctiwz truncates) and sign-extended into
++// the FPR, as kpx's int64 assignment of an int32; outside, or a NaN, the
++// handler, which saturates and zero-extends, or under VE leaves FRT
++int translate_fctiw(uint32 op, bool z)
++{
++	const int d = (op >> 21) & 31, b = (op >> 11) & 31;
++	materialise();
++	fprf_before_write(d);
++	LDR_d(0, fpr_off(b));
++	if (!z)
++		fp1(FRINTX_D, 1, 0);
++	fp1(FCVTZS_WD, 1, z ? 0 : 1);
++	stub_t *out[2];
++	for (int k = 0; k < 2; k++) {
++		MOV_ximm(2, k ? 0x41dfffffffc00000ULL : 0xc1e0000000000000ULL);
++		fp1(FMOV_DX, 2, 2);
++		fp2(FCMP_D, 0, 0, 2);
++		out[k] = add_stub(STUB_HANDLER, Bcond_fwd(k ? CC_GT : CC_LT), false);	// LT: below, or unordered
++	}
++	SXTW_x(1, 1);
++	STR_xi(1, X_REGS, fpr_off(d));
++	for (int k = 0; k < 2; k++) {
++		out[k]->opcode = op;
++		out[k]->ii = ppc_jit_access::decode(cx.cpu, op);
++		out[k]->back = code_ptr;
++	}
++	return T_NEXT;
++}
++
++// fcmpu, fcmpo (kpx sets no exception bit, so the same): FL FG FE FU into
++// the CR field and FPSCR[FPCC], C kept
++int translate_fcmp(uint32 op)
++{
++	const int crf = (op >> 23) & 7, a = (op >> 16) & 31, b = (op >> 11) & 31;
++	materialise();
++	fprf_flush();
++	LDR_d(0, fpr_off(a));
++	LDR_d(1, fpr_off(b));
++	fp2(FCMP_D, 0, 0, 1);
++	CSET_w(0, CC_MI);
++	static const int cc[3] = { CC_GT, CC_EQ, CC_VS };
++	for (int k = 0; k < 3; k++) {
++		CSET_w(1, cc[k]);
++		logic_reg(false, 1, false, 0, 1, 0, 0, 1);		// ORR w0, w1, w0, LSL #1
++	}
++	BFI_w(W_CR, 0, 28 - 4 * crf, 4);
++	LDR_wi(1, X_REGS, OFF_FPSCR);
++	BFI_w(1, 0, 12, 4);
++	STR_wi(1, X_REGS, OFF_FPSCR);
++	return T_NEXT;
++}
++
++// mffs: FPSCR zero-extended into the FPR, as operand_fp_dw_RD sets it
++int translate_mffs(uint32 op)
++{
++	fprf_flush();
++	LDR_wi(0, X_REGS, OFF_FPSCR);
++	STR_xi(0, X_REGS, fpr_off((op >> 21) & 31));
++	return T_NEXT;
++}
++
++// mtfsf: the fields FM names from frB's low word, FEX and VX made again
++// (0032); when RN changes, FPCR's rounding mode with it, as the handler's
++// fesetround does (RN 0..3 to RMode 0, 3, 1, 2)
++int translate_mtfsf(uint32 op)
++{
++	const int fm = (op >> 17) & 0xff, b = (op >> 11) & 31;
++	uint32 m = 0;
++	for (int f = 0; f < 8; f++)
++		if (fm & (0x80 >> f))
++			m |= 0xfu << (28 - 4 * f);
++	materialise();
++	fprf_flush();
++	LDR_wi(0, X_REGS, OFF_FPSCR);
++	if (fm & 1)
++		MOV_ww(2, 0);
++	if (m) {
++		LDR_wi(1, X_REGS, fpr_off(b));
++		logic_wimm(0, 0, 0, ~m);
++		logic_wimm(0, 1, 1, m & ~(FPSCR_FEX | FPSCR_VX));
++		logic_reg(false, 1, false, 0, 0, 1);
++	}
++	logic_wimm(0, 0, 0, ~(FPSCR_FEX | FPSCR_VX));
++	logic_wimm(0, 1, 0, FPSCR_VX_ALL);
++	CMP_w0(1);
++	CSET_w(1, CC_NE);
++	logic_reg(false, 1, false, 0, 0, 1, 0, 29);			// VX
++	LSR_wi(1, 0, 22);									// VX OX UX ZX XX against VE OE UE ZE XE
++	logic_reg(false, 0, false, 1, 1, 0);
++	logic_wimm(3, XZR, 1, 0xf8);
++	CSET_w(1, CC_NE);
++	logic_reg(false, 1, false, 0, 0, 1, 0, 30);			// FEX
++	STR_wi(0, X_REGS, OFF_FPSCR);
++	if (fm & 1) {
++		logic_reg(false, 2, false, 2, 2, 0);
++		logic_wimm(3, 2, 2, 3);
++		uint32 *same = Bcond_fwd(CC_EQ);
++		logic_wimm(0, 2, 0, 3);
++		LSL_wi(2, 2, 1);
++		MOV_wimm(1, 0x9c);
++		emit(0x1ac02400 | (2 << 16) | (1 << 5) | 1);	// LSRV w1, w1, w2
++		emit(0xd53b4400 | 3);							// MRS x3, FPCR
++		bitfield(true, 1, 3, 1, 64 - 22, 1);			// BFI x3, x1, #22, #2
++		emit(0xd51b4400 | 3);							// MSR FPCR, x3
++		fix19(same, code_ptr);
++	}
++	return T_NEXT;
++}
++
++// The FP forms; a record form then copies FX FEX VX OX into CR1, as
++// record_cr1 does, on both paths of a form with a stub (the handler's own
++// copy is the same). No flag: a lazy CR1 is replaced, another field stays.
++int translate_fp_form(uint32 op)
++{
++	const int xo5 = (op >> 1) & 0x1f, xo10 = (op >> 1) & 0x3ff;
++	if (xo5 >= 18) {							// A-form
++		switch (xo5) {
++		case 18: case 20: case 21: case 25: case 28: case 29: case 30: case 31:
++			return translate_fp_arith(op, xo5);
++		}
++		return T_NONE;							// fsel, fres, frsqrte, fsqrt
++	}
++	if ((op >> 26) != 63)
++		return T_NONE;
++	switch (xo10) {
++	case 72: case 40: case 264: case 136: return translate_fp_move(op, xo10);
++	case 12: return translate_frsp(op);
++	case 14: case 15: return translate_fctiw(op, xo10 == 15);
++	case 0: case 32: return op & 1 ? T_NONE : translate_fcmp(op);
++	case 583: return translate_mffs(op);
++	case 711: return translate_mtfsf(op);
++	}
++	return T_NONE;
++}
++
++int translate_fp(uint32 op)
++{
++	if (!sw.fp)
++		return T_NONE;
++	const int r = translate_fp_form(op);
++	if (r == T_NEXT && (op & 1)) {
++		if (cx.lazy == 1)
++			cx.lazy = -1;
++		LDR_wi(IP0, X_REGS, OFF_FPSCR);
++		LSR_wi(IP0, IP0, 28);
++		BFI_w(W_CR, IP0, 24, 4);
++	}
++	return r;
 +}
 +
 +int translate_native(uint32 op)
@@ -2403,6 +2769,7 @@ new file mode 100644
 +	case 53: return translate_mem(op, M_STFS, true);
 +	case 54: return translate_mem(op, M_STFD, false);
 +	case 55: return translate_mem(op, M_STFD, true);
++	case 59: case 63: return translate_fp(op);
 +	case 46: return translate_multiple(op, true);			// lmw
 +	case 47: return translate_multiple(op, false);			// stmw
 +	}
@@ -2418,6 +2785,9 @@ new file mode 100644
 +			continue;
 +		if ((d >> 16) == 0 || (d >> 16) - 1 == ((op >> 1) & 0x3ff) || (d >> 16) - 1 == ((op >> 1) & 0x1ff))
 +			return true;
++		if (((op >> 26) == 59 || (op >> 26) == 63) && (d >> 16) - 1 == ((op >> 1) & 0x1f))
++			return true;					// an FP A-form, its five-bit XO
++
 +	}
 +	return false;
 +}
@@ -2437,11 +2807,33 @@ new file mode 100644
 +		case STUB_EXIT:
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
++			emit_fprf(t.fprf, t.fprf_single);
 +			emit_exit_static(t.target, t.from, CHAIN_STUB);
++			break;
++		case STUB_FP:
++			// A NaN or an infinity: the handler does the whole form, as the
++			// PowerPC's NaN rules and the enabled exceptions want (CR was made
++			// whole before). It may leave FRT and FPRF as they were when VE or
++			// ZE is set, where the block assumes its result: leave then.
++			emit_fprf(t.fprf, t.fprf_single);
++			MOV_wimm(0, t.from);
++			MOV_wimm(1, t.opcode);
++			MOV_ximm(2, (uintptr)t.ii->execute.ptr());
++			BL_to(handler_thunk);
++			LDR_wi(IP0, X_REGS, OFF_FPSCR);
++			logic_wimm(0, IP0, IP0, 0x90);					// VE | ZE
++			{
++				uint32 *enabled = CBNZ_w_fwd(IP0);
++				B_to(t.back);
++				fix19(enabled, code_ptr);
++				MOV_wimm(0, t.from + 4);					// from the registers, not the file
++				B_to(exit_via[EXIT_TABLE]);
++			}
 +			break;
 +		case STUB_HANDLER:
 +			// The form whose fast path did not hold, through its handler (CR
 +			// was made whole before it, so nothing is lazy on either path)
++			emit_fprf(t.fprf, t.fprf_single);
 +			MOV_wimm(0, t.from);
 +			MOV_wimm(1, t.opcode);
 +			MOV_ximm(2, (uintptr)t.ii->execute.ptr());
@@ -2454,11 +2846,13 @@ new file mode 100644
 +			for (int r = 0; r < 32; r++)
 +				if (host_of[r] >= 0 && !caller_saved(r) && !(t.target & (1u << r)))
 +					STR_wi(host_of[r], X_REGS, gpr_off(r));
++			emit_fprf(t.fprf, t.fprf_single);
 +			B_to(exit_via[EXIT_LEAVE]);
 +			break;
 +		case STUB_EXIT_DYNAMIC:
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
++			emit_fprf(t.fprf, t.fprf_single);
 +			emit_exit_w0();
 +			break;
 +		}
@@ -2478,6 +2872,7 @@ new file mode 100644
 +	cx.cpu = cpu;
 +	cx.pc = pc;
 +	cx.lazy = -1;
++	cx.fprf = -1;
 +	n_stubs = 0;
 +
 +	unsigned n = 0;
@@ -2500,6 +2895,7 @@ new file mode 100644
 +			emit_handler(opcode, ii);
 +			r = T_NEXT;
 +			if (ii->cflow & ppc_jit_access::CFLOW_END_BLOCK) {
++				fprf_flush();
 +				LDR_wi(0, X_REGS, OFF_PC);
 +				emit_exit_w0();
 +				r = T_END;
@@ -2518,6 +2914,7 @@ new file mode 100644
 +	}
 +	if (!ended) {
 +		materialise();
++		fprf_flush();
 +		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
 +	}
 +	emit_stubs();
@@ -2760,6 +3157,7 @@ new file mode 100644
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
 +	sw.forms = env_ulong("PPC_JIT_FORMS", sw.stats != 0) != 0;
 +	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
++	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
 +	sw.n_decline = 0;
 +	if (const char *d = getenv("PPC_JIT_DECLINE"))
 +		while (*d && sw.n_decline < 16) {
