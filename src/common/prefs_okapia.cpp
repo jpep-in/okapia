@@ -110,6 +110,10 @@ prefs_desc platform_prefs_items[] = {
 	// parsed off the card and dropped, so the line reads correctly, changes
 	// nothing, and says nothing about it. That cost one whole measurement.
 	{"mousedpi", TYPE_INT32, false, "what the pointing device reports per inch"},
+	// The processor the PowerPC Macintosh is told it has (its PVR). Declared in
+	// both engines' lists: the firmware reads and saves the 68k's, and an
+	// undeclared key would be dropped there and never compared at a restart.
+	{"cpuppc", TYPE_INT32, false, "the processor the PowerPC Macintosh reports: 750 (G3) or 7400 (G4)"},
 	{"perfreport", TYPE_BOOLEAN, false, "print engine, video, input and clock counters every 5 s"},
 	{"serial", TYPE_BOOLEAN, false, "send the log's lines to the serial port as well as to the card"},
 	{"macmode", TYPE_STRING, true, "custom Macintosh mode: slot WIDTHxHEIGHT"},
@@ -224,6 +228,10 @@ void AddPlatformPrefsDefaults(void)
 	PrefsReplaceBool("modelidauto", true);
 
 	PrefsReplaceInt32("cpu", 4);		// 68040
+	// What upstream SheepShaver reports whenever it emulates (main_unix.cpp);
+	// write_prefs writes every declared integer, so without a default every
+	// save would write "cpuppc 0"
+	PrefsReplaceInt32("cpuppc", 7400);
 	PrefsReplaceBool("fpu", true);		// a 68040 always has one
 
 #ifdef CIRCLE_QEMU

@@ -39,6 +39,7 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `ramsize` | `268435456` | Mac RAM in bytes; 256 MB is the ceiling. On the PowerPC engine a value ≤ 1000 is read as megabytes and the floor is 16 MB. Changing it needs an Okapia restart: the block is allocated before USB |
 | `rom` | `/okapia.rom` | the 68k ROM |
 | `romppc` | *(falls back to `rom`)* | the PowerPC ROM |
+| `cpuppc` | `7400` | the processor the PowerPC engine reports: `750` (G3) or `7400` (G4). Read at each start of the engine; a change at a Mac restart resets the board |
 | `modelidauto` | `true` | set `modelid` from the System on the boot volume |
 | `modelid` | `5` | `5` = Mac IIci, `14` = Quadra 900; used when `modelidauto` is off or detection fails — see [68k engine](topics/engine-68k.md#model-id) |
 | `cpu` | `4` | `0` = 68000 … `4` = 68040 |
