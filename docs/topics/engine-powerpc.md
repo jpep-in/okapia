@@ -159,6 +159,9 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] The skeleton (`patches/macemu/0027`, desktop `OKAPIA_JIT_PPC=1`, card `jitppc true`): every form through
         its kpx handler from translated blocks; `testppc-jit` equal to the interpreter on every vector and both
         streams; 7.6.1 to the Finder and OkapiaBench's checks equal to the interpreter's (2026-11-28)
+  - [x] First forms emitted (integer, compare with CR lazy in NZCV, branches, D-form loads and stores with the
+        flag-free bank check): `testppc-jit` equal on 4,350 vectors and both streams; 7.6.1's OkapiaBench checks
+        equal, 1.0–3.4× the interpreter on the processor tests that a 90 s run reaches (2026-11-28)
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)

@@ -1,4 +1,4 @@
-kpx: a PowerPC to AArch64 translator, the skeleton
+kpx: a PowerPC to AArch64 translator
 
 PPC_ENABLE_JIT_ARM64 builds cpu/jit_arm64/ppc-jit-arm64.cpp, a
 translator of PowerPC blocks into AArch64 code that runs execute()'s
@@ -7,9 +7,7 @@ first level in place of the decode-cache loop once a CPU is told to
 runs, under an EMUL_OP or an interrupt, and runs the flight recorder
 watches stay the interpreter's.
 
-This first form sets the conventions every translated form will obey,
-and translates nothing itself: every instruction is a call to kpx's own
-handler, pf(cpu, opcode), from inside the block, the PC stored before.
+Its conventions, from the first form on:
 
 - Sixteen GPRs (r0-r12, r24, r27, r29, the most used under Mac OS 8.6,
   measured) live in host registers while translated code runs, loaded
@@ -30,6 +28,30 @@ handler, pf(cpu, opcode), from inside the block, the PC stored before.
 - Switches from the environment: PPC_JIT_BLOCK=n, PPC_JIT_PIN=0,
   PPC_JIT_STATS=n, PPC_JIT_DUMP=file (assembler source of every block),
   PPC_JIT_CODE_SIZE.
+
+It emits its own code for the forms Mac OS code runs
+most, every other form staying a call to its handler:
+
+- addi, addis, add, subf (Rc, no OE), and, or, xor, ori, oris, xori,
+  xoris, andi., andis., rlwinm (shifts, extracts, rotate and mask);
+- cmp, cmpl, cmpi, cmpli: the field they write is kept in NZCV with its
+  kind (signed or unsigned) and written into w22, with XER's SO, only
+  when something reads it whole: a handler call, an exit, another
+  compare, a branch on SO. A record form is the result compared with 0.
+  Nothing else the translator emits sets the flags;
+- b, bl, bc (a side exit to a stub after the block; CTR decremented in
+  the register file, LR written before the test), bclr and bcctr;
+- mfspr and mtspr of LR and CTR;
+- lwz, lbz, lhz, lha, stw, stb, sth and their update forms: the address
+  less gGuestLow compared with gGuestSize without flags (SUB, SUB, TBZ)
+  and the access at X_BASE plus that offset; outside the block, a cold
+  stub calls vm.hpp's own routing (zero page, Kernel Data, stray page)
+  and the access resumes at the offset it gives, the flags and every
+  caller-saved register kept. The fast path is used only when the block
+  lies above the zero page and below both Kernel Data windows.
+
+PPC_JIT_HELPERS=1 sends every form back to its handler (the skeleton)
+and PPC_JIT_MEM=0 every load and store.
 
 jit-test (0017) builds a third testppc on AArch64 hosts, testppc-jit,
 and compare.py compares it with the plain loop on every vector and on
@@ -235,7 +257,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,1274 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -329,6 +351,8 @@ new file mode 100644
 +struct switches_t {
 +	unsigned block_max;		// PPC_JIT_BLOCK: instructions per block, at most 64
 +	bool pin;				// PPC_JIT_PIN=0: no GPR held in a host register
++	bool helpers;			// PPC_JIT_HELPERS=1: every form through its handler, the skeleton
++	bool mem;				// PPC_JIT_MEM=0: every load and store through its handler
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
 +	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
@@ -423,6 +447,61 @@ new file mode 100644
 +// Forward branches, their offset filled in later by fix19/fix14
 +inline uint32 *CBZ_w_fwd(int rt) { emit(0x34000000 | rt); return code_ptr - 1; }
 +inline uint32 *CBNZ_w_fwd(int rt) { emit(0x35000000 | rt); return code_ptr - 1; }
++inline uint32 *Bcond_fwd(int cc) { emit(0x54000000 | cc); return code_ptr - 1; }
++inline uint32 *TBZ_fwd(bool nz, int rt, int bit)
++	{ emit(0x36000000 | (nz << 24) | ((bit >> 5) << 31) | ((bit & 31) << 19) | rt); return code_ptr - 1; }
++inline void fix14(uint32 *at, const uint32 *to) { *at |= ((uint32)(to - at) & 0x3fff) << 5; }
++inline void B_cond_to(int cc, const uint32 *to) { emit(0x54000000 | (((uint32)(to - code_ptr) & 0x7ffff) << 5) | cc); }
++inline void ADR_to(int rd, const uint32 *to)
++{
++	const uint32 off = (uint32)((const char *)to - (const char *)code_ptr);
++	emit(0x10000000 | ((off & 3) << 29) | (((off >> 2) & 0x7ffff) << 5) | rd);
++}
++inline void CSET_w(int rd, int cc) { emit(0x1a800400 | (XZR << 16) | ((cc ^ 1) << 12) | (XZR << 5) | rd); }
++inline void REV_w(int rd, int rn) { emit(0x5ac00800 | (rn << 5) | rd); }
++inline void REV16_w(int rd, int rn) { emit(0x5ac00400 | (rn << 5) | rd); }
++inline void SXTH_w(int rd, int rn) { bitfield(false, 0, rd, rn, 0, 15); }
++inline void BFI_w(int rd, int rn, int lsb, int width) { bitfield(false, 1, rd, rn, (32 - lsb) & 31, width - 1); }
++inline void UBFX_w(int rd, int rn, int lsb, int width) { bitfield(false, 2, rd, rn, lsb, lsb + width - 1); }
++inline void LSL_wi(int rd, int rn, int sh) { bitfield(false, 2, rd, rn, (32 - sh) & 31, 31 - sh); }
++inline void LSR_wi(int rd, int rn, int sh) { bitfield(false, 2, rd, rn, sh, 31); }
++inline void ROR_wi(int rd, int rn, int sh) { emit(0x13800000 | (rn << 16) | ((sh & 31) << 10) | (rn << 5) | rd); }
++inline void CMP_w0(int rn) { addsub_imm(false, true, true, XZR, rn, 0); }
++inline void LDRB_wi(int rt, int rn, uint32 off) { ldst_uimm(0x39400000, rt, rn, off, 0); }
++// Register-offset accesses, the index a whole X register (LSL #0)
++inline void ldst_x(uint32 base, int rt, int rn, int rm) { emit(base | (rm << 16) | (rn << 5) | rt); }
++enum { LDR_W_X = 0xb8606800, STR_W_X = 0xb8206800, LDRB_W_X = 0x38606800, STRB_W_X = 0x38206800,
++       LDRH_W_X = 0x78606800, STRH_W_X = 0x78206800 };
++
++// A 32-bit logical immediate (AND, ORR, EOR), if v has one: a rotated run of
++// ones, replicated. Every PowerPC rotate mask but all ones has one.
++bool logic_imm32(uint32 v, uint32 *enc)
++{
++	if (v == 0 || v == 0xffffffff)
++		return false;
++	for (unsigned size = 2; size <= 32; size <<= 1) {
++		const uint32 mask = size == 32 ? 0xffffffff : (1u << size) - 1;
++		const uint32 e = v & mask;
++		bool rep = true;
++		for (unsigned i = size; i < 32; i += size)
++			if (((v >> i) & mask) != e) { rep = false; break; }
++		if (!rep)
++			continue;
++		for (unsigned r = 0; r < size; r++) {
++			const uint32 p = r == 0 ? e : (((e << r) | (e >> (size - r))) & mask);
++			if (p != 0 && p != mask && (p & (p + 1)) == 0) {
++				const unsigned ones = __builtin_popcount(p);
++				const uint32 imms = ((~(size - 1) << 1) & 0x3f) | (ones - 1);
++				*enc = (r << 16) | (imms << 10);
++				return true;
++			}
++		}
++		return false;
++	}
++	return false;
++}
++// opc: 0 AND, 1 ORR, 2 EOR, 3 ANDS; rd = rn OP v, through IP1 when v has no encoding
++void logic_wimm(int opc, int rd, int rn, uint32 v);
 +inline void fix19(uint32 *at, const uint32 *to) { *at |= ((uint32)(to - at) & 0x7ffff) << 5; }
 +
 +void MOV_wimm(int rd, uint32 v)
@@ -432,6 +511,27 @@ new file mode 100644
 +	else if ((v & 0xffff0000) == 0xffff0000) movw(0, false, rd, ~v & 0xffff, 0);
 +	else if ((v & 0xffff) == 0xffff) movw(0, false, rd, (~v >> 16) & 0xffff, 1);
 +	else { movw(2, false, rd, v & 0xffff, 0); movw(3, false, rd, v >> 16, 1); }
++}
++
++void logic_wimm(int opc, int rd, int rn, uint32 v)
++{
++	uint32 enc;
++	if (logic_imm32(v, &enc))
++		emit((opc << 29) | 0x12000000 | enc | (rn << 5) | rd);
++	else {
++		MOV_wimm(IP1, v);
++		logic_reg(false, opc, false, rd, rn, IP1);
++	}
++}
++
++// rd = rn + v, flags untouched; rn must not be IP1
++void ADD_wimm(int rd, int rn, int32 v)
++{
++	if (v == 0) { if (rd != rn) MOV_ww(rd, rn); }
++	else if (v > 0 && v < 4096) ADD_wi(rd, rn, v);
++	else if (v < 0 && v > -4096) SUB_wi(rd, rn, -v);
++	else if ((v & 0xfff) == 0 && v > 0 && v < (1 << 24)) addsub_imm(false, false, false, rd, rn, v >> 12, true);
++	else { MOV_wimm(IP1, v); addsub_reg(false, false, false, rd, rn, IP1); }
 +}
 +
 +void MOV_ximm(int rd, uint64 v)
@@ -458,6 +558,9 @@ new file mode 100644
 +const uint32 OFF_CR = offsetof(powerpc_registers, cr);
 +const uint32 OFF_PC = offsetof(powerpc_registers, pc);
 +const uint32 OFF_SPCFLAGS = offsetof(powerpc_registers, spcflags);
++const uint32 OFF_LR = offsetof(powerpc_registers, lr);
++const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
++const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);	// powerpc_xer_register's first byte
 +
 +inline uint32 gpr_off(int r) { return OFF_GPR + 4 * r; }
 +
@@ -486,11 +589,22 @@ new file mode 100644
 +
 +// Why translated code went back to the loop
 +enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_KINDS };
-+const char *const exit_names[EXIT_KINDS] = { "budget", "unlinked", "table", "leave" };
 +uint64 exit_count[EXIT_KINDS];
 +uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
 +uint32 *exit_nostore;				// the register file is already the truth
 +uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
++uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE
++
++// The cold path of a load or store: where vm.hpp would put the access (the
++// zero page, the Kernel Data, the stray page), as an offset from X_BASE
++uint64 mem_cold_offset(uint32 off)
++{
++	const uint32 ea = off + guest_low();
++	return (uint64)((uintptr)vm_do_get_real_address(ea) - ((uintptr)VMBaseDiff + guest_low()));
++}
++// Whether the fast path holds: the block above the zero page and below both
++// Kernel Data windows, so that one compare routes as vm.hpp does
++bool mem_fast_ok;
 +
 +typedef uint64 (*enter_fn)(void *code);
 +enter_fn jit_enter;
@@ -500,6 +614,8 @@ new file mode 100644
 +void build_thunks(powerpc_cpu *cpu)
 +{
 +	powerpc_registers *regs = ppc_jit_access::regs(cpu);
++	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
++		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
 +	write_begin();
 +	uint32 *start = code_ptr;
 +
@@ -565,6 +681,26 @@ new file mode 100644
 +	fix19(leave, code_ptr);
 +	ADD_xi(SP, SP, 16);
 +	B_to(exit_via[EXIT_LEAVE]);
++
++	// Called by a load or store whose address is outside the block. Calls C,
++	// so it keeps every caller-saved register a block may hold, and NZCV, which
++	// may hold a CR field not yet written to w22.
++	mem_cold_thunk = code_ptr;
++	STP_x_pre(0, 1, SP, -160);
++	for (int r = 2; r < 16; r += 2)
++		STP_x(r, r + 1, SP, 8 * r);
++	emit(0xd53b4200 | 0);			// MRS x0, NZCV
++	STP_x(30, 0, SP, 128);
++	MOV_ww(0, IP0);
++	MOV_ximm(1, (uintptr)&mem_cold_offset);
++	BLR(1);
++	MOV_xx(IP0, 0);
++	LDP_x(30, 0, SP, 128);
++	emit(0xd51b4200 | 0);			// MSR NZCV, x0
++	for (int r = 14; r >= 2; r -= 2)
++		LDP_x(r, r + 1, SP, 8 * r);
++	LDP_x_post(0, 1, SP, 160);
++	RET();
 +
 +	code_after_thunks = code_ptr;
 +	if (sw.dump) {
@@ -658,18 +794,104 @@ new file mode 100644
 + */
 +
 +const unsigned MAX_INSNS = 64;
-+// Room, in words, kept for one instruction and for the block's end
++// Room, in words, kept for one instruction, for each exit stub still to come,
++// and for the block's end. Nothing is checked while one instruction is emitted.
 +const size_t INSN_MAX_WORDS = 64;
++const size_t STUB_MAX_WORDS = 24;
 +const size_t TAIL_WORDS = 64;
++const unsigned MAX_STUBS = 2 * MAX_INSNS;
++
++// Code emitted out of line, after the block's end
++enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM };
++struct stub_t {
++	int kind;
++	uint32 *branch;			// the branch to it, to be fixed
++	bool tbz;				// that branch is a TBZ/TBNZ (14-bit offset)
++	uint32 *back;			// STUB_MEM: where the access resumes
++	uint32 target;			// STUB_EXIT: the guest PC
++	int lazy;				// the CR field still in NZCV there, or -1
++	bool lazy_unsigned;
++};
++stub_t stubs[MAX_STUBS];
++unsigned n_stubs;
 +
 +struct tctx_t {
 +	powerpc_cpu *cpu;
 +	uint32 pc;				// the instruction being translated
++	int lazy;				// the CR field whose LT, GT, EQ are in NZCV and not in w22, or -1
++	bool lazy_unsigned;		// from an unsigned compare: LO, HI, EQ
 +} cx;
++
++stub_t *add_stub(int kind, uint32 *branch, bool tbz)
++{
++	stub_t *t = &stubs[n_stubs++];
++	t->kind = kind;
++	t->branch = branch;
++	t->tbz = tbz;
++	t->back = NULL;
++	t->target = 0;
++	t->lazy = cx.lazy;
++	t->lazy_unsigned = cx.lazy_unsigned;
++	return t;
++}
++
++// The lazy field into w22: LT GT EQ from NZCV, SO from XER as record_cr
++// takes it. Flags are only read.
++void emit_materialise(int field, bool is_unsigned)
++{
++	CSET_w(IP0, is_unsigned ? CC_LO : CC_LT);
++	CSET_w(IP1, is_unsigned ? CC_HI : CC_GT);
++	logic_reg(false, 1, false, IP0, IP1, IP0, 0, 1);		// ORR w16, w17, w16, LSL #1
++	CSET_w(IP1, CC_EQ);
++	logic_reg(false, 1, false, IP0, IP1, IP0, 0, 1);
++	LDRB_wi(IP1, X_REGS, OFF_XER_SO);
++	logic_reg(false, 1, false, IP0, IP1, IP0, 0, 1);
++	BFI_w(W_CR, IP0, 28 - 4 * field, 4);
++}
++
++void materialise(void)
++{
++	if (cx.lazy >= 0) {
++		emit_materialise(cx.lazy, cx.lazy_unsigned);
++		cx.lazy = -1;
++	}
++}
++
++// A compare or record form is about to set NZCV for field f
++void lazy_set(int field, bool is_unsigned)
++{
++	cx.lazy = field;
++	cx.lazy_unsigned = is_unsigned;
++}
++void lazy_prepare(int field)
++{
++	if (cx.lazy >= 0 && cx.lazy != field)
++		materialise();
++}
++
++// Guest registers in translated code
++inline int rget(int r, int tmp)
++{
++	if (host_of[r] >= 0)
++		return host_of[r];
++	LDR_wi(tmp, X_REGS, gpr_off(r));
++	return tmp;
++}
++inline int rdst(int r, int tmp) { return host_of[r] >= 0 ? host_of[r] : tmp; }
++inline void rput(int r, int src) { if (host_of[r] < 0) STR_wi(src, X_REGS, gpr_off(r)); }
++
++// CR0 from a result, as record_cr0 computes it
++void emit_record(int rd)
++{
++	lazy_prepare(0);
++	CMP_w0(rd);
++	lazy_set(0, false);
++}
 +
 +// The instruction through its handler, from inside the block
 +void emit_handler(uint32 opcode, const instr_info_t *ii)
 +{
++	materialise();
 +	MOV_wimm(0, cx.pc);
 +	MOV_wimm(1, opcode);
 +	MOV_ximm(2, (uintptr)ii->execute.ptr());
@@ -677,18 +899,355 @@ new file mode 100644
 +	stats.handlers++;
 +}
 +
-+// Leave for the PC in the register file
-+void emit_exit_dynamic(void)
++// Leave for the guest PC in w0, CR complete
++void emit_exit_w0(void)
 +{
-+	LDR_wi(0, X_REGS, OFF_PC);
 +	B_to(exit_via[EXIT_TABLE]);
 +}
 +
-+// Leave for a PC known now
++// Leave for a PC known now, CR complete
 +void emit_exit_static(uint32 target)
 +{
 +	MOV_wimm(0, target);
 +	B_to(exit_via[EXIT_TABLE]);
++}
++
++/*
++ *  Forms translated
++ */
++
++enum { T_NONE, T_NEXT, T_END };		// not translated; go on; the block ends here
++
++inline uint32 ppc_mask(int mb, int me)
++{
++	const uint32 a = 0xffffffffu >> mb, b = 0xffffffffu << (31 - me);
++	return mb <= me ? (a & b) : (a | b);
++}
++
++int translate_rlwinm(uint32 op)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, sh = (op >> 11) & 31;
++	const int mb = (op >> 6) & 31, me = (op >> 1) & 31;
++	const uint32 m = ppc_mask(mb, me);
++	const int s = rget(rs, 1), a = rdst(ra, 0);
++	if (sh == 0) {
++		if (m == 0xffffffff) MOV_ww(a, s);
++		else logic_wimm(0, a, s, m);
++	} else if (m == 0xffffffff)
++		ROR_wi(a, s, 32 - sh);
++	else if (mb == 0 && me == 31 - sh)
++		LSL_wi(a, s, sh);
++	else if (me == 31 && sh + mb == 32)
++		LSR_wi(a, s, mb);
++	else if (me == 31 && sh + mb > 32)
++		UBFX_w(a, s, 32 - sh, 32 - mb);
++	else {
++		ROR_wi(a, s, 32 - sh);
++		logic_wimm(0, a, a, m);
++	}
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
++// rD = rA + rB, or rB - rA (subf); Rc, no OE
++int translate_addsub(uint32 op, bool sub)
++{
++	if (op & 0x400)
++		return T_NONE;				// OE: XER's OV and SO, the handler's
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int a = rget(ra, 1), b = rget(rb, 2), d = rdst(rd, 0);
++	if (sub) addsub_reg(false, true, false, d, b, a);
++	else addsub_reg(false, false, false, d, a, b);
++	rput(rd, d);
++	if (op & 1)
++		emit_record(d);
++	return T_NEXT;
++}
++
++// rA = rS op rB: opc 0 AND, 1 ORR, 2 EOR
++int translate_logic(uint32 op, int opc)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int s = rget(rs, 1), b = rget(rb, 2), a = rdst(ra, 0);
++	logic_reg(false, opc, false, a, s, b);
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
++// rA = rS op imm (ori, oris, xori, xoris, andi., andis.)
++int translate_logic_imm(uint32 op, int opc, bool shifted, bool record)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const uint32 v = shifted ? (op & 0xffff) << 16 : op & 0xffff;
++	const int s = rget(rs, 1), a = rdst(ra, 0);
++	if (v == 0)
++		opc == 0 ? MOV_ww(a, XZR) : MOV_ww(a, s);
++	else
++		logic_wimm(opc, a, s, v);
++	rput(ra, a);
++	if (record)
++		emit_record(a);
++	return T_NEXT;
++}
++
++// cmp, cmpl, cmpi, cmpli: the field left in NZCV
++int translate_compare(uint32 op, bool is_unsigned, bool imm)
++{
++	if (op & (1 << 21))
++		return T_NONE;				// L = 1: 64-bit, the handler's
++	const int crf = (op >> 23) & 7, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	lazy_prepare(crf);
++	const int a = rget(ra, 1);
++	if (imm) {
++		const int32 v = is_unsigned ? (int32)(op & 0xffff) : (int32)(int16)(op & 0xffff);
++		if (v >= 0 && v < 4096)
++			addsub_imm(false, true, true, XZR, a, v);
++		else if (v < 0 && v > -4096)
++			addsub_imm(false, false, true, XZR, a, -v);		// CMN: the same N Z V for a signed compare
++		else {
++			MOV_wimm(IP1, v);
++			addsub_reg(false, true, true, XZR, a, IP1);
++		}
++	} else {
++		const int b = rget(rb, 2);
++		addsub_reg(false, true, true, XZR, a, b);
++	}
++	lazy_set(crf, is_unsigned);
++	return T_NEXT;
++}
++
++// The condition register bit BI tested: a branch to `to` when it is `want`.
++// Returns the branch to fix; *tbz says which offset it has.
++uint32 *emit_cr_test(int bi, bool want, bool *tbz)
++{
++	const int field = bi >> 2, bit = bi & 3;
++	if (field == cx.lazy && bit < 3) {
++		static const int cc_signed[3] = { CC_LT, CC_GT, CC_EQ };
++		static const int cc_unsigned[3] = { CC_LO, CC_HI, CC_EQ };
++		int cc = (cx.lazy_unsigned ? cc_unsigned : cc_signed)[bit];
++		if (!want)
++			cc ^= 1;
++		*tbz = false;
++		return Bcond_fwd(cc);
++	}
++	if (field == cx.lazy)
++		materialise();				// SO: in w22 only
++	*tbz = true;
++	return TBZ_fwd(want, W_CR, 31 - bi);
++}
++
++// bc's CTR decrement and condition, BO as kpx reads it: a branch to a stub of
++// `kind` when taken, the block going on otherwise. False when BO asks nothing.
++bool emit_bc_tests(uint32 op, int kind, uint32 target)
++{
++	const int bo = (op >> 21) & 31, bi = (op >> 16) & 31;
++	const bool dec = !(bo & 4), cond = !(bo & 0x10);
++	if (!dec && !cond)
++		return false;
++	uint32 *skip = NULL;
++	if (dec) {
++		LDR_wi(IP0, X_REGS, OFF_CTR);
++		SUB_wi(IP0, IP0, 1);
++		STR_wi(IP0, X_REGS, OFF_CTR);
++		const bool if_zero = bo & 2;
++		if (cond)
++			skip = if_zero ? CBNZ_w_fwd(IP0) : CBZ_w_fwd(IP0);
++		else {
++			uint32 *br = if_zero ? CBZ_w_fwd(IP0) : CBNZ_w_fwd(IP0);
++			add_stub(kind, br, false)->target = target;
++		}
++	}
++	if (cond) {
++		bool tbz;
++		uint32 *br = emit_cr_test(bi, (bo & 8) != 0, &tbz);
++		add_stub(kind, br, tbz)->target = target;
++	}
++	if (skip)
++		fix19(skip, code_ptr);
++	return true;
++}
++
++int translate_branch(uint32 op)
++{
++	const int opcd = op >> 26;
++	const bool lk = op & 1;
++	if (opcd == 18) {						// b, bl, ba, bla
++		const uint32 target = ((op & 2 ? 0 : cx.pc) + ((int32)(op << 6) >> 6)) & ~3u;
++		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
++		materialise();
++		emit_exit_static(target);
++		return T_END;
++	}
++	if (opcd == 16) {						// bc
++		const uint32 target = ((op & 2 ? 0 : cx.pc) + (int32)(int16)(op & 0xfffc)) & ~3u;
++		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
++		if (emit_bc_tests(op, STUB_EXIT, target))
++			return T_NEXT;
++		materialise();
++		emit_exit_static(target);
++		return T_END;
++	}
++	// bclr, bcctr: the target read before LK writes LR
++	const int xo = (op >> 1) & 0x3ff, bo = (op >> 21) & 31;
++	if (xo == 528 && !(bo & 4))
++		return T_NONE;						// bcctr decrementing CTR: kpx reads CTR after
++	LDR_wi(0, X_REGS, xo == 16 ? OFF_LR : OFF_CTR);
++	logic_wimm(0, 0, 0, ~3u);
++	if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
++	if (emit_bc_tests(op, STUB_EXIT_DYNAMIC, 0))
++		return T_NEXT;
++	materialise();
++	emit_exit_w0();
++	return T_END;
++}
++
++// mfspr/mtspr LR and CTR
++int translate_spr(uint32 op, bool to)
++{
++	const int rd = (op >> 21) & 31;
++	const int spr = ((op >> 16) & 31) | (((op >> 11) & 31) << 5);
++	if (spr != 8 && spr != 9)
++		return T_NONE;
++	const uint32 off = spr == 8 ? OFF_LR : OFF_CTR;
++	if (to)
++		STR_wi(rget(rd, 1), X_REGS, off);
++	else {
++		const int d = rdst(rd, 0);
++		LDR_wi(d, X_REGS, off);
++		rput(rd, d);
++	}
++	return T_NEXT;
++}
++
++// Loads and stores, D-form: EA in w0, then x16 = EA - gGuestLow checked against
++// gGuestSize with no flag set, and the access at X_BASE + x16. Outside the
++// block, the cold thunk gives x16 the offset vm.hpp's routing gives.
++enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_STW, M_STB, M_STH };
++
++int translate_mem(uint32 op, int kind, bool update)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const bool store = kind >= M_STW;
++	if (update && (ra == 0 || (!store && ra == rd)))
++		return T_NONE;						// invalid forms: the handler's answer
++	const int32 d = (int16)(op & 0xffff);
++	if (ra == 0) MOV_wimm(0, d);
++	else ADD_wimm(0, rget(ra, 1), d);
++	MOV_wimm(IP1, guest_low());
++	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
++	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
++	uint32 *br = TBZ_fwd(false, IP1, 63);
++	add_stub(STUB_MEM, br, true)->back = code_ptr;
++	switch (kind) {
++	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: {
++		const int t = rdst(rd, 2);
++		ldst_x(kind == M_LWZ ? LDR_W_X : kind == M_LBZ ? LDRB_W_X : LDRH_W_X, t, X_BASE, IP0);
++		if (kind == M_LWZ) REV_w(t, t);
++		else if (kind != M_LBZ) REV16_w(t, t);
++		if (kind == M_LHA) SXTH_w(t, t);
++		rput(rd, t);
++		break;
++	}
++	case M_STW: REV_w(IP1, rget(rd, 2)); ldst_x(STR_W_X, IP1, X_BASE, IP0); break;
++	case M_STH: REV16_w(IP1, rget(rd, 2)); ldst_x(STRH_W_X, IP1, X_BASE, IP0); break;
++	case M_STB: ldst_x(STRB_W_X, rget(rd, 2), X_BASE, IP0); break;
++	}
++	if (update) {
++		const int a = rdst(ra, 1);
++		MOV_ww(a, 0);
++		rput(ra, a);
++	}
++	return T_NEXT;
++}
++
++int translate_native(uint32 op)
++{
++	switch (op >> 26) {
++	case 14: case 15: {						// addi, addis
++		const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++		const int32 v = (op >> 26) == 14 ? (int32)(int16)(op & 0xffff) : (int32)((op & 0xffff) << 16);
++		const int d = rdst(rd, 0);
++		if (ra == 0) MOV_wimm(d, v);
++		else ADD_wimm(d, rget(ra, 1), v);
++		rput(rd, d);
++		return T_NEXT;
++	}
++	case 10: return translate_compare(op, true, true);		// cmpli
++	case 11: return translate_compare(op, false, true);		// cmpi
++	case 16: case 18: return translate_branch(op);
++	case 19: {
++		const int xo = (op >> 1) & 0x3ff;
++		return xo == 16 || xo == 528 ? translate_branch(op) : T_NONE;
++	}
++	case 21: return translate_rlwinm(op);
++	case 24: return translate_logic_imm(op, 1, false, false);	// ori
++	case 25: return translate_logic_imm(op, 1, true, false);	// oris
++	case 26: return translate_logic_imm(op, 2, false, false);	// xori
++	case 27: return translate_logic_imm(op, 2, true, false);	// xoris
++	case 28: return translate_logic_imm(op, 0, false, true);	// andi.
++	case 29: return translate_logic_imm(op, 0, true, true);		// andis.
++	case 31:
++		switch ((op >> 1) & 0x3ff) {
++		case 0: return translate_compare(op, false, false);	// cmp
++		case 32: return translate_compare(op, true, false);	// cmpl
++		case 266: return translate_addsub(op, false);			// add
++		case 40: return translate_addsub(op, true);			// subf
++		case 28: return translate_logic(op, 0);				// and
++		case 444: return translate_logic(op, 1);				// or
++		case 316: return translate_logic(op, 2);				// xor
++		case 339: return translate_spr(op, false);				// mfspr
++		case 467: return translate_spr(op, true);				// mtspr
++		}
++		return T_NONE;
++	case 32: return translate_mem(op, M_LWZ, false);
++	case 33: return translate_mem(op, M_LWZ, true);
++	case 34: return translate_mem(op, M_LBZ, false);
++	case 35: return translate_mem(op, M_LBZ, true);
++	case 36: return translate_mem(op, M_STW, false);
++	case 37: return translate_mem(op, M_STW, true);
++	case 38: return translate_mem(op, M_STB, false);
++	case 39: return translate_mem(op, M_STB, true);
++	case 40: return translate_mem(op, M_LHZ, false);
++	case 41: return translate_mem(op, M_LHZ, true);
++	case 42: return translate_mem(op, M_LHA, false);
++	case 43: return translate_mem(op, M_LHA, true);
++	case 44: return translate_mem(op, M_STH, false);
++	case 45: return translate_mem(op, M_STH, true);
++	}
++	return T_NONE;
++}
++
++// The code that follows the block's end
++void emit_stubs(void)
++{
++	for (unsigned i = 0; i < n_stubs; i++) {
++		const stub_t &t = stubs[i];
++		if (t.tbz) fix14(t.branch, code_ptr);
++		else fix19(t.branch, code_ptr);
++		switch (t.kind) {
++		case STUB_MEM:
++			BL_to(mem_cold_thunk);
++			B_to(t.back);
++			break;
++		case STUB_EXIT:
++			if (t.lazy >= 0)
++				emit_materialise(t.lazy, t.lazy_unsigned);
++			emit_exit_static(t.target);
++			break;
++		case STUB_EXIT_DYNAMIC:
++			if (t.lazy >= 0)
++				emit_materialise(t.lazy, t.lazy_unsigned);
++			emit_exit_w0();
++			break;
++		}
++	}
++	n_stubs = 0;
 +}
 +
 +uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
@@ -700,31 +1259,53 @@ new file mode 100644
 +	uint32 *start = code_ptr;
 +	cx.cpu = cpu;
 +	cx.pc = pc;
++	cx.lazy = -1;
++	n_stubs = 0;
 +
 +	unsigned n = 0;
 +	bool ended = false;
 +	while (n < sw.block_max) {
-+		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS)
++		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS)
 +			break;
 +		const uint32 opcode = vm_read_memory_4(cx.pc);
 +		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
 +		uint32 * const before = code_ptr;
-+		emit_handler(opcode, ii);
-+		n++;
-+		if (ii->cflow & ppc_jit_access::CFLOW_END_BLOCK) {
-+			emit_exit_dynamic();
-+			ended = true;
++		const unsigned stubs_before = n_stubs;
++		const tctx_t saved = cx;
++		int r = sw.helpers ? T_NONE : translate_native(opcode);
++		if (r == T_NONE) {
++			// Nothing of a declined form stays: it is the handler's whole
++			code_ptr = before;
++			n_stubs = stubs_before;
++			cx = saved;
++			emit_handler(opcode, ii);
++			r = T_NEXT;
++			if (ii->cflow & ppc_jit_access::CFLOW_END_BLOCK) {
++				LDR_wi(0, X_REGS, OFF_PC);
++				emit_exit_w0();
++				r = T_END;
++			}
 +		}
++		n++;
 +		if ((size_t)(code_ptr - before) > INSN_MAX_WORDS) {
 +			fprintf(stderr, "ppc-jit: %08x at %08x emitted %u words\n", opcode, cx.pc, (unsigned)(code_ptr - before));
 +			abort();
 +		}
-+		if (ended)
++		if (r == T_END) {
++			ended = true;
 +			break;
++		}
 +		cx.pc += 4;
 +	}
-+	if (!ended)
++	if (!ended) {
++		materialise();
 +		emit_exit_static(cx.pc);
++	}
++	emit_stubs();
++	if (code_ptr > code_end) {
++		fprintf(stderr, "ppc-jit: block at %08x ran past code memory\n", pc);
++		abort();
++	}
 +
 +	// Where it came from: the instructions [pc, cx.pc]
 +	made[n_made].start = pc;
@@ -753,7 +1334,10 @@ new file mode 100644
 + */
 +
 +#ifndef JIT_PPC_OWN_POLL
-+uint64 poll_next, poll_period;
++uint64 poll_period;
++#if PPC_CHECK_TICKS
++uint64 poll_next;
++#endif
 +
 +uint64 poll_now(void)
 +{
@@ -826,6 +1410,8 @@ new file mode 100644
 +	if (sw.block_max < 1 || sw.block_max > MAX_INSNS)
 +		sw.block_max = MAX_INSNS;
 +	sw.pin = env_ulong("PPC_JIT_PIN", 1) != 0;
++	sw.helpers = env_ulong("PPC_JIT_HELPERS", 0) != 0;
++	sw.mem = env_ulong("PPC_JIT_MEM", 1) != 0;
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
 +	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
 +	if (sw.code_size < 256 * 1024)

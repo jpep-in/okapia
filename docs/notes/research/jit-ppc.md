@@ -527,6 +527,18 @@ vectors and both streams (`a9d5c9fb92f6f474`, `d85a9beb6a5bdff1`), also with `PP
 Desktop 7.6.1 reaches the Finder and OkapiaBench's 15 checks that a 90 s run reaches equal the interpreter's (M3,
 headless, two runs side by side): at 0.4–0.5× the interpreter's speed, `cpu_codegen` 0.08× (every
 `MakeDataExecutable` over translated code forgets everything).
+Then the first forms (still `0027`, rewritten as it grows like `0012`, since a later patch over a file an earlier one
+creates defeats `apply-patches.sh --check`): `addi`, `addis`, `add`, `subf`, `and`, `or`, `xor`, the immediate logical
+forms, `rlwinm`, the four compares, `b`, `bc` (a side exit), `bclr`, `bcctr`, `mfspr`/`mtspr` of LR and CTR, and the
+D-form loads and stores with update. One CR field lazy in NZCV with its kind, materialised (`CSET`×3, `ORR`×3, `LDRB`
+of XER.SO, `BFI`) before a handler, an exit, another field's compare or a branch on SO; record forms are `CMP wD, #0`.
+LR, CTR and CA stay in the register file: sixteen pinned GPRs and five fixed roles (`x19` regs, `x20` the block's
+host base, `x21` its size, `w22` CR, `w23` the budget) leave `x0`–`x4`, `x16`, `x17` as temporaries. The memory path is
+the plan's (`ADD`, `MOVZ`, `SUB`, `SUB`, `TBZ`, `LDR [x20, x16]`, `REV`); the cold stub calls `vm.hpp`'s own routing in
+C, saving `x0`–`x15` and NZCV, rather than routing in assembly. `vectors/jit-forms.txt` (`0028`, 4,028 vectors from
+`gen-jit-forms.py`) covers these forms and conventions; a translator reading an unsigned compare as signed fails 134.
+7.6.1: every OkapiaBench check of a 90 s run equal, `cpu_recurse` 3.4×, `cpu_calls` 2.7×, `cpu_sort` 2.1×, the
+Toolbox tests 1.0–1.9×, `cpu_chase_*` 1.0×, `cpu_codegen` still 0.07×.
 
 Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
 (`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite
