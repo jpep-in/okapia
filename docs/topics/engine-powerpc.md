@@ -181,13 +181,15 @@ setting from `SPVolCtl` — see [Input](input.md).
         image with `OKAPIA_JIT_ARM64=1`, a 68k Macintosh with `jit true` restarted into 7.6.1 with `jitppc true`
         hands its arena over, claimed once (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
-        maintenance on real caches, free heap through restarts and the engine switch; `JIT_PPC_SELFTEST`,
-        `run-test.sh` for this engine and five in-place restarts under QEMU
+        maintenance on real caches, free heap through restarts and the engine switch; `JIT_PPC_SELFTEST` and five
+        in-place restarts under QEMU (`run-test.sh` judges this engine since 2026-11-28)
   - [ ] The lockstep
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)
-- [ ] Boot-finished signal; a boot from a New World ROM file recorded
+- [x] Boot-finished signal: `Macintosh idle` from the ROM's `SynchIdleTime` patch, `IdlePatchReport()` saying
+      whether it went in (2026-11-28)
+- [ ] A boot from a New World ROM file recorded
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
 
 ## Pitfalls

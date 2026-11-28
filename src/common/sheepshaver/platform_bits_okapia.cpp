@@ -23,6 +23,7 @@
 #include "prefs.h"
 #include "ether.h"
 #include "sigsegv.h"
+#include "emul_op.h"
 
 #include <string.h>
 
@@ -66,9 +67,44 @@ uint64 GetTicks_usec (void)
  *  do, and wakes it on an interrupt. There is one thread here and it is the
  *  Macintosh, so sleeping would stop the machine rather than free it. Doing
  *  nothing is the correct implementation, not a placeholder.
+ *
+ *  The first call is worth a line, as on the other engine (main_okapia.cpp):
+ *  "idlewait" makes PatchROM put OP_IDLE_TIME into the ROM's SynchIdleTime
+ *  (rom_patches.cpp:2318), and emul_op.cpp calls this when it runs with no
+ *  event pending, which is the Macintosh saying it has finished starting.
+ *  screenshot.sh and run-test.sh wait for the same words from both engines.
+ *  IdlePatchReport() says, once, whether the patch went in at all.
  */
+static bool s_bIdleSeen;
+
 void idle_wait (void)
 {
+    if (!s_bIdleSeen)
+    {
+        s_bIdleSeen = true;
+        CLogger::Get ()->Write (FROM, LogNotice,
+                                "Macintosh idle: it has finished starting (%u ms)",
+                                (unsigned) (CTimer::GetClockTicks () / 1000));
+    }
+}
+
+void IdlePatchReport (void)
+{
+    // find_rom_trap() (rom_patches.cpp:260) is static: the same two reads.
+    // The patched word is the one after SynchIdleTime's first instruction.
+    const uint32 nTable = ROMBase + ReadMacInt32 (ROMBase + 0x22);
+    const uint32 nSynch = ReadMacInt32 (nTable + 4 * (0xabf7 & 0x3ff)) + 4;
+    const uint16 nWord = ReadMacInt16 (ROMBase + nSynch);
+    if (nWord == M68K_EMUL_OP_IDLE_TIME || nWord == M68K_EMUL_OP_IDLE_TIME_2)
+    {
+        CLogger::Get ()->Write (FROM, LogNotice, "Idle patch in SynchIdleTime: the boot can be timed");
+    }
+    else
+    {
+        CLogger::Get ()->Write (FROM, LogNotice,
+                                "no idle patch: SynchIdleTime has %04X at ROM+%X, the boot cannot be timed",
+                                (unsigned) nWord, (unsigned) nSynch);
+    }
 }
 
 void idle_resume (void)

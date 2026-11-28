@@ -12,6 +12,16 @@
 # OKAPIA_EXTRA_PREFS='jit true' adds those lines (\n separates them) to
 # the throwaway card's preferences, creating the file for a standalone image.
 #
+# OKAPIA_ENGINE=powerpc starts a standalone image on the PowerPC engine: the
+# ROM (OKAPIA_PPC_ROM, else qemu/sd-contents/ppc.rom) goes on the card as
+# ppc.rom, with its romppc line and the volume's engine line. Add
+# OKAPIA_EXTRA_PREFS='jitppc true' for the translator.
+#
+# The Mac must say it finished starting ("Macintosh idle", logged by both
+# engines at the first call of the SynchIdleTime patch): a run that never
+# booted proves nothing, and its verdict is INCONCLUSIVE. A System with no
+# idle patch is said so, and judged without it.
+#
 # The run works on a copy of qemu/sd.img — not to look away from corruption, but
 # to be able to see it. On the master image damage accumulates across runs and
 # nothing is attributable; from a known-good copy, whatever fsck_hfs reports was
@@ -70,13 +80,21 @@ if [ -n "$IMAGE" ]; then
 else
     cp "$SD" "$CARD"
 fi
-if [ -n "${OKAPIA_EXTRA_PREFS:-}" ]; then
+EXTRA_PREFS="${OKAPIA_EXTRA_PREFS:-}"
+if [ "${OKAPIA_ENGINE:-68k}" = "powerpc" ]; then
+    [ -n "$IMAGE" ] || { echo "OKAPIA_ENGINE=powerpc is for an image: qemu/sd.img says its own engine" >&2; exit 1; }
+    PPC_ROM="${OKAPIA_PPC_ROM:-${REPO_ROOT}/qemu/sd-contents/ppc.rom}"
+    [ -f "$PPC_ROM" ] || { echo "No PowerPC ROM at $PPC_ROM (OKAPIA_PPC_ROM)" >&2; exit 1; }
+    mcopy -i "$CARD" "$PPC_ROM" ::ppc.rom
+    EXTRA_PREFS="romppc /ppc.rom\nengine /machd76.image powerpc${EXTRA_PREFS:+\n$EXTRA_PREFS}"
+fi
+if [ -n "$EXTRA_PREFS" ]; then
     if [ -z "$IMAGE" ]; then
         mcopy -i "$CARD" ::Okapia_Prefs "${WORK}/prefs"
     fi
-    printf '\n%b\n' "$OKAPIA_EXTRA_PREFS" >> "${WORK}/prefs"
+    printf '\n%b\n' "$EXTRA_PREFS" >> "${WORK}/prefs"
     mcopy -i "$CARD" -o "${WORK}/prefs" ::Okapia_Prefs
-    printf 'preferences added to the card: %s\n' "$OKAPIA_EXTRA_PREFS"
+    printf 'preferences added to the card: %b\n' "$(printf '%s' "$EXTRA_PREFS" | sed 's/\\n/, /g')"
 fi
 
 qemu-system-aarch64 -M raspi3b -kernel "$KERNEL" -serial stdio -display none \
@@ -95,7 +113,7 @@ wait $QPID 2>/dev/null || true
 
 tr -d '\r' < "$LOG" > "${LOG}.txt" && mv "${LOG}.txt" "$LOG"
 printf '\nserial log: %s (%s lines)\n' "$LOG" "$(wc -l < "$LOG" | tr -d ' ')"
-grep -E "okapia-68k: running|okapia-video:" "$LOG" | tail -2 || true
+grep -E "okapia-68k: running|okapia-ppc: running|okapia-video:|translator running" "$LOG" | tail -3 || true
 
 # Did the Macintosh ever finish starting?
 #
@@ -103,10 +121,14 @@ grep -E "okapia-68k: running|okapia-video:" "$LOG" | tail -2 || true
 # is the gentle case, and this test exists for the harsh one. What matters is
 # that a green verdict cannot come from a run that never booted — the byte count
 # below already guards one half of that, and this guards the other, because a
-# Mac can write its way through a boot it never completes.
+# Mac can write its way through a boot it never completes. Both engines log the
+# same line; a run without it is INCONCLUSIVE below.
+BOOTED=no
 if grep -q "Macintosh idle" "$LOG"; then
+    BOOTED=yes
     printf 'boot      : the Mac reported itself idle, so it did finish starting\n'
 elif grep -q "no idle patch" "$LOG"; then
+    BOOTED=untimed
     printf 'boot      : this System has no idle patch, so the boot cannot be timed\n'
 else
     printf 'boot      : WARNING, the Mac never reported itself idle in %s s\n' "$SECONDS_TO_RUN"
@@ -143,11 +165,60 @@ else
     printf 'volume    : not named in the log, falling back to the first *.image\n'
 fi
 
+# What a full fsck_hfs finds, one line per kind of finding, the numbers in
+# brackets dropped. Not -q: that only reads the MDB's clean flag ("QUICKCHECK
+# ONLY") and passes a structure it never looked at. A full check finds things
+# Mac OS leaves on a healthy volume too (non-zero reserved catalog fields, a
+# used-then-freed node not erased), so findings are judged against the same
+# check of the volume as it was before the run.
+#   $1 = raw device
+fsck_findings() {
+    { fsck_hfs -n -d "$1" 2>&1 || true; } \
+        | grep -E '^   |^	invalid MDB' | grep -vE 'Executing fsck_hfs|The volume name is|Verify Status|^ +\(|^ +CBTStat' \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/ (node = [0-9]*)$//' | sort -u || true
+}
+
+# Said, and not counted as damage. The MDB's file and folder counts: fsck_hfs
+# calls them a minor repair, libhfs's scavenge does not recount them, and
+# nothing is read through them. A freed B-tree node not erased and non-zero
+# reserved catalog fields: what Mac OS itself leaves on a healthy volume.
+MINOR_FINDINGS='^(Master Directory Block needs minor repair|invalid MDB (drNmRtDirs|drFilCnt|drDirCnt|drNmFls)|Unused node is not erased|Reserved fields in the catalog record have incorrect data)$'
+# The next catalog ID as well, but only on a volume still marked in use, which
+# Mac OS checks when it mounts it: on one marked clean, a stale drNxtCNID is
+# the next file created with an ID already taken.
+INUSE_FINDINGS='^invalid MDB drNxtCNID$'
+
+
+# The baseline, from the volume before the run: the image given, or the boot
+# volume on the master card (read only, through a copy for the latter).
+BASELINE=""
+baseline_findings() {
+    local SRC="" DEV=""
+    if [ -n "$IMAGE" ]; then
+        SRC="$IMAGE"
+    elif [ -n "$BOOT_VOLUME" ]; then
+        SRC="${WORK}/before.img"
+        mcopy -n -i "$SD" "::${BOOT_VOLUME}" "$SRC" 2>/dev/null || return 0
+    else
+        return 0
+    fi
+    DEV="$(hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage \
+        "$SRC" 2>/dev/null | head -1 | awk '{print $1}')" || DEV=""
+    [ -n "$DEV" ] || return 0
+    BASELINE="$(fsck_findings "$DEV")"
+    hdiutil detach "$DEV" -quiet 2>/dev/null || true
+}
+baseline_findings
+if [ -n "$BASELINE" ]; then
+    printf 'before    : fsck finds on the volume as it was: %s\n' "$(printf '%s' "$BASELINE" | paste -sd ';' -)"
+fi
+
 # A small helper: report the volume state on the card as it stands.
 #   $1 = label
-# Sets VOL_FLAG and VOL_FSCK ("ok" / "bad" / "?").
+# Sets VOL_FLAG, VOL_INUSE ("yes", "bit11": bit 8 set and bit 11 too, or "no"), VOL_FSCK ("ok" / "minor" / "bad" / "?") and
+# VOL_NEW, what fsck finds that it did not find before the run.
 inspect_card() {
-    VOL_FLAG="?" ; VOL_FSCK="?"
+    VOL_FLAG="?" ; VOL_FSCK="?" ; VOL_INUSE="?" ; VOL_NEW=""
 
     # A mount point of our own, never /Volumes/OKAPIA: every Okapia card is
     # called OKAPIA, so with a real one plugged in the test card mounts as
@@ -175,14 +246,31 @@ inspect_card() {
     [ -f "$GUEST_IMAGE" ] || { cleanup; CARD_MOUNT=""; echo "no disk image on the card" >&2; return 1; }
 
     # MDB drAtrb, image offset 1034: bit 8 set (0100) means unmounted cleanly.
+    # Bit 11 (0800) means the opposite and is what Mac OS 7.6 and later set on
+    # the boot volume while it is mounted, leaving bit 8 alone (TN1150's
+    # kHFSBootVolumeInconsistentBit): 0900 is a volume in use, not a clean one.
     VOL_FLAG="$( { dd if="$GUEST_IMAGE" bs=1 skip=1034 count=2 2>/dev/null || true; } | xxd -p)"
+    VOL_INUSE="yes"
+    if [ -n "$VOL_FLAG" ] && (( (16#$VOL_FLAG & 0x0100) != 0 && (16#$VOL_FLAG & 0x0800) == 0 )); then
+        VOL_INUSE="no"
+    elif [ -n "$VOL_FLAG" ] && (( (16#$VOL_FLAG & 0x0100) != 0 )); then
+        VOL_INUSE="bit11"
+    fi
 
     # Without the explicit raw class hdiutil answers "image non reconnue": a
     # bare HFS volume has no header for it to sniff.
     IMAGE_DEV="$(hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage \
         "$GUEST_IMAGE" 2>/dev/null | head -1 | awk '{print $1}')" || IMAGE_DEV=""
     if [ -n "$IMAGE_DEV" ]; then
-        if fsck_hfs -n -q "$IMAGE_DEV" >/dev/null 2>&1; then VOL_FSCK="ok"; else VOL_FSCK="bad"; fi
+        VOL_NEW="$(comm -13 <(printf '%s\n' "$BASELINE") <(fsck_findings "$IMAGE_DEV") | sed '/^$/d')"
+        if [ -z "$VOL_NEW" ]; then
+            VOL_FSCK="ok"
+        elif [ -z "$(printf '%s\n' "$VOL_NEW" | grep -vE "$MINOR_FINDINGS" \
+                     | { [ "$VOL_INUSE" = "no" ] && cat || grep -vE "$INUSE_FINDINGS"; } || true)" ]; then
+            VOL_FSCK="minor"
+        else
+            VOL_FSCK="bad"
+        fi
     fi
     cleanup; IMAGE_DEV="" ; CARD_MOUNT=""
     return 0
@@ -193,8 +281,10 @@ inspect_card() {
 # fsck_hfs condemns it on that basis alone. So this reading is informational;
 # the verdict comes after the recovery below.
 inspect_card || exit 1
+KILL_INUSE="$VOL_INUSE"
 printf '\nafter kill: flag %s (%s), fsck says %s\n' "$VOL_FLAG" \
-    "$([ "$VOL_FLAG" = "0100" ] && echo 'clean' || echo 'in use, as expected')" "$VOL_FSCK"
+    "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11, as expected' ;; *) echo 'in use, as expected' ;; esac)" "$VOL_FSCK"
+[ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 # --- does the guest recover on its own? ---
 # HfsRepair is supposed to scavenge the volume before the Mac ever sees it. Boot
@@ -211,7 +301,15 @@ qemu-system-aarch64 -M raspi3b -kernel "$KERNEL" -serial "file:${RECOVER_LOG}" \
     -display none -drive "file=${CARD},if=sd,format=raw,cache=writethrough" \
     -device usb-kbd -device usb-mouse -semihosting > /dev/null 2>&1 &
 RPID=$!
-sleep 20
+# Until the kernel says it stopped after the repair, which halts the board and
+# ends QEMU: the PowerPC engine reaches the repair later than the 68k one (the
+# firmware hands over, the 4 MB ROM is read first). 90 s at most.
+for _ in $(seq 1 90); do
+    grep -q "Repair-only card: stopping here" "$RECOVER_LOG" 2>/dev/null && break
+    kill -0 $RPID 2>/dev/null || break
+    sleep 1
+done
+sleep 1
 kill -9 $RPID 2>/dev/null || true
 wait $RPID 2>/dev/null || true
 
@@ -221,6 +319,8 @@ if grep -q "repaired and marked clean" "$RECOVER_LOG" 2>/dev/null; then
 elif grep -q "marked in use" "$RECOVER_LOG" 2>/dev/null; then
     echo "recovery  : FAILED — the volume stayed dirty" >&2
     RESULT=1
+elif [ "$KILL_INUSE" = "bit11" ]; then
+    echo "recovery  : nothing scavenged: the repair reads bit 8, which Mac OS 7.6+ leaves set (bit 11 says in use)"
 else
     echo "recovery  : nothing to repair (the guest never dirtied the volume)"
 fi
@@ -230,10 +330,16 @@ rm -f "$RECOVER_LOG"
 # This is the property that matters. A hard kill may leave the volume marked in
 # use; what it must never leave is structural damage that survives the repair.
 inspect_card || exit 1
-printf 'after repair: flag %s, fsck says %s\n' "$VOL_FLAG" "$VOL_FSCK"
+printf 'after repair: flag %s (%s), fsck says %s\n' "$VOL_FLAG" \
+    "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11' ;; *) echo 'in use' ;; esac)" "$VOL_FSCK"
+[ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 if [ "$VOL_FSCK" = "bad" ]; then
     echo "VERDICT   : FAILED — the volume is still damaged after repair" >&2
+    RESULT=1
+elif [ "$VOL_INUSE" = "yes" ]; then
+    # Bit 8 still clear: the repair saw a volume in use and did not scavenge it.
+    echo "VERDICT   : FAILED — the volume is still marked in use after the repair" >&2
     RESULT=1
 elif [ -z "$BOOT_VOLUME" ]; then
     # The kernel did not name what it started from, so the volume inspected
@@ -243,8 +349,25 @@ elif [ -z "$BOOT_VOLUME" ]; then
     echo "VERDICT   : INCONCLUSIVE — the log names no boot volume, so the" >&2
     echo "            volume inspected was a guess. Nothing is proved." >&2
     RESULT=1
+elif [ "$BOOTED" = "no" ]; then
+    # The volume may have been killed halfway through a boot that would never
+    # have finished, or before the Mac wrote anything worth judging.
+    echo "VERDICT   : INCONCLUSIVE — the Mac never said it finished starting in" >&2
+    echo "            ${SECONDS_TO_RUN} s; give it longer. Nothing is proved." >&2
+    RESULT=1
 elif [ "$RESULT" -eq 0 ]; then
-    echo "VERDICT   : OK — a hard kill costs nothing the repair cannot undo"
+    NOTE=""; [ "$BOOTED" = "untimed" ] && NOTE=" (boot not timed: no idle patch)"
+    [ "$VOL_FSCK" = "minor" ] && NOTE="${NOTE} (minor findings only: stale MDB counts, which the scavenge does not recount, or what Mac OS leaves itself)"
+    if [ "$VOL_INUSE" = "bit11" ]; then
+        # Bit 8 set and bit 11 set: Okapia's repair reads bit 8 and passed it
+        # on; Mac OS 7.6 and later check such a boot volume when they mount it.
+        # Measured on 7.6.1 (docs/topics/storage.md): a stale drNxtCNID handed
+        # over this way was rebuilt, and the folders made next were sound.
+        echo "VERDICT   : OK — no structural damage; the volume is left in use (bit 11) for Mac OS's own"
+        echo "            mount check, which Okapia's repair does not replace${NOTE}"
+    else
+        echo "VERDICT   : OK — a hard kill costs nothing the repair cannot undo${NOTE}"
+    fi
 fi
 
 if [ "$RESULT" -eq 0 ]; then

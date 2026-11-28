@@ -237,6 +237,10 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
                             "Mac RAM at %p (guest 0x%08X), ROM at %p (guest 0x%08X)",
                             RAMBaseHost, (unsigned) RAMBase,
                             ROMBaseHost, (unsigned) ROMBase);
+    // Whether the first idle will be logged (platform_bits_okapia.cpp): the
+    // boot signal the test scripts wait for
+    extern void IdlePatchReport (void);
+    IdlePatchReport ();
 
     InputInit ();
     TickInit ();

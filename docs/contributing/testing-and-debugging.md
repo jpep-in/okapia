@@ -64,8 +64,8 @@ is ever lost to a `SIGKILL`. What the desktop owes against a power cut is its fl
 ([Desktop](../topics/desktop.md#status)), which only a host that loses its power can test. It says nothing of what lies below the interface on the board —
 USB, HDMI, the card, Wi-Fi — which QEMU and the Pi still judge.
 
-The 68k idle message is a useful milestone, but inspect the screenshot. PowerPC has no equivalent idle patch, so
-its screen is the boot verdict. The application's `--work-dir` test mode keeps the original workspace untouched;
+The idle message (`Macintosh idle`, logged by both engines since 2026-11-28) is a useful milestone, but inspect the
+screenshot: the screen is the boot verdict. The application's `--work-dir` test mode keeps the original workspace untouched;
 never point two running processes at one writable workspace or card. Current desktop audio, network and restart
 validation gaps are recorded in [Desktop status](../topics/desktop.md#status).
 
@@ -108,7 +108,9 @@ Every script checks the tree is built for QEMU ([Build](build.md)); a Pi kernel 
 - **`screenshot.sh`** — boots a throwaway copy headless and captures the Mac's screen **a moment after the Mac
   logs `Macintosh idle`**, the seconds being a deadline for a System with no idle patch. Only the screen can tell a
   booted Finder from a stalled Mac.
-- **`run-test.sh`** — the durability verdict, described in [Storage](../topics/storage.md#proving-it-run-testsh).
+- **`run-test.sh`** — the durability verdict, described in [Storage](../topics/storage.md#proving-it-run-testsh). It
+  judges either engine: `qemu/sd.img` as its preferences say, or an image given with `OKAPIA_ENGINE=powerpc` (the ROM
+  from `OKAPIA_PPC_ROM`, else `qemu/sd-contents/ppc.rom`) and `OKAPIA_EXTRA_PREFS='jitppc true'` for the translator.
 - **`check-large-volume.sh`** — a 3 GB volume with its System file past 2 GiB on a throwaway card; OK when the kernel
   reads that file's version ([Storage](../topics/storage.md#volumes-past-2-gib)). About 7 GB of scratch space for a
   few seconds.
@@ -215,7 +217,10 @@ the emulator quitting by itself.
 - [ ] Automated QEMU run in CI checking expected serial messages with a timeout, producing `kernel8.img`
 - [ ] Hardware checklist run on each milestone: HDMI, SD, USB, sound, Ethernet, temperature, long-run stability, power cut
 - [ ] Reuse `rcarmo/macemu-jit`'s test corpus (`jit-test/`, `BasiliskII/qa/`) to validate the interpreter, without its JIT
-- [ ] A boot signal for the PowerPC engine (SheepShaver has no idle patch)
+- [x] A boot signal for the PowerPC engine: the ROM's `SynchIdleTime` patch logs `Macintosh idle` as the 68k's does,
+      and `run-test.sh` judges a PowerPC card or image with it; a run that never idled is INCONCLUSIVE (2026-11-28)
+- [x] `run-test.sh` judges the structure with a full `fsck_hfs -n` against the volume as it was, and reads drAtrb
+      bit 11 as in use (2026-11-28)
 - [ ] Log rotation that keeps the chime and early boot lines of a session readable after a restart
 
 ## Pitfalls
@@ -232,6 +237,12 @@ the emulator quitting by itself.
 - **A failed assertion inside a member constructor is a silent hang**: nothing has been logged yet. Suspect a
   constructor argument when a kernel produces no output at all.
 - **A test must name what it judged** (`Boot volume:`), or it can go green on the wrong subject.
+- **`fsck_hfs -q` reads the clean flag and nothing else** ("QUICKCHECK ONLY"): until 2026-11-28 `run-test.sh` used
+  it, so its "fsck says ok" never looked at a B-tree. A full `fsck_hfs -n` also reports what Mac OS leaves on a healthy
+  volume (non-zero reserved catalog fields, freed B-tree nodes not erased): compare with the volume before the run.
+- **Mac OS 7.6 and later mark the boot volume in use with drAtrb bit 11 and leave bit 8 set** (TN1150's
+  `kHFSBootVolumeInconsistentBit`): `0900` after a pulled plug is a volume in use, which a test reading bit 8 alone
+  calls clean.
 - **`timeout` and backgrounding**: a session killed by anything but Shut Down is a pulled plug; use `run-test.sh`,
   which works on a copy.
 
