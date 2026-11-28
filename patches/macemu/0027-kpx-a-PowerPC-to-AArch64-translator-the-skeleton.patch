@@ -1,0 +1,948 @@
+kpx: a PowerPC to AArch64 translator, the skeleton
+
+PPC_ENABLE_JIT_ARM64 builds cpu/jit_arm64/ppc-jit-arm64.cpp, a
+translator of PowerPC blocks into AArch64 code that runs execute()'s
+first level in place of the decode-cache loop once a CPU is told to
+(enable_jit_arm64; SheepShaver's glue does it when "jit" is set). Nested
+runs, under an EMUL_OP or an interrupt, and runs the flight recorder
+watches stay the interpreter's.
+
+This first form sets the conventions every translated form will obey,
+and translates nothing itself: every instruction is a call to kpx's own
+handler, pf(cpu, opcode), from inside the block, the PC stored before.
+
+- Sixteen GPRs (r0-r12, r24, r27, r29, the most used under Mac OS 8.6,
+  measured) live in host registers while translated code runs, loaded
+  at entry, stored at exit and around every handler call; CR in w22.
+- A block is at most 64 instructions and ends after a form that ends a
+  block for kpx (branch, trap, SheepShaver's opcode); after any handler
+  that leaves spcflags non-empty, translated code is left.
+- Translations last until the guest invalidates code they came from: a
+  bit per 64 bytes of guest memory says where some came from, and
+  invalidate_cache_range() over one of them, or invalidate_cache(),
+  forgets them all at the next return to the loop.
+- Tables (blocks, 64K entries with a generation tag; the 8 MB of code
+  bits) and 16 MB of code memory are claimed once; nothing is allocated
+  while the guest runs.
+- Host interface: jit_ppc_host_alloc_code (hosted: MAP_JIT, written
+  under pthread_jit_write_protect_np on macOS) and jit_ppc_host_poll
+  (hosted: powerpc_check_ticks once a millisecond, by the clock).
+- Switches from the environment: PPC_JIT_BLOCK=n, PPC_JIT_PIN=0,
+  PPC_JIT_STATS=n, PPC_JIT_DUMP=file (assembler source of every block),
+  PPC_JIT_CODE_SIZE.
+
+jit-test (0017) builds a third testppc on AArch64 hosts, testppc-jit,
+and compare.py compares it with the plain loop on every vector and on
+the two random streams, whose digests must be the interpreter's.
+
+Written after reading Emu68's, PearPC's, Dolphin's and Cemu's
+translators, ideas only; modelled on BasiliskII's jit_arm64.cpp.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
+@@ -108,6 +108,22 @@
+ 
+ 
+ /**
++ *	PPC_ENABLE_JIT_ARM64
++ *
++ *		Define to 1 to build the PowerPC to AArch64 translator
++ *		(cpu/jit_arm64). It runs only once a CPU is told to
++ *		(enable_jit_arm64), on an AArch64 host.
++ **/
++
++#ifndef PPC_ENABLE_JIT_ARM64
++#define PPC_ENABLE_JIT_ARM64 0
++#endif
++#if PPC_ENABLE_JIT_ARM64 && !PPC_DECODE_CACHE
++#error "the translator is entered from the decode-cache loop's place: build with PPC_DECODE_CACHE"
++#endif
++
++
++/**
+  *	PPC_REENTRANT_JIT
+  *
+  *		Define to 1 if we are guaranteed to be able to invoke the JIT
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -31,6 +31,9 @@
+ #include "cpu/ppc/ppc-registers.hpp"
+ #if PPC_ENABLE_JIT 
+ #include "cpu/ppc/ppc-jit.hpp"
++#endif
++#if PPC_ENABLE_JIT_ARM64
++#include "cpu/jit_arm64/ppc-jit-arm64.hpp"
+ #endif
+ #include "cpu/ppc/ppc-instructions.hpp"
+ #include <vector>
+@@ -361,6 +364,16 @@
+ 	void enable_jit(uint32 cache_size = 0);
+ #endif
+ 
++#if PPC_ENABLE_JIT_ARM64
++	// The AArch64 translator (cpu/jit_arm64), which runs execute()'s first
++	// level in place of the decode-cache loop while it is on
++	friend struct ppc_jit_access;
++	bool use_jit_arm64;
++public:
++	void enable_jit_arm64(bool on = true) { use_jit_arm64 = on && ppc_jit_arm64_init(); }
++	bool jit_arm64_enabled() const { return use_jit_arm64; }
++#endif
++
+ private:
+ 
+ 	// Initializers & destructors
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -395,6 +395,9 @@
+ {
+ #if PPC_ENABLE_JIT
+ 	use_jit = false;
++#endif
++#if PPC_ENABLE_JIT_ARM64
++	use_jit_arm64 = false;
+ #endif
+ 	spcflags().init();
+ 	++ppc_refcount;
+@@ -404,6 +407,11 @@
+ powerpc_cpu::~powerpc_cpu()
+ {
+ 	--ppc_refcount;
++#if PPC_ENABLE_JIT_ARM64
++	// A CPU made later may be given this one's address: nothing translated
++	// for this one may run for it
++	ppc_jit_arm64_forget(this);
++#endif
+ #if PPC_PROFILE_COMPILE_TIME
+ 	clock_t emul_end_time = clock();
+ 
+@@ -641,6 +649,16 @@
+ 				// Compile new block
+ 				bi = compile_block(pc());
+ 			}
++		}
++#endif
++#if PPC_ENABLE_JIT_ARM64
++		// Translated code at the first level; a nested run, under an EMUL_OP or an
++		// interrupt, stays the interpreter's. So does a run the flight recorder
++		// watches, since translated code records no step.
++		if (use_jit_arm64 && execute_depth == 1 && !is_logging()) {
++			if (ppc_jit_arm64_execute(this))
++				invalidated_cache = true;
++			goto return_site;
+ 		}
+ #endif
+ #if PPC_DECODE_CACHE
+@@ -841,6 +859,9 @@
+ #if PPC_ENABLE_JIT
+ 	codegen.invalidate_cache();
+ #endif
++#if PPC_ENABLE_JIT_ARM64
++	ppc_jit_arm64_invalidate_all();
++#endif
+ #if PPC_DECODE_CACHE
+ 	decode_cache_p = decode_cache;
+ #endif
+@@ -880,4 +901,7 @@
+ 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
+ 	my_block_cache.clear_range(start, end);
+ #endif
++#if PPC_ENABLE_JIT_ARM64
++	ppc_jit_arm64_invalidate_range(start, end);
++#endif
+ }
+diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+--- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
++++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+@@ -194,6 +194,10 @@
+ 	if (PrefsFindBool("jit"))
+ 		enable_jit();
+ #endif
++#if PPC_ENABLE_JIT_ARM64
++	if (PrefsFindBool("jit"))
++		enable_jit_arm64();
++#endif
+ }
+ 
+ void sheepshaver_cpu::init_decoder()
+@@ -736,6 +740,17 @@
+ 	ppc_cpu->invalidate_cache_range(start, end);
+ }
+ 
++// Whether the CPU runs the AArch64 translator: asked for ("jit") and given
++// its memory
++bool ppc_jit_running(void)
++{
++#if PPC_ENABLE_JIT_ARM64
++	return ppc_cpu != NULL && ppc_cpu->jit_arm64_enabled();
++#else
++	return false;
++#endif
++}
++
+ // Dump PPC registers
+ static void dump_registers(void)
+ {
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.hpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.hpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.hpp
+@@ -0,0 +1,40 @@
++/*
++ *  ppc-jit-arm64.hpp - PowerPC to AArch64 translator for kpx_cpu
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef PPC_JIT_ARM64_H
++#define PPC_JIT_ARM64_H
++
++#include <stddef.h>
++
++class powerpc_cpu;
++
++// Tables and code memory, claimed once; false if any is refused
++extern bool ppc_jit_arm64_init(void);
++
++// execute() at its first level, in place of the decode-cache loop: runs until
++// SPCFLAG_CPU_EXEC_RETURN. True if a cache invalidation was seen meanwhile.
++extern bool ppc_jit_arm64_execute(powerpc_cpu *cpu);
++
++// Guest code changed: [start, end), or everything
++extern void ppc_jit_arm64_invalidate_range(uint32 start, uint32 end);
++extern void ppc_jit_arm64_invalidate_all(void);
++
++// The CPU is going away: nothing translated for it may run for another
++extern void ppc_jit_arm64_forget(powerpc_cpu *cpu);
++
++// Counters, as one line, for a port's periodic report
++extern int ppc_jit_arm64_report(char *buf, size_t size);
++
++// What the host provides. A hosted build takes the translator's own; a port
++// with no mmap defines JIT_PPC_OWN_MEMORY and supplies jit_ppc_host_alloc_code,
++// and JIT_PPC_OWN_POLL for jit_ppc_host_poll, called each time translated code
++// returns to the execution loop (the hosted one calls powerpc_check_ticks once
++// a millisecond, when PPC_CHECK_TICKS is set).
++extern void *jit_ppc_host_alloc_code(size_t size);
++extern void jit_ppc_host_poll(void);
++
++#endif /* PPC_JIT_ARM64_H */
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -0,0 +1,710 @@
++/*
++ *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  Written for Okapia after reading Emu68's, PearPC's, Dolphin's and Cemu's
++ *  translators (ideas only: no code is taken from any of them) and modelled on
++ *  BasiliskII's 68k translator, jit_arm64.cpp (patches/macemu/0012), whose
++ *  conventions it keeps. Design, in five rules:
++ *
++ *  1. Sixteen guest GPRs live in AArch64 registers while translated code runs
++ *     (r0-r12, r24, r27, r29: what Mac OS 8.6 uses most, measured). They are
++ *     loaded once on the way in and stored once on the way out, and around
++ *     every call to an interpreter handler, which reads the register file.
++ *     A pinned register is only ever written as a W register.
++ *  2. CR is held in w22, in kpx's packed layout, complete at every exit, so a
++ *     block always starts with CR whole.
++ *  3. Anything not translated is a call to kpx's own handler, pf(cpu, opcode),
++ *     from inside the block, with the PC stored before it. The block goes on
++ *     after it unless the form ends a block (a branch, a trap, SheepShaver's
++ *     opcode) or the handler left spcflags non-empty (an interrupt, a cache
++ *     invalidation, the end of the run): translated code is then left.
++ *  4. Translations last until the guest invalidates code they came from: a
++ *     bit per 64 bytes of guest memory says where some came from, and an
++ *     invalidation that touches one forgets every translation, at the next
++ *     return to the loop, when no translated frame is live.
++ *  5. Tables and code memory are claimed once, at the first start; nothing is
++ *     allocated while the guest runs.
++ */
++
++#include "sysdeps.h"
++#include "cpu/vm.hpp"
++#include "cpu/ppc/ppc-cpu.hpp"
++
++#if PPC_ENABLE_JIT_ARM64
++
++#include <cstddef>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#if defined(__aarch64__)
++
++#ifndef JIT_PPC_OWN_MEMORY
++#include <sys/mman.h>
++#endif
++#ifdef __APPLE__
++#include <pthread.h>
++#include <libkern/OSCacheControl.h>
++#include <mach/mach_time.h>
++#else
++#include <time.h>
++#endif
++
++#ifdef VM_PORT_PLACES_GUEST
++// The block the port placed (vm.hpp): the only memory translated accesses
++// reach without a call
++extern uint32 gGuestLow, gGuestSize;
++static inline uint32 guest_low(void) { return gGuestLow; }
++static inline uint32 guest_size(void) { return gGuestSize; }
++#else
++static inline uint32 guest_low(void) { return 0; }
++static inline uint32 guest_size(void) { return 0; }
++#endif
++
++// What the translator reads in the CPU
++struct ppc_jit_access {
++	typedef powerpc_cpu::instr_info_t instr_info_t;
++	enum { CFLOW_END_BLOCK = powerpc_cpu::CFLOW_END_BLOCK };
++	static powerpc_registers *regs(powerpc_cpu *cpu) { return &cpu->regs(); }
++	static const instr_info_t *decode(powerpc_cpu *cpu, uint32 opcode) { return cpu->decode(opcode); }
++	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
++	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
++};
++typedef ppc_jit_access::instr_info_t instr_info_t;
++typedef void (*handler_fn)(powerpc_cpu *, uint32);
++
++namespace {
++
++/*
++ *  Switches, read once from the environment at the first start (hosted
++ *  builds; a port without one sets them with setenv before)
++ */
++
++struct switches_t {
++	unsigned block_max;		// PPC_JIT_BLOCK: instructions per block, at most 64
++	bool pin;				// PPC_JIT_PIN=0: no GPR held in a host register
++	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
++	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
++	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
++};
++switches_t sw;
++
++unsigned long env_ulong(const char *name, unsigned long dflt)
++{
++	const char *e = getenv(name);
++	return e && *e ? strtoul(e, NULL, 0) : dflt;
++}
++
++/*
++ *  Code memory and emitter
++ */
++
++uint32 *code_base, *code_ptr, *code_end, *code_after_thunks;
++
++inline void emit(uint32 w) { *code_ptr++ = w; }
++
++void write_begin(void)
++{
++#ifdef __APPLE__
++	pthread_jit_write_protect_np(0);
++#endif
++}
++
++void write_end(uint32 *from, uint32 *to)
++{
++#ifdef __APPLE__
++	pthread_jit_write_protect_np(1);
++	sys_icache_invalidate(from, (char *)to - (char *)from);
++#else
++	__builtin___clear_cache((char *)from, (char *)to);
++#endif
++}
++
++// Registers with a role
++enum {
++	X_REGS = 19,		// &regs
++	X_BASE = 20,		// host address of guest gGuestLow
++	X_SIZE = 21,		// gGuestSize
++	W_CR = 22,			// the condition register, packed as kpx keeps it
++	W_BUDGET = 23,		// backward transfers left before the loop gets control
++	IP0 = 16, IP1 = 17,	// scratch, never live across an instruction
++	XZR = 31, SP = 31,
++};
++
++// Condition codes
++enum { CC_EQ, CC_NE, CC_HS, CC_LO, CC_MI, CC_PL, CC_VS, CC_VC, CC_HI, CC_LS, CC_GE, CC_LT, CC_GT, CC_LE };
++
++// A64 encodings, ARMv8.0 only. w: 32-bit, x: 64-bit.
++inline void addsub_imm(bool x, bool sub, bool s, int rd, int rn, uint32 imm12, bool lsl12 = false)
++	{ emit((x << 31) | (sub << 30) | (s << 29) | 0x11000000 | (lsl12 << 22) | ((imm12 & 0xfff) << 10) | (rn << 5) | rd); }
++inline void addsub_reg(bool x, bool sub, bool s, int rd, int rn, int rm, int shift = 0, int amount = 0)
++	{ emit((x << 31) | (sub << 30) | (s << 29) | 0x0b000000 | (shift << 22) | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd); }
++// opc: 0 AND, 1 ORR, 2 EOR, 3 ANDS; n: the second operand inverted (BIC, ORN, EON)
++inline void logic_reg(bool x, int opc, bool n, int rd, int rn, int rm, int shift = 0, int amount = 0)
++	{ emit((x << 31) | (opc << 29) | 0x0a000000 | (shift << 22) | (n << 21) | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd); }
++inline void movw(int opc, bool x, int rd, uint32 imm16, int hw)		// opc: 0 MOVN, 2 MOVZ, 3 MOVK
++	{ emit((x << 31) | (opc << 29) | 0x12800000 | (hw << 21) | ((imm16 & 0xffff) << 5) | rd); }
++inline void bitfield(bool x, int opc, int rd, int rn, int immr, int imms)	// opc: 0 SBFM, 1 BFM, 2 UBFM
++	{ emit((x << 31) | (opc << 29) | 0x13000000 | (x << 22) | ((immr & 63) << 16) | ((imms & 63) << 10) | (rn << 5) | rd); }
++inline void ldst_uimm(uint32 base, int rt, int rn, uint32 off, int scale)
++	{ emit(base | (((off >> scale) & 0xfff) << 10) | (rn << 5) | rt); }
++inline void ldst_pair(uint32 base, int rt1, int rt2, int rn, int off, int scale)
++	{ emit(base | (((off >> scale) & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt1); }
++
++inline void ADD_wi(int rd, int rn, uint32 imm) { addsub_imm(false, false, false, rd, rn, imm); }
++inline void SUB_wi(int rd, int rn, uint32 imm) { addsub_imm(false, true, false, rd, rn, imm); }
++inline void ADD_xi(int rd, int rn, uint32 imm) { addsub_imm(true, false, false, rd, rn, imm); }
++inline void SUB_xi(int rd, int rn, uint32 imm) { addsub_imm(true, true, false, rd, rn, imm); }
++inline void MOV_ww(int rd, int rm) { logic_reg(false, 1, false, rd, XZR, rm); }
++inline void MOV_xx(int rd, int rm) { logic_reg(true, 1, false, rd, XZR, rm); }
++inline void LDR_wi(int rt, int rn, uint32 off) { ldst_uimm(0xb9400000, rt, rn, off, 2); }
++inline void STR_wi(int rt, int rn, uint32 off) { ldst_uimm(0xb9000000, rt, rn, off, 2); }
++inline void LDR_xi(int rt, int rn, uint32 off) { ldst_uimm(0xf9400000, rt, rn, off, 3); }
++inline void STR_xi(int rt, int rn, uint32 off) { ldst_uimm(0xf9000000, rt, rn, off, 3); }
++inline void LDP_w(int r1, int r2, int rn, int off) { ldst_pair(0x29400000, r1, r2, rn, off, 2); }
++inline void STP_w(int r1, int r2, int rn, int off) { ldst_pair(0x29000000, r1, r2, rn, off, 2); }
++inline void LDP_x(int r1, int r2, int rn, int off) { ldst_pair(0xa9400000, r1, r2, rn, off, 3); }
++inline void STP_x(int r1, int r2, int rn, int off) { ldst_pair(0xa9000000, r1, r2, rn, off, 3); }
++inline void STP_x_pre(int r1, int r2, int rn, int off) { ldst_pair(0xa9800000, r1, r2, rn, off, 3); }
++inline void LDP_x_post(int r1, int r2, int rn, int off) { ldst_pair(0xa8c00000, r1, r2, rn, off, 3); }
++inline void STR_x_pre(int rt, int rn, int off) { emit(0xf8000c00 | ((off & 0x1ff) << 12) | (rn << 5) | rt); }
++inline void LDR_x_post(int rt, int rn, int off) { emit(0xf8400400 | ((off & 0x1ff) << 12) | (rn << 5) | rt); }
++inline void BR(int rn) { emit(0xd61f0000 | (rn << 5)); }
++inline void BLR(int rn) { emit(0xd63f0000 | (rn << 5)); }
++inline void RET(void) { emit(0xd65f03c0); }
++inline void B_to(const uint32 *to) { emit(0x14000000 | ((uint32)(to - code_ptr) & 0x03ffffff)); }
++inline void BL_to(const uint32 *to) { emit(0x94000000 | ((uint32)(to - code_ptr) & 0x03ffffff)); }
++// Forward branches, their offset filled in later by fix19/fix14
++inline uint32 *CBZ_w_fwd(int rt) { emit(0x34000000 | rt); return code_ptr - 1; }
++inline uint32 *CBNZ_w_fwd(int rt) { emit(0x35000000 | rt); return code_ptr - 1; }
++inline void fix19(uint32 *at, const uint32 *to) { *at |= ((uint32)(to - at) & 0x7ffff) << 5; }
++
++void MOV_wimm(int rd, uint32 v)
++{
++	if ((v & 0xffff0000) == 0) movw(2, false, rd, v, 0);
++	else if ((v & 0xffff) == 0) movw(2, false, rd, v >> 16, 1);
++	else if ((v & 0xffff0000) == 0xffff0000) movw(0, false, rd, ~v & 0xffff, 0);
++	else if ((v & 0xffff) == 0xffff) movw(0, false, rd, (~v >> 16) & 0xffff, 1);
++	else { movw(2, false, rd, v & 0xffff, 0); movw(3, false, rd, v >> 16, 1); }
++}
++
++void MOV_ximm(int rd, uint64 v)
++{
++	movw(2, true, rd, v & 0xffff, 0);
++	for (int hw = 1; hw < 4; hw++)
++		if ((v >> (16 * hw)) & 0xffff)
++			movw(3, true, rd, (v >> (16 * hw)) & 0xffff, hw);
++}
++
++/*
++ *  The register map
++ */
++
++// Guest GPR -> host register, or -1 when it lives in the register file
++int host_of[32];
++// Pinned registers by default: the profile's sixteen (jit-ppc.md, Phase 0)
++const int default_pins[][2] = {
++	{ 0, 5 }, { 1, 6 }, { 2, 7 }, { 3, 8 }, { 4, 9 }, { 5, 10 }, { 6, 11 }, { 7, 12 },
++	{ 8, 13 }, { 9, 14 }, { 10, 15 }, { 11, 24 }, { 12, 25 }, { 24, 26 }, { 27, 27 }, { 29, 28 },
++};
++
++const uint32 OFF_GPR = offsetof(powerpc_registers, gpr);
++const uint32 OFF_CR = offsetof(powerpc_registers, cr);
++const uint32 OFF_PC = offsetof(powerpc_registers, pc);
++const uint32 OFF_SPCFLAGS = offsetof(powerpc_registers, spcflags);
++
++inline uint32 gpr_off(int r) { return OFF_GPR + 4 * r; }
++
++// Every pinned register to the register file, or back from it: by pairs where
++// two neighbours in the file are both pinned
++void move_pinned(bool store)
++{
++	for (int r = 0; r < 32; r++) {
++		if (host_of[r] < 0)
++			continue;
++		if (r < 31 && host_of[r + 1] >= 0) {
++			if (store) STP_w(host_of[r], host_of[r + 1], X_REGS, gpr_off(r));
++			else LDP_w(host_of[r], host_of[r + 1], X_REGS, gpr_off(r));
++			r++;
++		} else {
++			if (store) STR_wi(host_of[r], X_REGS, gpr_off(r));
++			else LDR_wi(host_of[r], X_REGS, gpr_off(r));
++		}
++	}
++}
++
++/*
++ *  Thunks, emitted at the start of code memory after every flush, since the
++ *  CPU's address is written into them
++ */
++
++// Why translated code went back to the loop
++enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_KINDS };
++const char *const exit_names[EXIT_KINDS] = { "budget", "unlinked", "table", "leave" };
++uint64 exit_count[EXIT_KINDS];
++uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
++uint32 *exit_nostore;				// the register file is already the truth
++uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
++
++typedef uint64 (*enter_fn)(void *code);
++enter_fn jit_enter;
++
++const unsigned BUDGET = 4096;
++
++void build_thunks(powerpc_cpu *cpu)
++{
++	powerpc_registers *regs = ppc_jit_access::regs(cpu);
++	write_begin();
++	uint32 *start = code_ptr;
++
++	// uint64 jit_enter(void *code): the site to link, or 0
++	jit_enter = (enter_fn)code_ptr;
++	STP_x_pre(29, 30, SP, -96);
++	STP_x(19, 20, SP, 16);
++	STP_x(21, 22, SP, 32);
++	STP_x(23, 24, SP, 48);
++	STP_x(25, 26, SP, 64);
++	STP_x(27, 28, SP, 80);
++	MOV_ximm(X_REGS, (uintptr)regs);
++	MOV_ximm(X_BASE, (uintptr)VMBaseDiff + guest_low());
++	MOV_ximm(X_SIZE, guest_size());
++	move_pinned(false);
++	LDR_wi(W_CR, X_REGS, OFF_CR);
++	MOV_wimm(W_BUDGET, BUDGET);
++	BR(0);
++
++	// w0 = the next PC, x1 = the site
++	uint32 *exit_store = code_ptr;
++	move_pinned(true);
++	STR_wi(W_CR, X_REGS, OFF_CR);
++	STR_wi(0, X_REGS, OFF_PC);
++	exit_nostore = code_ptr;
++	MOV_xx(0, 1);
++	LDP_x(19, 20, SP, 16);
++	LDP_x(21, 22, SP, 32);
++	LDP_x(23, 24, SP, 48);
++	LDP_x(25, 26, SP, 64);
++	LDP_x(27, 28, SP, 80);
++	LDP_x_post(29, 30, SP, 96);
++	RET();
++
++	for (int k = 0; k < EXIT_KINDS; k++) {
++		exit_via[k] = code_ptr;
++		if (k != EXIT_UNLINKED)
++			MOV_xx(1, XZR);
++		MOV_ximm(2, (uintptr)&exit_count[k]);
++		LDR_xi(3, 2, 0);
++		ADD_xi(3, 3, 1);
++		STR_xi(3, 2, 0);
++		B_to(k == EXIT_LEAVE ? exit_nostore : exit_store);
++	}
++
++	// Called with w0 = the instruction's PC, w1 = its opcode, x2 = its handler,
++	// CR complete in w22. The handler runs on the register file; the block
++	// gets it back, unless the handler left spcflags non-empty: translated code
++	// is then left, from the register file as the handler left it.
++	handler_thunk = code_ptr;
++	STR_x_pre(30, SP, -16);
++	move_pinned(true);
++	STR_wi(W_CR, X_REGS, OFF_CR);
++	STR_wi(0, X_REGS, OFF_PC);
++	MOV_ximm(0, (uintptr)cpu);
++	BLR(2);
++	LDR_wi(0, X_REGS, OFF_SPCFLAGS);
++	uint32 *leave = CBNZ_w_fwd(0);
++	move_pinned(false);
++	LDR_wi(W_CR, X_REGS, OFF_CR);
++	LDR_x_post(30, SP, 16);
++	RET();
++	fix19(leave, code_ptr);
++	ADD_xi(SP, SP, 16);
++	B_to(exit_via[EXIT_LEAVE]);
++
++	code_after_thunks = code_ptr;
++	if (sw.dump) {
++		fprintf(sw.dump, "// thunks\nthunks_%p:\n", (void *)start);
++		for (uint32 *w = start; w < code_ptr; w++)
++			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
++	}
++	write_end(start, code_ptr);
++}
++
++/*
++ *  Blocks
++ */
++
++// The block table: open addressing on the PC, entries of an older generation
++// counting as empty, so that forgetting everything costs one increment
++struct block_entry { uint32 pc; uint32 gen; uint32 *code; };
++const unsigned BLOCK_BITS = 16;
++const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
++const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
++block_entry *block_table;
++uint32 block_gen = 1;
++
++// What the current generation translated, to clear code_bits at a flush
++struct made_t { uint32 start, end; };
++made_t *made;
++unsigned n_made;
++
++// One bit per 64 bytes of guest memory some translation was made from
++const size_t CODE_BITS_SIZE = (size_t)1 << 23;
++uint8 *code_bits;
++
++inline unsigned block_hash(uint32 pc) { return ((pc >> 2) ^ (pc >> 18)) & (BLOCK_SLOTS - 1); }
++
++block_entry *block_find(uint32 pc)
++{
++	for (unsigned i = block_hash(pc);; i = (i + 1) & (BLOCK_SLOTS - 1)) {
++		block_entry *e = &block_table[i];
++		if (e->gen != block_gen)
++			return NULL;
++		if (e->pc == pc)
++			return e;
++	}
++}
++
++block_entry *block_insert(uint32 pc)
++{
++	for (unsigned i = block_hash(pc);; i = (i + 1) & (BLOCK_SLOTS - 1)) {
++		block_entry *e = &block_table[i];
++		if (e->gen != block_gen) {
++			e->pc = pc;
++			e->gen = block_gen;
++			return e;
++		}
++	}
++}
++
++/*
++ *  State of the translator between runs
++ */
++
++powerpc_cpu *jit_cpu;			// the CPU the thunks were built for
++bool flush_pending;
++unsigned long flush_generation;	// raised by every flush: a site from before is gone
++
++struct stats_t {
++	unsigned long blocks, guest_insns, host_words, handlers;
++	unsigned long entries, flushes, invalidations, inval_hits;
++} stats;
++
++void flush_all(powerpc_cpu *cpu)
++{
++	for (unsigned i = 0; i < n_made; i++)
++		for (uint32 a = made[i].start >> 6; a <= made[i].end >> 6; a++)
++			code_bits[a >> 3] = 0;
++	n_made = 0;
++	if (++block_gen == 0) {			// wrapped: an old entry could match again
++		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
++		block_gen = 1;
++	}
++	code_ptr = code_base;
++	build_thunks(cpu);
++	jit_cpu = cpu;
++	flush_pending = false;
++	flush_generation++;
++	stats.flushes++;
++}
++
++/*
++ *  Translation
++ */
++
++const unsigned MAX_INSNS = 64;
++// Room, in words, kept for one instruction and for the block's end
++const size_t INSN_MAX_WORDS = 64;
++const size_t TAIL_WORDS = 64;
++
++struct tctx_t {
++	powerpc_cpu *cpu;
++	uint32 pc;				// the instruction being translated
++} cx;
++
++// The instruction through its handler, from inside the block
++void emit_handler(uint32 opcode, const instr_info_t *ii)
++{
++	MOV_wimm(0, cx.pc);
++	MOV_wimm(1, opcode);
++	MOV_ximm(2, (uintptr)ii->execute.ptr());
++	BL_to(handler_thunk);
++	stats.handlers++;
++}
++
++// Leave for the PC in the register file
++void emit_exit_dynamic(void)
++{
++	LDR_wi(0, X_REGS, OFF_PC);
++	B_to(exit_via[EXIT_TABLE]);
++}
++
++// Leave for a PC known now
++void emit_exit_static(uint32 target)
++{
++	MOV_wimm(0, target);
++	B_to(exit_via[EXIT_TABLE]);
++}
++
++uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
++{
++	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX)
++		flush_all(cpu);
++
++	write_begin();
++	uint32 *start = code_ptr;
++	cx.cpu = cpu;
++	cx.pc = pc;
++
++	unsigned n = 0;
++	bool ended = false;
++	while (n < sw.block_max) {
++		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS)
++			break;
++		const uint32 opcode = vm_read_memory_4(cx.pc);
++		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
++		uint32 * const before = code_ptr;
++		emit_handler(opcode, ii);
++		n++;
++		if (ii->cflow & ppc_jit_access::CFLOW_END_BLOCK) {
++			emit_exit_dynamic();
++			ended = true;
++		}
++		if ((size_t)(code_ptr - before) > INSN_MAX_WORDS) {
++			fprintf(stderr, "ppc-jit: %08x at %08x emitted %u words\n", opcode, cx.pc, (unsigned)(code_ptr - before));
++			abort();
++		}
++		if (ended)
++			break;
++		cx.pc += 4;
++	}
++	if (!ended)
++		emit_exit_static(cx.pc);
++
++	// Where it came from: the instructions [pc, cx.pc]
++	made[n_made].start = pc;
++	made[n_made].end = cx.pc;
++	n_made++;
++	for (uint32 a = pc >> 6; a <= cx.pc >> 6; a++)
++		code_bits[a >> 3] |= 1 << (a & 7);
++	block_entry *e = block_insert(pc);
++	e->code = start;
++	if (sw.dump) {
++		// clang -c file.s && objdump -d file.o reads it back
++		fprintf(sw.dump, "// block %08x, %u instructions\nblock_%08x_%p:\n", pc, n, pc, (void *)start);
++		for (uint32 *w = start; w < code_ptr; w++)
++			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
++		fflush(sw.dump);
++	}
++	stats.blocks++;
++	stats.guest_insns += n;
++	stats.host_words += code_ptr - start;
++	write_end(start, code_ptr);
++	return start;
++}
++
++/*
++ *  Host side
++ */
++
++#ifndef JIT_PPC_OWN_POLL
++uint64 poll_next, poll_period;
++
++uint64 poll_now(void)
++{
++#ifdef __APPLE__
++	return mach_absolute_time();
++#else
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64)ts.tv_sec * 1000000000u + ts.tv_nsec;
++#endif
++}
++#endif
++
++void print_stats(void)
++{
++	char line[512];
++	ppc_jit_arm64_report(line, sizeof line);
++	fprintf(stderr, "ppc-jit: %s\n", line);
++}
++
++} // namespace
++
++#ifndef JIT_PPC_OWN_MEMORY
++void *jit_ppc_host_alloc_code(size_t size)
++{
++	int flags = MAP_PRIVATE | MAP_ANON;
++#ifdef __APPLE__
++	flags |= MAP_JIT;
++#endif
++	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
++	if (p == MAP_FAILED) {
++		perror("ppc-jit: mmap");
++		return NULL;
++	}
++	return p;
++}
++#endif
++
++#ifndef JIT_PPC_OWN_POLL
++// The seam by the clock: powerpc_check_ticks once a millisecond at most,
++// however often translated code comes back
++void jit_ppc_host_poll(void)
++{
++#if PPC_CHECK_TICKS
++	const uint64 now = poll_now();
++	if (now < poll_next)
++		return;
++	poll_next = now + poll_period;
++	powerpc_check_ticks();
++#endif
++}
++#endif
++
++int ppc_jit_arm64_report(char *buf, size_t size)
++{
++	return snprintf(buf, size,
++		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu flushes=%lu inval=%lu hits=%lu "
++		"exits budget=%llu unlinked=%llu table=%llu leave=%llu",
++		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.flushes,
++		stats.invalidations, stats.inval_hits,
++		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
++		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE]);
++}
++
++bool ppc_jit_arm64_init(void)
++{
++	if (code_base)
++		return true;
++	sw.block_max = env_ulong("PPC_JIT_BLOCK", MAX_INSNS);
++	if (sw.block_max < 1 || sw.block_max > MAX_INSNS)
++		sw.block_max = MAX_INSNS;
++	sw.pin = env_ulong("PPC_JIT_PIN", 1) != 0;
++	sw.stats = env_ulong("PPC_JIT_STATS", 0);
++	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
++	if (sw.code_size < 256 * 1024)
++		sw.code_size = 256 * 1024;
++	if (const char *d = getenv("PPC_JIT_DUMP"))
++		sw.dump = fopen(d, "w");
++
++	for (int r = 0; r < 32; r++)
++		host_of[r] = -1;
++	if (sw.pin)
++		for (size_t i = 0; i < sizeof(default_pins) / sizeof(default_pins[0]); i++)
++			host_of[default_pins[i][0]] = default_pins[i][1];
++
++	block_table = (block_entry *)calloc(BLOCK_SLOTS, sizeof(block_entry));
++	made = (made_t *)calloc(BLOCK_MAX, sizeof(made_t));
++	code_bits = (uint8 *)calloc(1, CODE_BITS_SIZE);
++	void *p = block_table && made && code_bits ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
++	if (!p) {
++		free(block_table); free(made); free(code_bits);
++		block_table = NULL; made = NULL; code_bits = NULL;
++		fprintf(stderr, "ppc-jit: no memory for the translator, the interpreter runs\n");
++		return false;
++	}
++	code_base = code_ptr = (uint32 *)p;
++	code_end = code_base + sw.code_size / 4;
++	flush_pending = true;
++#ifndef JIT_PPC_OWN_POLL
++#ifdef __APPLE__
++	mach_timebase_info_data_t tb;
++	mach_timebase_info(&tb);
++	poll_period = 1000000ull * tb.denom / tb.numer;		// a millisecond, in ticks
++#else
++	poll_period = 1000000;
++#endif
++#endif
++	return true;
++}
++
++void ppc_jit_arm64_invalidate_all(void)
++{
++	if (!code_base)
++		return;
++	stats.invalidations++;
++	if (n_made) {
++		stats.inval_hits++;
++		flush_pending = true;
++	}
++}
++
++void ppc_jit_arm64_invalidate_range(uint32 start, uint32 end)
++{
++	if (!code_base || n_made == 0 || flush_pending)
++		return;
++	stats.invalidations++;
++	if (end <= start || end - start > 0x1000000) {
++		stats.inval_hits++;
++		flush_pending = true;
++		return;
++	}
++	for (uint32 a = start >> 6; a <= (end - 1) >> 6; a++)
++		if (code_bits[a >> 3] & (1 << (a & 7))) {
++			stats.inval_hits++;
++			flush_pending = true;
++			return;
++		}
++}
++
++void ppc_jit_arm64_forget(powerpc_cpu *cpu)
++{
++	if (jit_cpu == cpu) {
++		jit_cpu = NULL;
++		flush_pending = true;
++	}
++}
++
++bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
++{
++	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
++	powerpc_spcflags &spcflags = ppc_jit_access::spcflags(cpu);
++	bool invalidated = false;
++	unsigned long stats_count = 0;
++
++	if (cpu != jit_cpu)
++		flush_pending = true;
++	for (;;) {
++		if (flush_pending)
++			flush_all(cpu);
++		const uint32 pc = regs->pc;
++		block_entry *e = block_find(pc);
++		uint32 *code = e ? e->code : compile_block(cpu, pc);
++		jit_enter(code);
++		stats.entries++;
++		jit_ppc_host_poll();
++		if (!spcflags.empty()) {
++			if (!ppc_jit_access::check_spcflags(cpu))
++				break;
++			if (spcflags.test(SPCFLAG_JIT_EXEC_RETURN)) {
++				spcflags.clear(SPCFLAG_JIT_EXEC_RETURN);
++				invalidated = true;
++			}
++		}
++		if (sw.stats && ++stats_count >= sw.stats) {
++			stats_count = 0;
++			print_stats();
++		}
++	}
++	return invalidated;
++}
++
++#else /* !__aarch64__: the translator is built in, and declines to start */
++
++bool ppc_jit_arm64_init(void) { return false; }
++bool ppc_jit_arm64_execute(powerpc_cpu *) { return false; }
++void ppc_jit_arm64_invalidate_range(uint32, uint32) { }
++void ppc_jit_arm64_invalidate_all(void) { }
++void ppc_jit_arm64_forget(powerpc_cpu *) { }
++int ppc_jit_arm64_report(char *buf, size_t size) { return snprintf(buf, size, "no translator on this host"); }
++
++#endif /* __aarch64__ */
++#endif /* PPC_ENABLE_JIT_ARM64 */

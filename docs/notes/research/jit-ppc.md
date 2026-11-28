@@ -513,6 +513,21 @@ Still open in this phase: the board's FP digest (Phase 2b, decided) and the desk
 
 ### Phase 2 — the skeleton, in its final shape
 
+**Phase 2 progress (2026-11-28).** Written in the worktree `../okapia-ppc` (branch `ppc-kpx`), `patches/macemu/0027`
+on: `SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp`, entered from `execute()` at depth 1 in place of
+the decode-cache loop (`enable_jit_arm64`, from SheepShaver's `jit`, which `kernel_ppc.cpp` copies from the card's
+`jitppc`; desktop `OKAPIA_JIT_PPC=1`; "PowerPC translator running" in the log). The skeleton: every form a call to
+its handler from inside the block, r0–r12, r24, r27, r29 in `w5`–`w15`, `w24`–`w28`, stored and reloaded around
+each call, CR in `w22`, the PC stored before each call, the block left when a handler leaves `spcflags` non-empty.
+Coherence is the simplest form of the plan's: a bit per 64 bytes (`code_bits`), and an invalidation over one forgets
+every translation at the next return to the loop; no epoch, no source compare yet. The poll is the clock-paced one,
+hosted (`mach_absolute_time`), calling `powerpc_check_ticks` once a millisecond; `Recalibrate` is not split.
+`testppc-jit` (built in `0017`'s `Makefile` when the translator's file exists) equals the plain loop on all 322
+vectors and both streams (`a9d5c9fb92f6f474`, `d85a9beb6a5bdff1`), also with `PPC_JIT_BLOCK=1` and `PPC_JIT_PIN=0`.
+Desktop 7.6.1 reaches the Finder and OkapiaBench's 15 checks that a 90 s run reaches equal the interpreter's (M3,
+headless, two runs side by side): at 0.4–0.5× the interpreter's speed, `cpu_codegen` 0.08× (every
+`MakeDataExecutable` over translated code forgets everything).
+
 Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
 (`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite
 every emitter, thunk and exit stub. The first commit holds:

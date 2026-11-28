@@ -182,12 +182,19 @@ PPCFLAGS  = $(OPTIMIZE) -g -std=gnu++14 -w \
 # patches/macemu/0016, e.g. PPCEXTRA=-DPPC_FLIGHT_RECORDER=2 or
 # -DPPC_DECODE_CACHE=0. A change of value needs a clean OUT.
 PPCEXTRA ?=
+# OKAPIA_JIT_PPC=1: kpx's PowerPC translator (patches/macemu/0027), built in
+# and started by the card's `jitppc`; experimental, so off by default. A change
+# of value needs a clean OUT, as PPCEXTRA's.
+ifeq ($(OKAPIA_JIT_PPC),1)
+PPCFLAGS += -DPPC_ENABLE_JIT_ARM64=1
+PPC_JIT_SRCS = $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+endif
 PPC_CORE  = $(filter-out $(SS)/bincue.cpp,$(wildcard $(SS)/*.cpp))
 PPC_CPU   = $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
             $(KPX)/src/cpu/ppc/ppc-cpu.cpp $(KPX)/src/cpu/ppc/ppc-decode.cpp \
             $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/cpu/ppc/ppc-translate.cpp \
             $(KPX)/src/utils/utils-cpuinfo.cpp $(KPX)/sheepshaver_glue.cpp \
-            $(SS)/CrossPlatform/vm_alloc.cpp
+            $(SS)/CrossPlatform/vm_alloc.cpp $(PPC_JIT_SRCS)
 PPC_DUMMY = $(filter-out $(SS)/dummy/audio_dummy.cpp $(SS)/dummy/ether_dummy.cpp \
                          $(SS)/dummy/prefs_dummy.cpp $(SS)/dummy/user_strings_dummy.cpp \
                          $(SS)/dummy/xpram_dummy.cpp,$(wildcard $(SS)/dummy/*.cpp))
@@ -253,6 +260,8 @@ $(PPCOBJ)/cpu_%.o: $(KPX)/src/mathlib/%.cpp | $(PPCOBJ)
 $(PPCOBJ)/cpu_%.o: $(KPX)/src/cpu/ppc/%.cpp | $(PPCOBJ)
 	$(ppccompile)
 $(PPCOBJ)/cpu_%.o: $(KPX)/src/utils/%.cpp | $(PPCOBJ)
+	$(ppccompile)
+$(PPCOBJ)/cpu_%.o: $(KPX)/src/cpu/jit_arm64/%.cpp | $(PPCOBJ)
 	$(ppccompile)
 $(PPCOBJ)/cpu_%.o: $(KPX)/%.cpp | $(PPCOBJ)
 	$(ppccompile)
