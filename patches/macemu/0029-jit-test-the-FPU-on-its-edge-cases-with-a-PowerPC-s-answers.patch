@@ -39,7 +39,7 @@ named known_ expect the whole FPSCR, and the scaled results OE=1 and
 UE=1 give, which kpx does not compute either; compare.py lists them as
 KNOWN, the record of where kpx and a PowerPC part by design.
 
-kpx gives another answer than the architecture's on 2,805 others, the
+kpx gives another answer than the architecture's on 2,807 others, the
 bugs the next patches fix: NaN propagation (the host's rule, a
 signalling NaN first, not frA, frB, frC); the sign of a NaN fmsub,
 fnmadd and fnmsub pass through, which the PowerPC keeps; fnmadd and
@@ -697,7 +697,7 @@ new file mode 100644
 +# Record forms of the moves copy FX FEX VX OX
 +for i, f0 in enumerate((0x90000000, 0x60000000, 0xf0000000)):
 +    emit(f'mffs._{i}', [mffs(1, 1)], {'FPSCR': f0}, {'CR': f0 >> 4})
-+    emit(f'mtfsfi._{i}', [mtfsfi(7, 1, 1)], {'FPSCR': f0}, {'CR': f0 >> 4})
++    emit(f'mtfsfi._{i}', [mtfsfi(7, 1, 1)], {'FPSCR': f0}, {'CR': (moved(f0, 0xf, 1) >> 4) & 0x0f000000})
 +# RN changes the rounding of what follows: 1 + 2^-60 rounded up under RP only
 +for rn in range(4):
 +    want = d(1.0) + (1 if rn == 2 else 0)
@@ -28057,9 +28057,9 @@ new file mode 100644
 +mffs._0|fc20048f|FPSCR=90000000|CR=9000000
 +mtfsfi._0|ff80110d|FPSCR=90000000|CR=9000000
 +mffs._1|fc20048f|FPSCR=60000000|CR=6000000
-+mtfsfi._1|ff80110d|FPSCR=60000000|CR=6000000
++mtfsfi._1|ff80110d|FPSCR=60000000|CR=0
 +mffs._2|fc20048f|FPSCR=f0000000|CR=f000000
-+mtfsfi._2|ff80110d|FPSCR=f0000000|CR=f000000
++mtfsfi._2|ff80110d|FPSCR=f0000000|CR=9000000
 +mtfsfi_rn0_then_fadd|ff80010c fc22182a|FPR2=3ff0000000000000 FPR3=3c30000000000000 FPSCR=3|FPR1=3ff0000000000000
 +mtfsf_rn0_then_fadd|fc022d8e fc22182a|FPR2=3ff0000000000000 FPR3=3c30000000000000 FPR5=0 FPSCR=3|FPR1=3ff0000000000000
 +mtfsb_rn0_then_fsub|ffc0008c ffe0008c fc221828|FPR2=3ff0000000000000 FPR3=3c30000000000000 FPSCR=3|FPR1=3ff0000000000000

@@ -1,0 +1,115 @@
+ppc-execute: the FPSCR moves as a PowerPC does them
+
+mtfsfi crfD,IMM put the immediate unshifted under the field's mask, so
+only field 7 (RN) ever got it, and every other field was cleared
+instead: mtfsfi 6,0 worked by chance, mtfsfi 1,8 cleared UX ZX XX
+VXSNAN. The immediate now goes to field crfD, and crfD = 0 writes FX
+with it (the mask had dropped FX there, the comment above it saying
+the opposite).
+
+VX and FEX are summaries, and the architecture makes them again after
+every move. record_fpscr() did, but only in builds with
+PPC_ENABLE_FPU_EXCEPTIONS: they now follow after mtfsf, mtfsfi, mtfsb0,
+mtfsb1 and mcrfs in every build, so mtfsf of VXSNAN reads VX back and
+mcrfs, clearing the last cause, clears VX. mtfsb1 sets FX when it takes
+an exception bit from 0 to 1, as every FP instruction but mtfsf and
+mtfsfi does; with FPU exceptions, record_fpscr sets FX on a transition
+of an exception bit only (mtfsb1 31 set it).
+
+jit-test's vectors/fpu.txt (0029) holds the cases; with this patch
+every vector there but the 22 known_ ones gets the architecture's
+answer. The FP stream's digest changes again (it runs mtfsfi on every
+field).
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -453,16 +453,28 @@
+  *		Update FP exception bits
+  **/
+ 
++// The exception bits: FX is set when one of them goes from 0 to 1
++static const uint32 fpscr_exception_bits =
++	FPSCR_OX_field::mask() | FPSCR_UX_field::mask() | FPSCR_ZX_field::mask() |
++	FPSCR_XX_field::mask() | FPSCR_VXSNAN_field::mask() | FPSCR_VXISI_field::mask() |
++	FPSCR_VXIDI_field::mask() | FPSCR_VXZDZ_field::mask() | FPSCR_VXIMZ_field::mask() |
++	FPSCR_VXVC_field::mask() | FPSCR_VXSOFT_field::mask() | FPSCR_VXSQRT_field::mask() |
++	FPSCR_VXCVI_field::mask();
++
++// VX and FEX are summaries, made again after every change, the FPSCR moves'
++// included, whether or not the build computes exception bits; FX is the
++// arithmetic's, set when one goes from 0 to 1 (the moves see to their own)
+ void powerpc_cpu::record_fpscr(int exceptions)
+ {
+ #if PPC_ENABLE_FPU_EXCEPTIONS
++	if (exceptions & ~fpscr() & fpscr_exception_bits)
++		fpscr() |= FPSCR_FX_field::mask();
++	fpscr() |= exceptions;
++#endif
++
+ 	// Reset non-sticky bits
+ 	fpscr() &= ~(FPSCR_VX_field::mask() | FPSCR_FEX_field::mask());
+ 
+-	// Always update FX if any exception bit was set
+-	if (exceptions)
+-		fpscr() |= FPSCR_FX_field::mask() | exceptions;
+-
+ 	// Always update VX
+ 	if (fpscr() & (FPSCR_VXSNAN_field::mask() | FPSCR_VXISI_field::mask() |
+ 				   FPSCR_VXISI_field::mask() | FPSCR_VXIDI_field::mask() |
+@@ -478,7 +490,6 @@
+ 		((fpscr() & FPSCR_ZX_field::mask()) && (fpscr() & FPSCR_ZE_field::mask())) ||
+ 		((fpscr() & FPSCR_XX_field::mask()) && (fpscr() & FPSCR_XE_field::mask())))
+ 		fpscr() |= FPSCR_FEX_field::mask();
+-#endif
+ }
+ 
+ /**
+@@ -1124,6 +1135,9 @@
+ 					  FPSCR_VXVC_field::mask() | FPSCR_VXSOFT_field::mask() |
+ 					  FPSCR_VXSQRT_field::mask() | FPSCR_VXCVI_field::mask()));
+ 
++	// VX and FEX again, once the causes are cleared
++	record_fpscr(0);
++
+ 	increment_pc(4);
+ }
+ 
+@@ -1179,14 +1193,11 @@
+ void powerpc_cpu::execute_mtfsfi(uint32 opcode)
+ {
+ 	const uint32 crfD = crfD_field::extract(opcode);
+-	uint32 m = 0xf << (4 * (7 - crfD));
++	const uint32 m = 0xf << (4 * (7 - crfD));
+ 
+-	// FPSCR[FX] is altered only if crfD = 0
+-	if (crfD == 0)
+-		m &= ~FPSCR_FX_field::mask();
+-
+-	// The mtfsfi instruction cannot alter FPSCR[FEX] nor FPSCR[VX] explicitly
+-	int exceptions = RB::get(this, opcode) & m;
++	// The immediate goes to field crfD (FX with it when crfD = 0); the
++	// mtfsfi instruction cannot alter FPSCR[FEX] nor FPSCR[VX] explicitly
++	int exceptions = (RB::get(this, opcode) << (4 * (7 - crfD))) & m;
+ 	exceptions &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
+ 
+ 	// Move immediate to FPSCR according to field crfD
+@@ -1210,6 +1221,7 @@
+ void powerpc_cpu::execute_mtfsb(uint32 opcode)
+ {
+ 	const bool set_bit = RB::get(this, opcode);
++	const uint32 old_fpscr = fpscr();
+ 
+ 	// The mtfsb0 and mtfsb1 instructions cannot alter FPSCR[FEX] nor FPSCR[VX] explicitly
+ 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
+@@ -1224,6 +1236,10 @@
+ 
+ 	// Update FPSCR exception bits
+ 	record_fpscr(set_bit ? m : 0);
++	// FX: mtfsb1 took an exception bit from 0 to 1 (record_fpscr cannot tell,
++	// the bit being set already)
++	if (set_bit && (m & ~old_fpscr & fpscr_exception_bits))
++		fpscr() |= FPSCR_FX_field::mask();
+ 
+ 	// Update native FP control word if FPSCR[RN] changed
+ 	if (m & FPSCR_RN_field::mask())
