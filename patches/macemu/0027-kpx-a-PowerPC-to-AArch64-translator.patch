@@ -52,6 +52,12 @@ most, every other form staying a call to its handler:
   these and of add, subf and neg compute OV from the same sum of the
   operands sign-extended (bit 63 XOR bit 31) and make the lazy field
   whole first, since it takes SO from XER when it is;
+- mullw (MUL; mullwo from SMULL, OV when the product is not its own low
+  word sign-extended), mulhw, mulhwu (SMULL, UMULL, the high word),
+  mulli; divwu (UDIV, whose zero divisor gives kpx's 0) and divw (SDIV,
+  with a divisor of 0 or -1 going the long way to kpx's rA >> 31 for
+  0x80000000 / -1 and for a zero divisor); divwo and divwuo stay the
+  handler's;
 - cmp, cmpl, cmpi, cmpli: the field they write is kept in NZCV with its
   kind (signed or unsigned) and written into w22, with XER's SO, only
   when something reads it whole: a handler call, an exit, another
@@ -342,7 +348,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1903 @@
+@@ -0,0 +1,2001 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -612,6 +618,14 @@ new file mode 100644
 +inline void MVN_w(int rd, int rm) { logic_reg(false, 1, true, rd, XZR, rm); }
 +inline void LSR_xi(int rd, int rn, int sh) { bitfield(true, 2, rd, rn, sh, 63); }
 +inline void SXTW_x(int rd, int rn) { bitfield(true, 0, rd, rn, 0, 31); }
++inline void MUL_w(int rd, int rn, int rm) { emit(0x1b007c00 | (rm << 16) | (rn << 5) | rd); }
++inline void SMULL(int rd, int rn, int rm) { emit(0x9b207c00 | (rm << 16) | (rn << 5) | rd); }
++inline void UMULL(int rd, int rn, int rm) { emit(0x9ba07c00 | (rm << 16) | (rn << 5) | rd); }
++inline void SDIV_w(int rd, int rn, int rm) { emit(0x1ac00c00 | (rm << 16) | (rn << 5) | rd); }
++inline void UDIV_w(int rd, int rn, int rm) { emit(0x1ac00800 | (rm << 16) | (rn << 5) | rd); }
++inline void ASR_wi(int rd, int rn, int sh) { bitfield(false, 0, rd, rn, sh, 31); }
++inline uint32 *B_fwd(void) { emit(0x14000000); return code_ptr - 1; }
++inline void fix26(uint32 *at, const uint32 *to) { *at |= (uint32)(to - at) & 0x03ffffff; }
 +inline void ADD_x_sxtw(int rd, int rn, int wm) { emit(0x8b20c000 | (wm << 16) | (rn << 5) | rd); }
 +// Register-offset accesses, the index a whole X register (LSL #0)
 +inline void ldst_x(uint32 base, int rt, int rn, int rm) { emit(base | (rm << 16) | (rn << 5) | rt); }
@@ -1432,6 +1446,90 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
++// mullw, mulhw, mulhwu, as execute_multiply: the 64-bit product, its low or
++// high word; for mullwo, OV when the product is not its own low word
++// sign-extended. A high word is written by LSR of an X register, whose upper
++// half is then zero as a W write leaves it.
++enum { MUL_LOW, MUL_HIGH_S, MUL_HIGH_U };
++int translate_multiply(uint32 op, int kind)
++{
++	const bool oe = kind == MUL_LOW && (op & 0x400);
++	if (oe)
++		materialise();				// SO changes, and the flags are free after
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int a = rget(ra, 1), b = rget(rb, 2), d = rdst(rd, 0);
++	if (kind == MUL_LOW && !oe)
++		MUL_w(d, a, b);
++	else {
++		if (kind == MUL_HIGH_U) UMULL(IP0, a, b);
++		else SMULL(IP0, a, b);
++		if (oe) {
++			emit(0xeb20c000 | (IP0 << 16) | (IP0 << 5) | XZR);	// CMP x16, w16, SXTW
++			CSET_w(4, CC_NE);
++			STRB_wi(4, X_REGS, OFF_XER_OV);
++			LDRB_wi(IP1, X_REGS, OFF_XER_SO);
++			logic_reg(false, 1, false, IP1, IP1, 4);
++			STRB_wi(IP1, X_REGS, OFF_XER_SO);
++			MOV_ww(d, IP0);
++		} else
++			LSR_xi(d, IP0, 32);
++	}
++	rput(rd, d);
++	if (op & 1)
++		emit_record(d);
++	return T_NEXT;
++}
++
++// mulli: the low word of rA times SIMM
++int translate_mulli(uint32 op)
++{
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const int a = rget(ra, 1), d = rdst(rd, 0);
++	MOV_wimm(IP1, (uint32)(int32)(int16)(op & 0xffff));
++	MUL_w(d, a, IP1);
++	rput(rd, d);
++	return T_NEXT;
++}
++
++// divw, divwu, as do_execute_divide: UDIV gives kpx's answer for a zero
++// divisor (0); for divw, a zero divisor and 0x80000000 / -1 give rA >> 31
++// where SDIV gives 0 and 0x80000000, so a divisor of 0 or -1 goes the long
++// way: rA >> 31 for 0; -rA for -1, except -1 for 0x80000000. No flag is set.
++// OE forms through the handler.
++int translate_divide(uint32 op, bool is_signed)
++{
++	if (op & 0x400)
++		return T_NONE;
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int a = rget(ra, 1), b = rget(rb, 2), d = rdst(rd, 0);
++	if (!is_signed)
++		UDIV_w(d, a, b);
++	else {
++		ADD_wi(IP0, b, 1);
++		LSR_wi(IP0, IP0, 1);
++		uint32 *special = CBZ_w_fwd(IP0);			// b + 1 is 0 or 1
++		SDIV_w(d, a, b);
++		uint32 *done1 = B_fwd();
++		fix19(special, code_ptr);
++		uint32 *minus_one = CBNZ_w_fwd(b);
++		ASR_wi(d, a, 31);
++		uint32 *done2 = B_fwd();
++		fix19(minus_one, code_ptr);
++		addsub_reg(false, true, false, IP0, XZR, a);	// -a
++		logic_wimm(2, IP1, IP0, 0x80000000);			// zero only for a = 0x80000000
++		uint32 *other = CBNZ_w_fwd(IP1);
++		movw(0, false, IP0, 0, 0);					// -1
++		fix19(other, code_ptr);
++		MOV_ww(d, IP0);
++		fix26(done1, code_ptr);
++		fix26(done2, code_ptr);
++	}
++	rput(rd, d);
++	if (op & 1)
++		emit_record(d);
++	return T_NEXT;
++}
++
 +// rA = rS op rB: opc 0 AND, 1 ORR, 2 EOR
 +int translate_logic(uint32 op, int opc)
 +{
@@ -1644,6 +1742,7 @@ new file mode 100644
 +		rput(rd, d);
 +		return T_NEXT;
 +	}
++	case 7: return translate_mulli(op);
 +	case 8: return translate_carry(op, true, CB_IMM, CIN_ONE, false);		// subfic
 +	case 12: return translate_carry(op, false, CB_IMM, CIN_NONE, false);	// addic
 +	case 13: return translate_carry(op, false, CB_IMM, CIN_NONE, true);	// addic.
@@ -1674,6 +1773,11 @@ new file mode 100644
 +		case 200: return translate_carry(op, true, CB_ZERO, CIN_CA, false);			// subfze
 +		case 232: return translate_carry(op, true, CB_MINUS_ONE, CIN_CA, false);		// subfme
 +		case 104: return translate_neg(op);
++		case 235: return translate_multiply(op, MUL_LOW);		// mullw
++		case 75: return translate_multiply(op, MUL_HIGH_S);		// mulhw
++		case 11: return translate_multiply(op, MUL_HIGH_U);		// mulhwu
++		case 491: return translate_divide(op, true);			// divw
++		case 459: return translate_divide(op, false);			// divwu
 +		case 266: return translate_addsub(op, false);			// add
 +		case 40: return translate_addsub(op, true);			// subf
 +		}

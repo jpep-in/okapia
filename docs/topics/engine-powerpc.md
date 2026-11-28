@@ -189,6 +189,7 @@ setting from `SPVolCtl` — see [Input](input.md).
         ([progress](../notes/research/jit-ppc.md#phase-3--coverage)):
     - [x] The carry forms and every OE form of the add family: 7.6.1 3.71×, 8.6 3.98× the interpreter over
           OkapiaBench (2.78× and 3.57× before) (2026-11-28)
+    - [x] Multiply and divide, kpx's answers for a zero divisor and `0x80000000 / −1`: 3.97× and 4.23× (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
