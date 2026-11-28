@@ -1,0 +1,1201 @@
+jit-test: the PowerPC core alone, with no ROM
+
+testppc runs PowerPC code through kpx_cpu with no ROM and no Macintosh,
+on the banked memory a port selects with VM_PORT_PLACES_GUEST (0001): a
+block the program places, Low Memory and the Kernel Data banked out of
+it, everything else counted as a stray. It is built twice, with the
+decode cache and with the plain loop (PPC_DECODE_CACHE=0, which 0016
+makes settable), and compare.py runs every vector through both and
+compares the whole state: GPRs, LR, CTR, CR, XER, the FPRs as bits,
+FPSCR, PC and the stray count.
+
+The vector protocol is rcarmo/macemu-jit's, so its 298 vectors,
+extracted from its run.sh by extract-macemu-jit.py, run unchanged.
+vectors/extra.txt holds answers written from the architecture and the
+memory model rather than taken from the interpreter: compare.py reports
+the ones kpx does not give apart, as KNOWN, without failing. Today they
+are mtfsb1 (its bit never set), fctiw rounding ties away from zero under
+RN=0 on hosts without mathlib_lrint, and fmadds/fnmadds rounding twice.
+
+testppc --stream int|fp SEED BLOCKS runs random blocks of 64 integer or
+FP instructions on one CPU and hashes the whole state after each block,
+so a digest pins what the interpreter computes. The Makefile builds into
+OUT, so a test runner can build outside the tree.
+
+It is the reference a PowerPC translator will be compared against, the
+way BasiliskII's jit-test serves the 68k one.
+
+diff --git a/SheepShaver/jit-test/Makefile b/SheepShaver/jit-test/Makefile
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/Makefile
+@@ -0,0 +1,54 @@
++# testppc: the kpx_cpu PowerPC core alone, no ROM and no Macintosh, on the
++# banked memory model a port selects with VM_PORT_PLACES_GUEST.
++#
++# Two builds of the same interpreter: testppc with the decode cache, and
++# testppc-nocache with the plain loop. Code that changes is judged against the
++# second (vectors/selfmod.txt); every other vector must agree between them.
++#
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++
++SRC      := ../src
++KPX      := $(SRC)/kpx_cpu
++CXX      ?= c++
++OPT      ?= -O2
++DEFS     := -DHAVE_CONFIG_H -DSHEEPSHAVER $(EXTRA_DEFS)
++INCS     := -I. -I$(OUT)/obj -I$(SRC)/Unix -I$(SRC)/include -I$(SRC)/CrossPlatform -I$(KPX)/include -I$(KPX)/src
++CXXFLAGS := -g $(OPT) -std=gnu++14 -fwrapv -fno-strict-aliasing -w -MMD -MP $(DEFS) $(INCS)
++
++CORE     := $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
++            $(KPX)/src/cpu/ppc/ppc-cpu.cpp $(KPX)/src/cpu/ppc/ppc-decode.cpp \
++            $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/utils/utils-cpuinfo.cpp \
++            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp
++NAMES    := $(notdir $(CORE:.cpp=.o))
++
++# OUT: where objects and binaries go (a test runner builds outside the tree)
++OUT      ?= .
++
++all: $(OUT)/testppc $(OUT)/testppc-nocache
++
++# The handler table, generated from the decoder as SheepShaver's Makefile does
++$(OUT)/obj/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl | $(OUT)/obj
++	$(CXX) -E -DGENEXEC $(DEFS) $(INCS) -std=gnu++14 -w $< | perl $(KPX)/src/cpu/ppc/genexec.pl > $@
++$(OUT)/obj/ppc-execute.o $(OUT)/obj-nocache/ppc-execute.o: $(OUT)/obj/ppc-execute-impl.cpp
++
++$(OUT)/testppc: $(addprefix $(OUT)/obj/,$(NAMES))
++	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
++$(OUT)/testppc-nocache: $(addprefix $(OUT)/obj-nocache/,$(NAMES))
++	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
++
++vpath %.cpp $(sort $(dir $(CORE)))
++
++$(OUT)/obj/%.o: %.cpp | $(OUT)/obj
++	$(CXX) $(CXXFLAGS) -c $< -o $@
++$(OUT)/obj-nocache/%.o: %.cpp | $(OUT)/obj-nocache
++	$(CXX) $(CXXFLAGS) -DPPC_DECODE_CACHE=0 -c $< -o $@
++
++$(OUT)/obj $(OUT)/obj-nocache:
++	mkdir -p $@
++
++clean:
++	rm -rf $(OUT)/obj $(OUT)/obj-nocache $(OUT)/testppc $(OUT)/testppc-nocache
++
++.PHONY: all clean
++-include $(OUT)/obj/*.d $(OUT)/obj-nocache/*.d
+diff --git a/SheepShaver/jit-test/config.h b/SheepShaver/jit-test/config.h
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/config.h
+@@ -0,0 +1,50 @@
++/*
++ *  config.h - what testppc's host has, in place of configure's
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef TESTPPC_CONFIG_H
++#define TESTPPC_CONFIG_H
++
++/* Sizes from the compiler itself, so that one file serves any host. */
++#define SIZEOF_SHORT       __SIZEOF_SHORT__
++#define SIZEOF_INT         __SIZEOF_INT__
++#define SIZEOF_LONG        __SIZEOF_LONG__
++#define SIZEOF_LONG_LONG   __SIZEOF_LONG_LONG__
++#define SIZEOF_VOID_P      __SIZEOF_POINTER__
++#define SIZEOF_FLOAT       __SIZEOF_FLOAT__
++#define SIZEOF_DOUBLE      __SIZEOF_DOUBLE__
++#define SIZEOF_LONG_DOUBLE __SIZEOF_LONG_DOUBLE__
++
++#define HAVE_UNISTD_H      1
++#define HAVE_FCNTL_H       1
++#define HAVE_SYS_STAT_H    1
++#define HAVE_SYS_TIME_H    1
++#define HAVE_SYS_TYPES_H   1
++#define HAVE_SYS_MMAN_H    1
++#define HAVE_STDINT_H      1
++#define HAVE_INTTYPES_H    1
++#define HAVE_FENV_H        1
++#define HAVE_MMAP_VM       1
++#define HAVE_MEMCPY        1
++#define HAVE_STRDUP        1
++#if defined(__APPLE__) && defined(__MACH__)
++#define HAVE_MACH_VM       1
++#define HAVE_MACH_TASK_SELF 1
++#endif
++
++/* The PowerPC is emulated, with no dynamic translation of kpx's own. */
++#define EMULATED_PPC       1
++
++/* The guest is placed by the program, Low Memory and the Kernel Data banked
++   out of its block, anything else counted as a stray (patches/macemu/0001).
++   NATMEM_OFFSET only selects direct addressing in sysdeps.h. */
++#define VM_PORT_PLACES_GUEST 1
++#define NATMEM_OFFSET      0
++
++#define PACKAGE_NAME       "testppc"
++#define PACKAGE_VERSION    "0.1"
++
++#endif
+diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/testppc.cpp
+@@ -0,0 +1,533 @@
++/*
++ *  testppc.cpp - run PowerPC code through the kpx_cpu core, no ROM, no Macintosh
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ *  The memory is the one a port selects with VM_PORT_PLACES_GUEST: a block the
++ *  program places itself, Low Memory and the Kernel Data banked out of it, and
++ *  anything else counted as a stray rather than faulting. The vector protocol
++ *  follows rcarmo/macemu-jit's jit-test (code at RAM + 0x4000, r1 at the top of
++ *  RAM minus 0x4000, an implicit blr), so that its vectors run here unchanged;
++ *  the blr lands on SheepShaver's EXEC_RETURN opcode (6, selector 1).
++ *
++ *  Usage:
++ *    testppc [SEED]... --hex 'W W ...'      one vector, one STATE line
++ *    testppc --file VECTORS                  "name STATE..." per vector
++ *    testppc --stream int|fp SEED BLOCKS     random blocks of 64 instructions,
++ *                                            the whole state hashed after each
++ *  A SEED is KEY=HEX: GPRn, FPRn (the bits), CR, XER, LR, CTR, FPSCR,
++ *  Maddr (a big-endian word at that guest address), or ENTRY (the offset
++ *  from the first word at which execute() starts). A vector line is
++ *    name|words|seeds|expected
++ *  the last two optional, both KEY=HEX lists; "expected" names only what the
++ *  architecture fixes, and a mismatch adds " EXPECT-FAIL KEY=want/got".
++ */
++
++#include "sysdeps.h"
++#include "cpu_emulation.h"
++#include "cpu/ppc/ppc-cpu.hpp"
++
++#include <cfenv>
++#include <csignal>
++#include <csetjmp>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <pthread.h>
++
++// What a port's main_*.cpp provides
++uint32 RAMBase, RAMSize, ROMBase = 0x40800000, KernelDataAddr, BootGlobsAddr;
++uint8 *RAMBaseHost, *ROMBaseHost;
++uint32 PVR = 0x000c0000;				// a 7400, as SheepShaver reports when it emulates
++int64 CPUClockSpeed = 100000000, BusClockSpeed = 100000000;
++int64 TimebaseSpeed = 25000000;
++uintptr VMBaseDiff;
++uint8 gZeroPage[0x3000], gKernelData[0x2000], gStrayPage[0x1000];
++uint32 gGuestLow, gGuestSize, gStrayCount, gStrayFirst;
++
++// execute_illegal asks for ignoreillegal each time: that is where the illegal
++// instructions a vector met are counted, ILLEGAL= in its state
++static unsigned illegal_count;
++bool PrefsFindBool(const char *name)
++{
++	if (strcmp(name, "ignoreillegal") != 0)
++		return false;
++	illegal_count++;
++	return true;
++}
++int32 PrefsFindInt32(const char *) { return 0; }
++const char *PrefsFindString(const char *, int) { return NULL; }
++
++// A fixed clock, so that mftb gives the same answer on every run
++uint64 GetTicks_usec(void) { return 1000000; }
++void HandleInterrupt(powerpc_registers *) {}
++
++static const uint32 RAM_GUEST = 0x10000000;
++static const uint32 RAM_SIZE = 16 * 1024 * 1024;
++static const uint32 CODE_OFFSET = 0x4000;
++static const uint32 RETURN_OFFSET = 0x3000;
++static const uint32 EXEC_RETURN = 0x18000001;	// opcode 6, selector 1
++
++static sigjmp_buf crash_env;
++static void on_crash(int) { siglongjmp(crash_env, 1); }
++static void on_alarm(int) { siglongjmp(crash_env, 2); }
++
++struct test_cpu : public powerpc_cpu
++{
++	test_cpu() { init_decoder(); }
++
++	void init_decoder()
++	{
++		static const instr_info_t sheep_ii_table[] = {
++			{ "sheep", (execute_pmf)&test_cpu::execute_sheep, PPC_I(MAX), D_form, 6, 0,
++			  CFLOW_JUMP | CFLOW_TRAP }
++		};
++		for (size_t i = 0; i < sizeof(sheep_ii_table) / sizeof(sheep_ii_table[0]); i++)
++			init_decoder_entry(&sheep_ii_table[i]);
++	}
++
++	// Opcode 6, SheepShaver's: selector 1 (EXEC_RETURN) ends the vector. In the
++	// EMUL_OP range, the harness's own actions: selector 3 announces changed
++	// code, invalidate_cache_range(r3, r4), as MakeDataExecutable does.
++	void execute_sheep(uint32 opcode)
++	{
++		switch (opcode & 0x3f) {
++		case 1:
++			spcflags().set(SPCFLAG_CPU_EXEC_RETURN);
++			break;
++		case 3:
++			invalidate_cache_range(gpr(3), gpr(4));
++			pc() += 4;
++			break;
++		default:
++			fprintf(stderr, "testppc: opcode 6 selector %u not handled\n", opcode & 0x3f);
++			spcflags().set(SPCFLAG_CPU_EXEC_RETURN);
++			break;
++		}
++	}
++
++	// What the harness seeds and prints, through kpx's own accessors
++	uint32 &r_gpr(int i)	{ return gpr(i); }
++	uint32 &r_lr()			{ return lr(); }
++	uint32 &r_ctr()			{ return ctr(); }
++	uint32 &r_fpscr()		{ return fpscr(); }
++	uint32 r_pc()			{ return pc(); }
++	uint32 r_cr()			{ return cr().get(); }
++	void set_cr(uint32 v)	{ cr().set(v); }
++	uint32 r_xer()			{ return xer().get(); }
++	void set_xer(uint32 v)	{ xer().set(v); }
++	uint64 r_fpr_bits(int i) { double d = fpr(i); uint64 b; memcpy(&b, &d, 8); return b; }
++	void set_fpr_bits(int i, uint64 b) { double d; memcpy(&d, &b, 8); fpr(i) = d; }
++};
++
++typedef std::vector<std::pair<std::string, uint64> > assignments;
++
++// kpx keeps the host's rounding mode in step with FPSCR[RN] (fesetround at
++// mtfsf, mtfsfi, mtfsb); a vector starts from its own FPSCR, not from the mode
++// the previous vector left.
++static void set_host_rounding(uint32 fpscr)
++{
++	static const int mode[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
++	fesetround(mode[fpscr & 3]);
++}
++
++static void put_word(uint32 guest, uint32 w)
++{
++	uint8 *p = RAMBaseHost + (guest - RAM_GUEST);
++	p[0] = w >> 24; p[1] = w >> 16; p[2] = w >> 8; p[3] = w;
++}
++
++static bool parse_assignments(const std::string &text, assignments &out)
++{
++	size_t i = 0;
++	while (i < text.size()) {
++		while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
++		if (i >= text.size()) break;
++		size_t end = text.find_first_of(" \t", i);
++		std::string item = text.substr(i, end == std::string::npos ? std::string::npos : end - i);
++		i = end == std::string::npos ? text.size() : end;
++		size_t eq = item.find('=');
++		if (eq == std::string::npos) return false;
++		out.push_back(std::make_pair(item.substr(0, eq), strtoull(item.c_str() + eq + 1, NULL, 16)));
++	}
++	return true;
++}
++
++static bool parse_words(const std::string &text, std::vector<uint32> &words)
++{
++	const char *s = text.c_str();
++	char *end;
++	for (;;) {
++		unsigned long w = strtoul(s, &end, 16);
++		if (end == s) break;
++		words.push_back((uint32)w);
++		s = end;
++	}
++	return !words.empty();
++}
++
++// One vector, from a clean block and a new CPU; the state as "KEY=HEX ..."
++static std::string run_vector(const std::vector<uint32> &words, const assignments &seeds,
++							  std::map<std::string, std::string> &state)
++{
++	memset(RAMBaseHost, 0, RAM_SIZE);
++	memset(gZeroPage, 0, sizeof(gZeroPage));
++	memset(gKernelData, 0, sizeof(gKernelData));
++	memset(gStrayPage, 0, sizeof(gStrayPage));
++	gStrayCount = gStrayFirst = 0;
++	illegal_count = 0;
++
++	const uint32 code = RAM_GUEST + CODE_OFFSET;
++	for (size_t i = 0; i < words.size(); i++)
++		put_word(code + 4 * i, words[i]);
++	put_word(code + 4 * words.size(), 0x4e800020);		// the implicit blr
++	put_word(RAM_GUEST + RETURN_OFFSET, EXEC_RETURN);
++
++	test_cpu *cpu = new test_cpu;
++	uint32 entry = code;
++	for (int i = 0; i < 32; i++) { cpu->r_gpr(i) = 0; cpu->set_fpr_bits(i, 0); }
++	cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++	cpu->r_lr() = RAM_GUEST + RETURN_OFFSET;
++	cpu->r_ctr() = 0;
++	cpu->set_cr(0);
++	cpu->set_xer(0);
++	cpu->r_fpscr() = 0;
++	for (size_t i = 0; i < seeds.size(); i++) {
++		const std::string &k = seeds[i].first;
++		uint64 v = seeds[i].second;
++		if (k.compare(0, 3, "GPR") == 0) cpu->r_gpr(atoi(k.c_str() + 3) & 31) = (uint32)v;
++		else if (k.compare(0, 3, "FPR") == 0) cpu->set_fpr_bits(atoi(k.c_str() + 3) & 31, v);
++		else if (k == "CR") cpu->set_cr((uint32)v);
++		else if (k == "XER") cpu->set_xer((uint32)v);
++		else if (k == "LR") cpu->r_lr() = (uint32)v;
++		else if (k == "CTR") cpu->r_ctr() = (uint32)v;
++		else if (k == "FPSCR") cpu->r_fpscr() = (uint32)v;
++		else if (k == "ENTRY") entry = code + (uint32)v;	// execute() starts there, not at the first word
++		else if (k[0] == 'M') put_word(strtoul(k.c_str() + 1, NULL, 16), (uint32)v);
++		else fprintf(stderr, "testppc: unknown seed %s\n", k.c_str());
++	}
++
++	// TESTPPC_FLIGHT=PATH: the flight recorder on for the vector, dumped to PATH
++	// after it (and by kpx itself at the first illegal instruction)
++	const char *flight = getenv("TESTPPC_FLIGHT");
++	if (flight) {
++#ifdef PPC_HAVE_LOG_PATH
++		cpu->set_log_path(flight);
++#endif
++		cpu->start_log();
++	}
++	set_host_rounding(cpu->r_fpscr());
++	int why = sigsetjmp(crash_env, 1);
++	if (why == 0) {
++		alarm(5);
++		cpu->execute(entry);
++	}
++	alarm(0);
++	if (flight && why == 0 && getenv("TESTPPC_FLIGHT_AFTER"))
++		cpu->dump_log(flight);
++
++	char buf[64];
++	std::string out;
++	state.clear();
++	#define PUT(KEY, FMT, VAL) do { snprintf(buf, sizeof buf, FMT, VAL); state[KEY] = buf; \
++		out += " "; out += KEY; out += "="; out += buf; } while (0)
++	for (int i = 0; i < 32; i++) PUT("GPR" + std::to_string(i), "%08x", cpu->r_gpr(i));
++	PUT("LR", "%08x", cpu->r_lr());
++	PUT("CTR", "%08x", cpu->r_ctr());
++	PUT("CR", "%08x", cpu->r_cr());
++	PUT("XER", "%08x", cpu->r_xer());
++	for (int i = 0; i < 32; i++) PUT("FPR" + std::to_string(i), "%016llx", (unsigned long long)cpu->r_fpr_bits(i));
++	PUT("FPSCR", "%08x", cpu->r_fpscr());
++	PUT("PC", "%08x", cpu->r_pc());
++	PUT("STRAYS", "%x", gStrayCount);
++	PUT("ILLEGAL", "%x", illegal_count);
++	#undef PUT
++	if (why == 1) out += " CRASH";
++	if (why == 2) out += " TIMEOUT";
++	// A CPU left inside a crashed execute() is not reused
++	if (why == 0) delete cpu;
++	return out;
++}
++
++static std::string check_expected(const assignments &expected, std::map<std::string, std::string> &state)
++{
++	std::string out;
++	for (size_t i = 0; i < expected.size(); i++) {
++		const std::string &k = expected[i].first;
++		char want[32];
++		if (k.compare(0, 3, "FPR") == 0) snprintf(want, sizeof want, "%016llx", (unsigned long long)expected[i].second);
++		else if (k == "STRAYS" || k == "ILLEGAL") snprintf(want, sizeof want, "%llx", (unsigned long long)expected[i].second);
++		else snprintf(want, sizeof want, "%08llx", (unsigned long long)expected[i].second);
++		std::map<std::string, std::string>::iterator it = state.find(k);
++		if (it == state.end() || it->second != want)
++			out += " EXPECT-FAIL " + k + "=" + want + "/" + (it == state.end() ? "?" : it->second);
++	}
++	return out;
++}
++
++
++// Random streams: straight-line blocks of 64 instructions drawn from the integer
++// or the FP forms, run one after the other on one CPU whose state carries over,
++// the whole state hashed after each block. The digest pins what the interpreter
++// computes; two builds, or an interpreter and a translator, must agree on it.
++static uint64 rng_state;
++static uint32 rnd(void)
++{
++	rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
++	return (uint32)(rng_state >> 16);
++}
++static uint32 reg(void) { uint32 r; do r = rnd() & 31; while (r == 1); return r; }	// r1 is the stack
++
++static uint32 gen_int(void)
++{
++	static const uint16 xo_arith[] = { 266, 10, 138, 40, 8, 136, 104, 235, 75, 11, 491, 459, 202, 200, 234, 232 };
++	static const uint16 x_logic[] = { 28, 444, 316, 476, 124, 284, 60, 412, 24, 536, 792, 26, 954, 922 };
++	static const uint8 d_ops[] = { 14, 15, 12, 13, 8, 7, 28, 29, 24, 25, 26, 27 };
++	static const uint16 cr_logic[] = { 257, 449, 193, 225, 33, 289, 129, 417 };
++	static const uint8 ld_ops[] = { 32, 34, 40, 42, 36, 38, 44 };
++	switch (rnd() % 11) {
++	case 0: case 1: {		// XO-form arithmetic, OE and Rc at random
++		uint32 xo = xo_arith[rnd() % 16];
++		return (31u << 26) | (reg() << 21) | (reg() << 16) | (reg() << 11) | ((rnd() & 1) << 10) | (xo << 1) | (rnd() & 1);
++	}
++	case 2: case 3: {		// X-form logical and shifts
++		uint32 xo = x_logic[rnd() % 14];
++		uint32 rb = (xo == 26 || xo == 954 || xo == 922) ? 0 : reg();
++		return (31u << 26) | (reg() << 21) | (reg() << 16) | (rb << 11) | (xo << 1) | (rnd() & 1);
++	}
++	case 4:					// srawi
++		return (31u << 26) | (reg() << 21) | (reg() << 16) | ((rnd() & 31) << 11) | (824 << 1) | (rnd() & 1);
++	case 5: case 6: {		// D-form immediates
++		uint32 op = d_ops[rnd() % 12];
++		return (op << 26) | (reg() << 21) | (reg() << 16) | (rnd() & 0xffff);
++	}
++	case 7: {				// rotates
++		static const uint8 r_ops[] = { 21, 20, 23 };
++		uint32 op = r_ops[rnd() % 3];
++		return (op << 26) | (reg() << 21) | (reg() << 16) | ((rnd() & 31) << 11) | ((rnd() & 31) << 6) | ((rnd() & 31) << 1) | (rnd() & 1);
++	}
++	case 8:					// compares
++		switch (rnd() % 4) {
++		case 0: return (31u << 26) | ((rnd() & 7) << 23) | (reg() << 16) | (reg() << 11) | (0 << 1);
++		case 1: return (31u << 26) | ((rnd() & 7) << 23) | (reg() << 16) | (reg() << 11) | (32 << 1);
++		case 2: return (11u << 26) | ((rnd() & 7) << 23) | (reg() << 16) | (rnd() & 0xffff);
++		default: return (10u << 26) | ((rnd() & 7) << 23) | (reg() << 16) | (rnd() & 0xffff);
++		}
++	case 9:					// CR and XER moves
++		switch (rnd() % 6) {
++		case 0: return (19u << 26) | ((rnd() & 31) << 21) | ((rnd() & 31) << 16) | ((rnd() & 31) << 11) | (cr_logic[rnd() % 8] << 1);
++		case 1: return (19u << 26) | ((rnd() & 7) << 23) | ((rnd() & 7) << 18);					// mcrf
++		case 2: return (31u << 26) | ((rnd() & 7) << 23) | (512 << 1);							// mcrxr
++		case 3: return (31u << 26) | (reg() << 21) | ((rnd() & 0xff) << 12) | (144 << 1);		// mtcrf
++		case 4: return (31u << 26) | (reg() << 21) | (19 << 1);								// mfcr
++		default: return (31u << 26) | (reg() << 21) | (1 << 16) | (467 << 1);				// mtxer
++		}
++	default: {				// loads and stores below the stack pointer
++		uint32 op = ld_ops[rnd() % 7];
++		uint32 d = (uint32)(-(int32)(4 + (rnd() % 4092))) & 0xffff;
++		return (op << 26) | (reg() << 21) | (1 << 16) | d;
++	}
++	}
++}
++
++static uint32 gen_fp(void)
++{
++	static const uint8 a_xo[] = { 21, 20, 25, 18, 29, 28, 31, 30 };	// fadd fsub fmul fdiv fmadd fmsub fnmadd fnmsub
++	static const uint16 x_xo[] = { 264, 40, 136, 72, 12, 14, 15 };	// fabs fneg fnabs fmr frsp fctiw fctiwz
++	uint32 d = rnd() & 31, a = rnd() & 31, b = rnd() & 31, c = rnd() & 31, rc = rnd() & 1;
++	switch (rnd() % 8) {
++	case 0: case 1: case 2: {			// arithmetic, double (63) and single (59)
++		uint32 xo = a_xo[rnd() % 8], op = (rnd() & 1) ? 63 : 59;
++		if (xo == 25) b = 0; else if (xo < 25) c = 0;		// fmul has no B; fadd/fsub/fdiv have no C
++		return (op << 26) | (d << 21) | (a << 16) | (b << 11) | (c << 6) | (xo << 1) | rc;
++	}
++	case 3: case 4:						// moves, rounding, conversion
++		return (63u << 26) | (d << 21) | (b << 11) | (x_xo[rnd() % 7] << 1) | rc;
++	case 5:								// fsel, fres, frsqrte
++		switch (rnd() % 3) {
++		case 0: return (63u << 26) | (d << 21) | (a << 16) | (b << 11) | (c << 6) | (23 << 1) | rc;
++		case 1: return (59u << 26) | (d << 21) | (b << 11) | (24 << 1) | rc;
++		default: return (63u << 26) | (d << 21) | (b << 11) | (26 << 1) | rc;
++		}
++	case 6:								// fcmpu, fcmpo
++		return (63u << 26) | ((rnd() & 7) << 23) | (a << 16) | (b << 11) | ((rnd() & 1) ? (32 << 1) : 0);
++	default:							// FPSCR: mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1
++		switch (rnd() % 5) {
++		case 0: return (63u << 26) | (d << 21) | (583 << 1) | rc;
++		case 1: return (63u << 26) | ((rnd() & 0xff) << 17) | (b << 11) | (711 << 1) | rc;
++		case 2: return (63u << 26) | ((rnd() & 7) << 23) | ((rnd() & 3) << 12) | (134 << 1) | rc;	// RN only
++		case 3: return (63u << 26) | ((30 + (rnd() & 1)) << 21) | (70 << 1) | rc;			// mtfsb0 30/31
++		default: return (63u << 26) | ((30 + (rnd() & 1)) << 21) | (38 << 1) | rc;			// mtfsb1 30/31
++		}
++	}
++}
++
++static uint64 fnv(uint64 h, uint64 v)
++{
++	for (int i = 0; i < 8; i++) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ULL; }
++	return h;
++}
++
++static int run_stream(bool fp, uint64 seed, unsigned blocks)
++{
++	static const uint64 specials[] = {
++		0, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x7ff0000000000000ULL,
++		0xfff0000000000000ULL, 0x7ff8000000000000ULL, 0x0000000000000001ULL, 0x000fffffffffffffULL,
++		0x7fefffffffffffffULL, 0x3fe0000000000000ULL, 0x4004000000000000ULL, 0x41dfffffffc00000ULL,
++		0xc1e0000000000000ULL, 0x3ff0000002000000ULL, 0x36a0000000000000ULL
++	};
++	rng_state = seed * 0x9e3779b97f4a7c15ULL + 1;
++	memset(RAMBaseHost, 0, RAM_SIZE);
++	const uint32 code = RAM_GUEST + CODE_OFFSET;
++	put_word(RAM_GUEST + RETURN_OFFSET, EXEC_RETURN);
++	test_cpu *cpu = new test_cpu;
++	for (int i = 0; i < 32; i++) {
++		cpu->r_gpr(i) = rnd() ^ (rnd() << 16);
++		uint64 b = (rnd() & 3) ? specials[rnd() % 16] : ((uint64)(rnd() ^ (rnd() << 16)) << 32 | (rnd() ^ (rnd() << 16)));
++		cpu->set_fpr_bits(i, b);
++	}
++	cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++	cpu->set_cr(rnd() ^ (rnd() << 16));
++	cpu->set_xer((rnd() & 0xe0000000) | (rnd() & 0x7f));
++	cpu->r_fpscr() = 0;
++	set_host_rounding(0);
++	uint64 h = 14695981039346656037ULL;
++	for (unsigned blk = 0; blk < blocks; blk++) {
++		for (int i = 0; i < 64; i++)
++			put_word(code + 4 * i, fp ? gen_fp() : gen_int());
++		put_word(code + 4 * 64, 0x4e800020);
++		cpu->invalidate_cache();				// the same addresses hold new code
++		cpu->r_lr() = RAM_GUEST + RETURN_OFFSET;
++		if (sigsetjmp(crash_env, 1) == 0) {
++			alarm(5);
++			cpu->execute(code);
++			alarm(0);
++		} else {
++			printf("STREAM %s seed=%llu block=%u CRASH\n", fp ? "fp" : "int", (unsigned long long)seed, blk);
++			return 1;
++		}
++		cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++		for (int i = 0; i < 32; i++) h = fnv(h, cpu->r_gpr(i));
++		h = fnv(h, cpu->r_cr()); h = fnv(h, cpu->r_xer());
++		if (fp) {
++			for (int i = 0; i < 32; i++) h = fnv(h, cpu->r_fpr_bits(i));
++			h = fnv(h, cpu->r_fpscr());
++		}
++		for (uint32 a = RAM_SIZE - 0x5000; a < RAM_SIZE - 0x4000; a += 8) {
++			uint64 v; memcpy(&v, RAMBaseHost + a, 8); h = fnv(h, v);
++		}
++	}
++	printf("STREAM %s seed=%llu blocks=%u digest=%016llx\n", fp ? "fp" : "int",
++		   (unsigned long long)seed, blocks, (unsigned long long)h);
++	return 0;
++}
++
++// --spcflags-race: two threads set and clear bits of their own in one
++// spcflags word, as a port's timer thread and the CPU do. Each checks its bit
++// is still there after the other has had time to write the word; with a plain
++// read-modify-write one thread's store undoes the other's, and that is counted.
++static powerpc_spcflags race_flags;
++static volatile bool race_go;
++struct race_arg { uint32 bit; unsigned lost; unsigned rounds; };
++static void *race_thread(void *p)
++{
++	race_arg *a = (race_arg *)p;
++	while (!race_go) {}
++	for (unsigned i = 0; i < a->rounds; i++) {
++		race_flags.set(a->bit);
++		for (volatile int k = 0; k < 20; k++) {}
++		__asm__ __volatile__("" ::: "memory");	// read the word again, not what this thread stored
++		if (!race_flags.test(a->bit)) a->lost++;
++		race_flags.clear(a->bit);
++	}
++	return NULL;
++}
++static int run_spcflags_race(unsigned rounds)
++{
++	race_flags.init();
++	race_arg a = { 1u << 8, 0, rounds }, b = { 1u << 9, 0, rounds };
++	pthread_t ta, tb;
++	pthread_create(&ta, NULL, race_thread, &a);
++	pthread_create(&tb, NULL, race_thread, &b);
++	race_go = true;
++	pthread_join(ta, NULL);
++	pthread_join(tb, NULL);
++	printf("SPCFLAGS rounds=%u lost=%u\n", rounds, a.lost + b.lost);
++	return a.lost + b.lost ? 1 : 0;
++}
++
++static void usage(void)
++{
++	fprintf(stderr, "usage: testppc [KEY=HEX]... --hex 'W W ...'  |  testppc --file VECTORS  |  testppc --stream int|fp SEED BLOCKS\n");
++	exit(2);
++}
++
++int main(int argc, char **argv)
++{
++	// The block, placed by the program: guest RAM_GUEST is host RAMBaseHost
++	RAMBaseHost = (uint8 *)mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++	if (RAMBaseHost == MAP_FAILED) { perror("mmap"); return 2; }
++	RAMBase = RAM_GUEST;
++	RAMSize = RAM_SIZE;
++	VMBaseDiff = (uintptr)RAMBaseHost - RAM_GUEST;
++	gGuestLow = RAM_GUEST;
++	gGuestSize = RAM_SIZE;
++	signal(SIGSEGV, on_crash);
++	signal(SIGBUS, on_crash);
++	signal(SIGALRM, on_alarm);
++
++	if (argc == 3 && strcmp(argv[1], "--spcflags-race") == 0)
++		return run_spcflags_race(strtoul(argv[2], NULL, 10));
++	if (argc == 5 && strcmp(argv[1], "--stream") == 0)
++		return run_stream(strcmp(argv[2], "fp") == 0, strtoull(argv[3], NULL, 10), strtoul(argv[4], NULL, 10));
++
++	std::map<std::string, std::string> state;
++	if (argc == 3 && strcmp(argv[1], "--file") == 0) {
++		FILE *f = fopen(argv[2], "r");
++		if (!f) { perror(argv[2]); return 2; }
++		char line[8192];
++		int failed = 0;
++		while (fgets(line, sizeof line, f)) {
++			std::string l(line);
++			while (!l.empty() && (l[l.size() - 1] == '\n' || l[l.size() - 1] == '\r')) l.erase(l.size() - 1);
++			if (l.empty() || l[0] == '#') continue;
++			std::vector<std::string> field;
++			size_t p = 0, q;
++			while ((q = l.find('|', p)) != std::string::npos) { field.push_back(l.substr(p, q - p)); p = q + 1; }
++			field.push_back(l.substr(p));
++			std::vector<uint32> words;
++			assignments seeds, expected;
++			if (field.size() < 2 || !parse_words(field[1], words)
++				|| (field.size() > 2 && !parse_assignments(field[2], seeds))
++				|| (field.size() > 3 && !parse_assignments(field[3], expected))) {
++				fprintf(stderr, "testppc: bad vector line: %s\n", l.c_str());
++				failed = 1;
++				continue;
++			}
++			std::string out = run_vector(words, seeds, state);
++			out += check_expected(expected, state);
++			printf("%s%s\n", field[0].c_str(), out.c_str());
++			fflush(stdout);
++		}
++		fclose(f);
++		return failed;
++	}
++
++	std::vector<uint32> words;
++	assignments seeds;
++	for (int i = 1; i < argc; i++) {
++		if (strcmp(argv[i], "--hex") == 0 && i + 1 < argc) {
++			if (!parse_words(argv[++i], words)) usage();
++		} else if (!parse_assignments(argv[i], seeds)) usage();
++	}
++	if (words.empty()) usage();
++	std::string out = run_vector(words, seeds, state);
++	printf("STATE%s\n", out.c_str());
++	return out.find("CRASH") != std::string::npos || out.find("TIMEOUT") != std::string::npos;
++}
+diff --git a/SheepShaver/jit-test/compare.py b/SheepShaver/jit-test/compare.py
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/compare.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++"""Run vector files through testppc (decode cache) and testppc-nocache (plain
++loop) and compare every vector's full state. A vector's own expected values,
++where its file gives them, are reported apart: they say where kpx and the
++architecture disagree, which both builds share.
++
++  compare.py [--bin DIR] [vectors/FILE.txt ...]   default: every file in vectors/
++DIR holds the two binaries (default: here).
++exits 1 if the builds differ, a run stops short, or a vector crashes."""
++import glob, subprocess, sys
++
++args = sys.argv[1:]
++bindir = "."
++if args[:1] == ["--bin"]:
++    bindir, args = args[1], args[2:]
++files = args or sorted(glob.glob("vectors/*.txt"))
++
++def run(binary, path):
++    p = subprocess.run([binary, "--file", path], capture_output=True, text=True)
++    res = {}
++    for line in p.stdout.splitlines():
++        if " GPR0=" not in line:
++            continue                    # kpx's banner, printed by each new CPU
++        name, _, rest = line.partition(" ")
++        res[name] = rest
++    return res, p.returncode
++
++def expected_names(path):
++    names = []
++    for line in open(path):
++        line = line.rstrip("\n")
++        if line and not line.startswith("#"):
++            names.append(line.split("|")[0])
++    return names
++
++bad = False
++for path in files:
++    names = expected_names(path)
++    a, ra = run(f"{bindir}/testppc", path)
++    b, rb = run(f"{bindir}/testppc-nocache", path)
++    same = diff = missing = crash = 0
++    fails, diffs = [], []
++    for n in names:
++        x, y = a.get(n), b.get(n)
++        if x is None or y is None:
++            missing += 1; diffs.append((n, "no result")); continue
++        if "CRASH" in x or "TIMEOUT" in x:
++            crash += 1; diffs.append((n, x[x.find("CRASH") if "CRASH" in x else x.find("TIMEOUT"):]))
++        if x.split(" EXPECT-FAIL")[0] != y.split(" EXPECT-FAIL")[0]:
++            diff += 1
++            d = [f"{kx} cache={vx} nocache={vy}" for (kx, vx), (_, vy) in
++                 zip((t.split("=", 1) for t in x.split() if "=" in t), (t.split("=", 1) for t in y.split() if "=" in t))
++                 if vx != vy]
++            diffs.append((n, "; ".join(d[:4])))
++        else:
++            same += 1
++        if " EXPECT-FAIL" in x:
++            fails.append((n, x[x.find(" EXPECT-FAIL") + 1:]))
++    print(f"{path}: vectors={len(names)} same={same} different={diff} missing={missing} crashed={crash}"
++          f" expect-fail={len(fails)}")
++    for n, why in diffs[:20]:
++        print(f"  DIFF {n}: {why}")
++    for n, why in fails[:20]:
++        print(f"  KNOWN {n}: {why}")
++    bad |= bool(diff or missing or crash)
++sys.exit(1 if bad else 0)
+diff --git a/SheepShaver/jit-test/extract-macemu-jit.py b/SheepShaver/jit-test/extract-macemu-jit.py
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/extract-macemu-jit.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++"""Write vectors/macemu-jit.txt from rcarmo/macemu-jit's SheepShaver/jit-test/run.sh.
++
++The vectors are bash associative-array entries, TESTS[name]="hex words", run in
++TEST_ORDER; each is code only, with no register seeding and an implicit blr.
++Their expected values are not taken: compare.py judges them interpreter
++against interpreter (and later against the translator), not against a file."""
++import re, sys
++
++src = sys.argv[1] if len(sys.argv) > 1 else "../../../macemu-jit/SheepShaver/jit-test/run.sh"
++text = open(src).read()
++tests = dict(re.findall(r'^TESTS\[([A-Za-z0-9_]+)\]="([0-9A-Fa-f ]+)"', text, re.M))
++order = re.findall(r'^TEST_ORDER\+=\(([A-Za-z0-9_]+)\)', text, re.M)
++out = ["# PowerPC opcode vectors from rcarmo/macemu-jit (SheepShaver/jit-test/run.sh at ba4a541),",
++       "# GPL-2.0-or-later like the tree they come from; extracted by extract-macemu-jit.py.",
++       "# name|code words (an implicit blr follows)"]
++for name in order:
++    if name in tests:
++        out.append(f"{name}|{' '.join(w.lower() for w in tests[name].split())}")
++open("vectors/macemu-jit.txt", "w").write("\n".join(out) + "\n")
++print(f"{len(order)} vectors written")
+diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/README.md
+@@ -0,0 +1,47 @@
++# testppc: the PowerPC core alone
++
++`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
++memory a port selects with `VM_PORT_PLACES_GUEST`: a 16 MB block the program
++places at guest `0x10000000`, Low Memory and the Kernel Data banked out of it,
++and every other address counted as a stray instead of faulting. It is the
++reference a translator is compared against, and a place where the
++interpreter's own answers can be checked.
++
++    make                         # testppc (decode cache) and testppc-nocache (plain loop)
++    ./compare.py                 # every file in vectors/, the two builds compared
++    ./testppc GPR3=5 --hex '38630001'    # one vector, one STATE line
++
++A vector is `name|code words|seeds|expected`. The code runs from RAM + 0x4000
++with r1 at the top of RAM minus 0x4000 and LR on an `EXEC_RETURN` (opcode 6,
++selector 1), so an implicit `blr` ends it: rcarmo/macemu-jit's protocol, whose
++298 vectors `extract-macemu-jit.py` turns into `vectors/macemu-jit.txt`. Seeds
++and expected values are `KEY=HEX` lists: `GPRn`, `FPRn` (bits), `CR`, `XER`,
++`LR`, `CTR`, `FPSCR`, `Maddr` (a word in memory) and, expected only, `PC` and
++`STRAYS`. Expected values come from the architecture or the memory model,
++never from the interpreter; `compare.py` lists the vectors whose answer kpx
++does not give as `KNOWN`, and fails only when the two builds disagree, a run
++stops short, or a vector crashes.
++
++`vectors/extra.txt` holds the known answers: `mtfsb1`, `fctiw` on ties, single
++rounding in `fmadd` and `fmadds`, and the banks' edges. `vectors/selfmod.txt`
++rewrites code and announces it with opcode 6 selector 3, the harness's
++`invalidate_cache_range(r3, r4)`, as `MakeDataExecutable` would; the plain loop
++is the reference there, since it has no cache to keep stale.
++
++    ./testppc --stream int 1 2000        # random blocks, the state hashed: a digest
++
++`--stream int|fp SEED BLOCKS` runs blocks of 64 random integer, CR, XER, load
++and store instructions, or FP and FPSCR instructions, on one CPU, and hashes
++the whole state after each block. A digest pins what the interpreter computes.
++
++The clock is fixed (`GetTicks_usec` returns one second), `PVR` is a 7400, and
++illegal instructions are skipped as SheepShaver's `ignoreillegal` does.
++
++`TESTPPC_FLIGHT=PATH` turns kpx's flight recorder on for a vector: the first
++illegal instruction dumps it to PATH by itself, and `TESTPPC_FLIGHT_AFTER=1`
++dumps it once the vector ends. Build with `EXTRA_DEFS=-DPPC_FLIGHT_RECORDER=2`
++for every register at each step.
++
++`./testppc --spcflags-race N`: two threads set and clear bits of their own in
++one `spcflags` word, as a port's timer thread and the CPU do, and count the
++updates one thread's store undid; it must print `lost=0`.
+diff --git a/SheepShaver/jit-test/vectors/macemu-jit.txt b/SheepShaver/jit-test/vectors/macemu-jit.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/macemu-jit.txt
+@@ -0,0 +1,301 @@
++# PowerPC opcode vectors from rcarmo/macemu-jit (SheepShaver/jit-test/run.sh at ba4a541),
++# GPL-2.0-or-later like the tree they come from; extracted by extract-macemu-jit.py.
++# name|code words (an implicit blr follows)
++alu_add|38600064 388000c8 7ca32214
++alu_sub|38600032 3880001e 7ca42050
++alu_and|386000ff 3880000f 7c651838
++alu_or|386000a0 38800005 7c651b78
++alu_xor|386000ff 3880000f 7c651a78
++li_wide|3c601234 60635678
++shift_slw|38600001 38800004 7c652030
++shift_srw|38600100 38800004 7c652430
++shift_ra_upper_clean|3c608000 60630001 38800010 7c652030 38800020 7ca62430
++cmp_beq|3860000a 3880000a 7c032000 41820008 38a00001 48000008 38a00002 60000000
++bdnz_loop|38600000 38800005 7c8903a6 38630001 4200fffc
++mul_basic|38600007 38800006 7ca321d6
++rlwinm_basic|386000ff 546421b6
++nop|60000000
++neg_basic|3860002a 7ca300d0
++sraw_signext|3860ffff 38800010 7c652630
++stw_lwz|3860beef 90610100 38600000 80a10100
++stb_lbz|38600042 98610200 38600000 88a10200
++sth_lhz|38601234 b0610300 38600000 a0a10300
++lswx_xer_count6|3c601122 60633344 90610600 3c605566 60637788 90610604 38800600 38c00006 7cc103a6 7ca1242a
++stswx_xer_count6|3ca0aabb 60a5ccdd 3cc0eeff 60c60011 38800700 39200006 7d2103a6 7ca1252a 80e10700 a1010704
++lswi_imm_count6|3c601122 60633344 90610600 3c605566 60637788 90610604 7ca134aa
++stswi_imm_count6|3ca0aabb 60a5ccdd 3cc0eeff 60c60011 38810700 7ca435aa 80e40000 a1040004
++addic_dot|3860002a 34a30000
++add_dot_neg|3860ffff 7ca31a15
++divw_basic|38600064 38800007 7ca323d6
++divwo_basic|38600064 38800007 7ca327d6
++divwo_zero_overflow|3860ffff 38800000 7ca327d6
++mtctr_mfctr|3860dead 7c6903a6 38600000 7ca902a6
++addic_carry|3860ffff 30a30002
++adde_carry|38600005 38800003 30a3ffff 7cc42114
++subfe_carry_in|3c602000 7c6103a6 38800000 7ca42110 7cc102a6
++rlwimi_insert|3860ff00 38a000ff 5065043e
++cntlzw_basic|38600100 7c650034
++extsh_basic|38608000 7c650734
++extsb_basic|38600080 7c650774
++addc_basic|3860ffff 38800002 7ca32014
++subfc_basic|3860000a 38800003 7ca41810
++subfic_basic|3860001e 20a30064
++andc_basic|386000ff 3880000f 7c652078
++nor_basic|38600000 7c6518f8
++nand_basic|3860ffff 388000ff 7c6523b8
++eqv_basic|386000ff 388000ff 7c652238
++orc_basic|38600000 388000ff 7c652338
++divwu_basic|38600064 38800007 7ca32396
++mulhw_basic|3c601000 3c801000 7ca32096
++rlwnm_basic|38600001 38800008 5c65203e
++crand_basic|3860ffff 3880ffff 2c030000 2c840000 4c000202
++crxor_cror|3860ffff 2c030000 4c000182 4c000382
++fp_add|3c604000 90610100 38600000 90610104 c8210100 fc200890 fc211028 d8210108
++fp_fadd_fpscr_helper|3c604000 90610100 38600000 90610104 c8010100 c8210100 fc20082a fc00048e d8010108 80a10108 80c1010c
++fp_fdiv_fpscr_helper|3c604010 90610100 38600000 90610104 3c604000 90610108 38600000 9061010c c8210100 c8010108 fc210024 fc00048e d8210110 d8010118 80a10110 80c10114 80e10118 8101011c
++lwzx_basic|3860beef 90610000 38800000 7ca1202e
++lbzx_basic|38600042 98610200 38800200 7ca120ae
++or_dot_neg|3860ffff 7c651b79
++and_dot_zero|38600ff0 3880000f 7c651839
++mftb_basic|7ca602a6
++cntlzw_zero|38600000 7c650034
++cntlzw_allones|3860ffff 7c650034
++bdnz_10|38600000 3880000a 7c8903a6 38630001 4200fffc
++cmplwi_basic|386000c8 28030064
++stwu_lwzu|9421fff0 84610010
++extsh_positive|38607fff 7c650734
++extsb_positive|3860007f 7c650774
++fp_fctiw_nearest|3c603ff8 90610100 38600000 90610104 c8210100 fc00081c d8010108 80a10108 80c1010c
++fp64_fctid_delegated|3c603ff8 90610100 38600000 90610104 c8210100 fc200e5c d8210108 80a10108 80c1010c
++ppc64_extsw_delegated|3c608000 7c6507b4
++fp_fres_delegate_exact|3c604000 90610100 38600000 90610104 c8210100 fc000830 d8010108 80a10108 80c1010c
++fp_neg|3c604000 90610100 38600000 90610104 c8210100 fc2000d0 d8210108
++fp_abs|3c60c000 90610100 38600000 90610104 c8210100 fc200210 d8210108
++fp_fneg_dot_delegated|3c604000 90610100 38600000 90610104 c8210100 fc2000d1 7ca00026
++bl_basic|7ca802a6
++srawi_basic|3860ff80 7c651e70
++lha_signext|38608000 b0610300 a8a10300
++lmw_stmw|3b800028 3ba00029 3bc00030 3be00031 bf810400 3b800000 3ba00000 3bc00000 3be00000 bb810400
++mcrf_basic|3860ffff 2c030000 4c840000
++subfe_basic|38600005 3880000a 7ca32110
++addze_basic|3860002a 7ca30194
++dcbz_basic|3860beef 90610500 38800500 7c0127ec 80a10500
++xori_basic|386000ff 686500f0
++fcmpu_basic|3c603f80 90610100 38600000 90610104 c0010100 3c604000 90610108 c021010c c8010100 c8210108 fc000000
++fcmpu_nan_unordered|3c607ff8 90610100 38600000 90610104 3c603ff0 90610108 38600000 9061010c c8010100 c8210108 fc000000 7ca00026
++fp_mul|3c604008 90610100 38600000 90610104 c8010100 3c604010 90610108 90610104 c8210108 fc000072 d8010110
++isync_basic|4c00012c 60000000
++eieio_basic|7c0006ac 60000000
++sync_basic|7c0004ac 60000000
++fuzz_add_overflow|3c607fff 6063ffff 38800001 7ca32214
++fuzz_sub_minint|3c608000 38800001 7ca42050
++fuzz_neg_minint|3c608000 7ca300d0
++fuzz_slw_zero|3860ffff 38800000 7c652030
++fuzz_slw_31|38600001 3880001f 7c652030
++fuzz_slw_32|38600001 38800020 7c652030
++fuzz_srw_32|3860ffff 38800020 7c652430
++fuzz_sraw_31|3c608000 3880001f 7c652630
++fuzz_sraw_zero|38600000 38800010 7c652630
++fuzz_rlwinm_nop|3860dead 5463003e
++fuzz_rlwinm_swap16|3c6012ab 606360cd 5463801e
++fuzz_rlwinm_wrapmask|3c60abcd 6063ef01 5464001e
++fuzz_mul_neg1|3860ffff 3880ffff 7ca321d6
++fuzz_mul_overflow|3c607fff 6063ffff 38800002 7ca321d6
++fuzz_mulhw_big|3c607fff 6063ffff 3c807fff 6084ffff 7ca32096
++fuzz_divw_minint|3c608000 3880ffff 7ca323d6
++fuzz_divw_zero|38600064 38800000 7ca323d6
++fuzz_divwu_large|3c60ffff 6063ffff 38800002 7ca32396
++fuzz_cmpw_equal|3860002a 3880002a 7c032000
++fuzz_cmpw_extremes|3c607fff 6063ffff 3c808000 7c032000
++fuzz_cmplwi_zero|38600000 28030000
++fuzz_crxor_self|3860ffff 2c030000 4c000182
++fuzz_creqv_self|3860ffff 2c030000 4c000242
++fuzz_lwz_disp0|3860beef 90610000 80a10000
++fuzz_stwu_neg|9421ffe0 80610000
++fuzz_stb_ff|386000ff 98610200 88a10200
++fuzz_lha_pos|38607fff b0610300 a8a10300
++fuzz_lha_neg1|3860ffff b0610300 a8a10300
++fuzz_add_dot_zero|38600000 38800000 7ca32215
++fuzz_carry_chain|3860ffff 30630001 7ca00194
++fuzz_subfic_carry|20600000 7ca00194
++fuzz_fneg_zero|38600000 90610100 90610104 c8210100 fc2000d0 d8210108
++fuzz_fabs_negzero|3c608000 90610100 38600000 90610104 c8210100 fc200210 d8210108
++fuzz_lmw_r31|3be0cafe bfe10400 3be00000 bbe10400
++fuzz_bdnz_one|38600000 38800001 7c8903a6 38630001 4200fffc
++fuzz_cntlzw_bit0|3c608000 7c650034
++fuzz_cntlzw_bit31|38600001 7c650034
++fuzz_extsb_boundary|38600080 7c650774
++fuzz_extsb_noext|3860007f 7c650774
++fuzz_extsh_boundary|38608000 7c650734
++fuzz_and_allones|3860ffff 3880ffff 7c651838
++fuzz_or_allzero|38600000 38800000 7c651b78
++fuzz_xor_same|3860abcd 7c651a78
++fp_fadds|3c604000 90610100 38600000 90610104 c0010100 3c604040 90610108 c0210108 ec211028 d0010110
++fp_fmadd|3c604000 90610100 38600000 90610104 c8210100 fc00083a d8010108
++fp_frsp|3c604000 90610100 38600000 90610104 c8210100 fc000018 d8010108
++fp_fsel|3c604000 90610100 38600000 90610104 c8010100 c8210100 fc00082e d8010108
++fp_mffs|fc00048e d8010100
++fp_mffs_dot_delegated|fc00048f 7ca00026
++fp_mtfsfi_delegated|ff80010c fc00048e d8010100
++fp_mtfsf_helper|3c600000 90610100 38600003 90610104 cbe10100 fdfefd8e fc00048e d8010108 80a10108 80c1010c
++fp_mffs_helper|3c600000 90610100 38600003 90610104 cbe10100 fdfefd8e fc40048f d8410108 80a10108 80c1010c 7ce00026
++stwx_basic|3860dead 38800000 7c61212e 7ca1202e
++stbx_lbzx|38600042 38800100 7c6120ae 7ca120ae
++sthx_lhzx|38601234 38800200 7c61232e 7ca1232e
++lhax_basic|38608000 b0610300 38800300 7ca122ae
++lhbrx_basic|38601234 b0610400 38800400 7ca1262c
++lwbrx_basic|3c60dead 6063beef 90610500 38800500 7ca1242c
++lbzu_basic|38600042 98610200 388101ff 8ca40001
++sthu_basic|38601234 388102fe b0640002
++adde_chain|3860ffff 30630001 38800005 7ca42114
++subfe_chain|3860ffff 30630001 38800005 38600003 7ca32110
++addme_basic|3860ffff 30630001 38600005 7ca301d4
++addze_chain|3860ffff 30630001 38600005 7ca30194
++subfze_basic|3860ffff 30630001 38600005 7ca30190
++subfme_basic|3860ffff 30630001 38600005 7ca301d0
++mulhwu_basic|3c60ffff 6063ffff 3c80ffff 6084ffff 7ca32016
++mfcr_mtcrf|3860ffff 2c030000 7ca00026 7ca0f120
++mcrxr_basic|3860ffff 30630001 7c200400
++bclr_cond|3860ffff 2c030000 4d820020
++fuzz_bcctr_cr1_taken|7fe802a6 38600000 38800001 2c840000 48000005 7ca802a6 38a5001c 7ca903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_bcctr_cr1_not_taken|7fe802a6 38600000 3880ffff 2c840000 48000005 7ca802a6 38a5001c 7ca903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtcrf_cr1_bcctr_taken|7fe802a6 3ca00400 7ca40120 38600000 48000005 7cc802a6 38c6001c 7cc903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtcrf_cr1_bcctr_not_taken|7fe802a6 38a00000 7ca40120 38600000 48000005 7cc802a6 38c6001c 7cc903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_bclr_cr1_taken|7fe802a6 38600000 38800001 2c840000 48000005 7ca802a6 38a5001c 7ca803a6 4d850020 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_bclr_cr1_not_taken|7fe802a6 38600000 3880ffff 2c840000 48000005 7ca802a6 38a5001c 7ca803a6 4d850020 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_blrl_link_return|7fe802a6 38600000 48000005 7ca802a6 38a50020 7ca803a6 4e800021 7ce802a6 7fe803a6 38603333 48000010 7cc802a6 38802222 4e800020
++fuzz_mtcr_crand_bcctr_taken|7fe802a6 3da06b1f 61adf022 7daff120 38e00000 2f070000 4ca7d202 48000005 7ca802a6 38a5001c 7ca903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtcr_crand_bcctr_not_taken|7fe802a6 3da06b1f 61adf022 7daff120 38e00001 2f070000 4ca7d202 48000005 7ca802a6 38a5001c 7ca903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtcr_crand_bclr_taken|7fe802a6 3da06b1f 61adf022 7daff120 38e00000 2f070000 4ca7d202 48000005 7ca802a6 38a5001c 7ca803a6 4d850020 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtxer_fullbits|3c60e000 6063007f 7c6103a6 7ca102a6
++fuzz_bctr_taken|7fe802a6 48000005 7ca802a6 38a50014 7ca903a6 4e800420 38601111 38602222 7fe803a6
++fuzz_bctrl_link_return|7fe802a6 48000005 7ca802a6 38a50020 7ca903a6 4e800421 7ce802a6 7fe803a6 38603333 48000010 7cc802a6 38802222 4e800020
++fuzz_bcctr_ctr_decrement_not_taken|38600001 7c6903a6 4e000420 38a00055 7cc902a6
++fuzz_mtcr_bgtctr_taken|7fe802a6 3da08480 61ad0044 7daff120 48000005 7ca802a6 38a5001c 7ca903a6 4d850420 38601111 7fe803a6 4800000c 38602222 7fe803a6
++fuzz_mtcr_bgtlr_taken|7fe802a6 3da08480 61ad0044 7daff120 48000005 7ca802a6 38a5001c 7ca803a6 4d850020 38601111 7fe803a6 4800000c 38602222 7fe803a6
++orc_basic|38600000 388000ff 7c652338
++eqv_basic2|386000ff 388000ff 7c652238
++andc_basic2|386000ff 3880000f 7c652078
++nor_basic2|38600000 38800000 7c6518f8
++nand_basic2|3860ffff 388000ff 7c6523b8
++rlwimi_basic2|3860ff00 38a000ff 5065043e
++srawi_neg|3860ff80 7c651e70
++subfic_basic2|3860001e 20a30064
++addic_ca|3860ffff 30a30001
++mfspr_xer|7ca102a6
++mfmsr_basic|7ca000a6
++cmpw_neg|3860ffff 38800001 7c032000
++cmplw_basic|3860ffff 38800001 7c032040
++lmw_4regs|3b800011 3ba00022 3bc00033 3be00044 bf810400 3b800000 3ba00000 3bc00000 3be00000 bb810400
++divwu_basic2|3c60ffff 6063ffff 38800002 7ca32396
++cntlzw_bit15|38600001 7c650034
++neg_zero|38600000 7ca300d0
++extsh_zero|38600000 7c650734
++extsb_ff|386000ff 7c650774
++bdnz_zero|38600000 38800000 7c8903a6 42000008 386000ff 38600001 7c8902a6
++b_forward|48000008 38600001 38a00042
++subf_dot|38600005 38800003 7ca42051
++xor_dot|386000ff 388000ff 7c651a79
++neg_dot|3860002a 7ca300d1
++isync_only|4c00012c
++twi_basic|0c000000
++vec_vadduwm|10050718 10230718 10400880 38600600 7c4119ce 80a10600 80c10604
++vec_vsubuwm|10050718 10230718 10400c80 38600600 7c4119ce 80a10600 80c10604
++vec_vand|100f0718 10250718 10400c04 38600600 7c4119ce 80a10600 80c10604
++vec_vor|100a0718 10250718 10400c84 38600600 7c4119ce 80a10600 80c10604
++vec_vxor|100f0718 102f0718 10400cc4 38600600 7c4119ce 80a10600 80c10604
++vec_vnor|10000718 10200718 10400d04 38600600 7c4119ce 80a10600 80c10604
++vec_vmaxsw|10050718 103d0718 10400982 38600600 7c4119ce 80a10600 80c10604
++vec_vminsw|10050718 103d0718 10400b82 38600600 7c4119ce 80a10600 80c10604
++vec_vcmpequw|10050718 10250718 10400886 38600600 7c4119ce 80a10600 80c10604
++vec_vcmpequw_ne|10050718 10230718 10400886 38600600 7c4119ce 80a10600 80c10604
++vec_vcmpequw_dot_cr6|10050718 10250718 10400c86 7ca00026
++vec_vcmpgefp_eq|3c603f80 90610600 90610604 90610608 9061060c 90610610 90610614 90610618 9061061c 38600600 7c0118ce 38600610 7c2118ce 104009c6 38600620 7c4119ce 80a10620 80c10624
++vec_vcmpbfp_bounded|3c604000 90610600 90610604 90610608 9061060c 3c603f80 90610610 90610614 90610618 9061061c 38600600 7c0118ce 38600610 7c2118ce 10400bc6 38600620 7c4119ce 80a10620 80c10624
++vec_vmaxfp_signed_zero|38600000 90610600 90610604 90610608 9061060c 3c808000 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400c0a 38600620 7c4119ce 80a10620 80c10624
++vec_vminfp_signed_zero|38600000 90610600 90610604 90610608 9061060c 3c808000 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400c4a 38600620 7c4119ce 80a10620 80c10624
++vec_vmaxfp_nan|3c807fc0 60840001 90810600 90810604 90810608 9081060c 3c803f80 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400c0a 38600620 7c4119ce 80a10620 80c10624
++vec_vaddfp_nan|3c807fc0 60840001 90810600 90810604 90810608 9081060c 3c803f80 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040080a 38600620 7c4119ce 80a10620 80c10624
++vec_vmaddfp_signed_zero|3c808000 90810600 90810604 90810608 9081060c 3c803f80 90810610 90810614 90810618 9081061c 3c808000 90810620 90810624 90810628 9081062c 38600600 7c0118ce 38600610 7c2118ce 38600620 7c4118ce 1040106e 38600630 7c4119ce 80a10630 80c10634
++vec_vxor_self|10070718 100004c4 38600600 7c0119ce 80a10600 80c10604
++vec_lvx_stvx|100c0718 38600600 7c0119ce 10210cc4 7c2118ce 38600700 7c2119ce 80a10700 80c10704
++vec_vscr_roundtrip|38600000 90610600 90610604 90610608 3c601234 60635678 9061060c 38600600 7c0118ce 10000c88 10200c08 7c2119ce 80a1060c
++vec_vexptefp_excluded|3c803f80 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040018a 7c4119ce 80a10600 80c10604
++vec_vlogefp_excluded|3c804000 90810600 90810604 90810608 9081060c 38600600 7c0118ce 104001ca 7c4119ce 80a10600 80c10604
++vec_vrefp_delegated|3c804000 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040010a 7c4119ce 80a10600 80c10604
++vec_vrsqrtefp_delegated|3c804080 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040014a 7c4119ce 80a10600 80c10604
++vec_vrfin_delegated|3c80bfc0 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040020a 38600620 7c4119ce 80a10620 80c10624
++vec_vrfiz_delegated|3c80bfc0 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040024a 38600620 7c4119ce 80a10620 80c10624
++vec_vrfip_delegated|3c80bfc0 90810600 90810604 90810608 9081060c 38600600 7c0118ce 1040028a 38600620 7c4119ce 80a10620 80c10624
++vec_vrfim_delegated|3c80bfc0 90810600 90810604 90810608 9081060c 38600600 7c0118ce 104002ca 38600620 7c4119ce 80a10620 80c10624
++vec_vsl_excluded|10050718 10230718 104009c4 38600600 7c4119ce 80a10600 80c10604
++vec_vslo_excluded|10050718 10230718 10400c0c 38600600 7c4119ce 80a10600 80c10604
++vec_vsro_excluded|10050718 10230718 10400c4c 38600600 7c4119ce 80a10600 80c10604
++vec_vsel_mask_allones|3c80aaaa 6084aaaa 90810600 90810604 90810608 9081060c 3c805555 60845555 90810610 90810614 90810618 9081061c 3880ffff 90810620 90810624 90810628 9081062c 38600600 7c0118ce 38600610 7c2118ce 38600620 7c4118ce 106008aa 38600630 7c6119ce 80a10630 80c10634
++vec_vperm_control_mask|3c80aaaa 6084aaaa 90810600 90810604 90810608 9081060c 3c805555 60845555 90810610 90810614 90810618 9081061c 3c802020 60842020 90810620 90810624 90810628 9081062c 38600600 7c0118ce 38600610 7c2118ce 38600620 7c4118ce 106008ab 38600630 7c6119ce 80a10630 80c10634
++vec_vperm_mixed_lane|38600000 90610600 3c600405 60630607 90610604 3c600809 60630a0b 90610608 3c600c0d 60630e0f 9061060c 38600600 7c0118ce 104210c4 106008ab 38600630 7c6119ce 80a10630 80c10634
++vec_vsplt_mixed_lane|38600000 90610600 3c600405 60630607 90610604 3c600809 60630a0b 90610608 3c600c0d 60630e0f 9061060c 38600600 7c0118ce 1040020c 38600620 7c4119ce 80a10620 1040024c 38600630 7c4119ce 80c10630
++vec_vsumuhm_delegated|10070718 10230718 10400826 38600600 7c4119ce 80a10600 80c10604
++vec_vsum4ubs_delegated|10070718 10230718 10400e08 38600600 7c4119ce 80a10600 80c10604
++vec_vavgub_delegated|10070718 38800202 64840202 90810610 90810614 90810618 9081061c 38600610 7c2118ce 10400c02 38600620 7c4119ce 80a10620 80c10624
++vec_vaddubs_delegated|3880ffff 6484ffff 90810600 90810604 90810608 9081060c 38800101 64840101 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400a00 38600620 7c4119ce 80a10620 80c10624
++vec_vmrghb_delegated|38800101 64840101 90810600 90810604 90810608 9081060c 38800202 64840202 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040080c 38600620 7c4119ce 80a10620 80c10624
++vec_vmrglw_delegated|3c801111 60841111 90810600 3c802222 60842222 90810604 3c803333 60843333 90810608 3c804444 60844444 9081060c 3c805555 60845555 90810610 3c806666 60846666 90810614 3c807777 60847777 90810618 3c808888 60848888 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040098c 38600620 7c4119ce 80a10620 80c10624
++vec_vmuloub_delegated|3880ffff 6484ffff 90810600 90810604 90810608 9081060c 38800202 64840202 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400808 38600620 7c4119ce 80a10620 80c10624
++vec_vmladduhm_delegated|38800002 64840002 90810600 90810604 90810608 9081060c 38800003 64840003 90810610 90810614 90810618 9081061c 38800005 64840005 90810620 90810624 90810628 9081062c 38600600 7c0118ce 38600610 7c2118ce 38600620 7c4118ce 104008a2 38600630 7c4119ce 80a10630 80c10634
++vec_vmuleuh_delegated|3c800001 60840001 90810600 90810604 90810608 9081060c 3c800002 60840002 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400a48 38600620 7c4119ce 80a10620 80c10624
++vec_vcfsx_scale_delegated|38600002 90610600 90610604 90610608 9061060c 38600600 7c0118ce 10410b4a 38600620 7c4119ce 80a10620 80c10624
++vec_vctsxs_scale_delegated|3c803f80 90810600 90810604 90810608 9081060c 38600600 7c0118ce 10410bca 38600620 7c4119ce 80a10620 80c10624
++vec_vrlb_delegated|38808181 64848181 90810600 90810604 90810608 9081060c 38800101 64840101 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400804 38600620 7c4119ce 80a10620 80c10624
++vec_vsrab_delegated|38808080 64848080 90810600 90810604 90810608 9081060c 38800101 64840101 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400b04 38600620 7c4119ce 80a10620 80c10624
++vec_vsrb_delegated|38808080 64848080 90810600 90810604 90810608 9081060c 38800101 64840101 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 10400a04 38600620 7c4119ce 80a10620 80c10624
++vec_vpkshus_delegated|38807fff 64847fff 90810600 90810604 90810608 9081060c 38800001 64840001 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040090e 38600620 7c4119ce 80a10620 80c10624
++vec_vpkuhus_delegated|3880ffff 6484ffff 90810600 90810604 90810608 9081060c 38800001 64840001 90810610 90810614 90810618 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040088e 38600620 7c4119ce 80a10620 80c10624
++vec_vupkhsb_delegated|3880807f 648401fe 90810600 90810604 90810608 9081060c 38800203 64840405 90810610 38600600 7c0118ce 1040020e 38600620 7c4119ce 80a10620 80c10624
++vec_vpkuhum_delegated|3c800001 60840002 90810600 3c800003 60840004 90810604 3c800005 60840006 90810608 3c800007 60840008 9081060c 3c800009 6084000a 90810610 3c80000b 6084000c 90810614 3c80000d 6084000e 90810618 3c80000f 60840010 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040080e 38600620 7c4119ce 80a10620 80c10624
++vec_vpkuwum_delegated|3c800001 60800002 90810600 3c800003 60800004 90810604 3c800005 60800006 90810608 3c800007 60800008 9081060c 3c800009 6080000a 90810610 3c80000b 6080000c 90810614 3c80000d 6080000e 90810618 3c80000f 60800010 9081061c 38600600 7c0118ce 38600610 7c2118ce 1040084e 38600620 7c4119ce 80a10620 80c10624
++vec_vupklpx_delegated|3880801f 648403e0 90810600 38807c00 6484ffff 90810604 38600600 7c0118ce 104003ce 38600620 7c4119ce 80a10620 80c10624
++fp_lfs_stfs|3c604000 90610100 c0010100 d0010108 80a10108
++fp_lfd_stfd|3c604000 90610100 38600000 90610104 c8010100 d8010108 80a10108
++fuzz_addi_max|38600001 38637fff
++fuzz_addis_max|3c607fff 38638000
++fuzz_lis_negative_ffff|3c60ffff
++fuzz_mulli_max|38607fff 1ca37fff
++fuzz_ori_ffff|38600000 6063ffff
++fuzz_xori_allones|3860ffff 6863ffff
++fuzz_andi_zero|3860ffff 70630000
++fuzz_cmplwi_max|3860ffff 28030000
++fuzz_cmplw_max|38600000 3880ffff 7c032040
++fuzz_bdnz_ctr0|38600000 7c0903a6 42000008 38630001 7c6902a6
++fuzz_andc_allones|3860ffff 38800000 7c652078
++fuzz_orc_allzeros|38600042 3880ffff 7c652338
++fuzz_eqv_zeros|38600000 38800000 7c652238
++fuzz_nand_allones|3860ffff 3880ffff 7c6523b8
++fuzz_rlwimi_sh0|3860ff00 38a000ff 5065043e
++fuzz_rlwnm_0|3860dead 38800000 5c65203e
++fuzz_rlwinm_lobyte|3c60dead 6063beef 5464043e
++fuzz_ca_chain3|3860ffff 30630001 30630001 30630001 7ca30194
++fuzz_fsub_zero|3c603f80 90610100 38600000 90610104 c0010100 c0210100 fc001028 d0010108 80a10108
++fuzz_fmul_zero|38600000 90610100 90610104 c8010100 3c604000 90610108 90610104 c8210108 fc000072 d8010110 80a10110
++fuzz_fdiv_one|3c603f80 90610100 38600000 90610104 c0010100 c0210100 fc001024 d0010108 80a10108
++fuzz_lwz_d0|3860cafe 90610000 80a10000
++fuzz_stb_zero|38600000 98610200 88a10200
++fuzz_sth_ffff|3860ffff b0610300 a0a10300
++fuzz_add_dot_eq|38600005 3880fffb 7ca32215
++fuzz_subf_dot_gt|38600003 38800005 7ca42051
++fuzz_cr_chain|3860ffff 2c030000 38800001 2c840000 4c000382 4c000202
++fuzz_vec_add_wrap|1000ffcc 10230718 10400880 38600600 7c4119ce 80a10600
++fuzz_vec_clear|10050718 10000e84 38600600 7c0119ce 80a10600
++fuzz_vec_cmpeq|10050718 10250718 10400886 38600600 7c4119ce 80a10600
++fuzz_lwzu_update|3860beef 90610400 388103fc 84a40004 7c8402a6
++fuzz_xer_roundtrip|3860ffff 30630001 7c6102a6 7c650026
++fuzz_vrsave_roundtrip|3c601234 60635678 7c6043a6 38600000 7ca042a6
++fuzz_sprg3_roundtrip|3c601234 60635678 7c7343a6 38600000 7cb342a6
++fuzz_srr0_roundtrip|3c6089ab 6063cdef 7c7a03a6 38600000 7cba02a6
++fuzz_srr1_roundtrip|3c601357 60639bdf 7c7b03a6 38600000 7cbb02a6
++fuzz_dar_roundtrip|3c602468 6063ace0 7c7303a6 38600000 7cb302a6
++fuzz_dsisr_roundtrip|3c600fed 6063cba9 7c7203a6 38600000 7cb202a6
++fuzz_mfsr_no_clobber|38605678 7c6004a6
++fuzz_mulhw_neg|3860ffff 38800002 7ca32096
++fuzz_divw_exact|38600064 3880000a 7ca323d6
++fuzz_cntlzw_alt|3c605555 60635555 7c650034
+diff --git a/SheepShaver/jit-test/vectors/extra.txt b/SheepShaver/jit-test/vectors/extra.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/extra.txt
+@@ -0,0 +1,36 @@
++# Known answers, written from the PowerPC architecture and from the memory
++# model, not taken from the interpreter: name|code words|seeds|expected.
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++#
++# mtfsb1 sets its bit; RN is FPSCR[30:31]
++mtfsb1_31|ffe0004c fc20048e||FPSCR=00000001
++mtfsb1_30|ff80010c ffc0004c fc20048e||FPSCR=00000002
++# fctiw under RN=0 rounds half to even: the integer word of the result through stfd
++fctiw_rn0_2p5|fc40081c d841fff8 8061fffc|FPR1=4004000000000000|GPR3=00000002
++fctiw_rn0_3p5|fc40081c d841fff8 8061fffc|FPR1=400c000000000000|GPR3=00000004
++fctiw_rn0_m2p5|fc40081c d841fff8 8061fffc|FPR1=c004000000000000|GPR3=fffffffe
++fctiw_rn0_0p5|fc40081c d841fff8 8061fffc|FPR1=3fe0000000000000|GPR3=00000000
++fctiw_rn0_1p5|fc40081c d841fff8 8061fffc|FPR1=3ff8000000000000|GPR3=00000002
++# fctiw under RN=1 truncates
++fctiw_rn1_2p5|fc40081c d841fff8 8061fffc|FPR1=4004000000000000 FPSCR=00000001|GPR3=00000002
++# fmadd rounds once: (1+2^-27)^2 - (1+2^-26) is 2^-54, and 0 if the product is rounded first
++fmadd_single_rounding|fc6120ba|FPR1=3ff0000002000000 FPR2=3ff0000002000000 FPR4=bff0000004000000|FPR3=3c90000000000000
++# fmadds rounds once to single: (1+2^-12)^2 + 2^-60 lies just above a single midpoint,
++# which a rounding to double first turns into the midpoint itself, then even
++fmadds_single_rounding|ec6120ba|FPR1=3ff0010000000000 FPR2=3ff0010000000000 FPR4=3c30000000000000|FPR3=3ff0020020000000
++fnmadds_single_rounding|ec6120be|FPR1=3ff0010000000000 FPR2=3ff0010000000000 FPR4=3c30000000000000|FPR3=bff0020020000000
++# Low Memory is a bank of its own, below 0x3000
++zero_page_word|90600100 80800100|GPR3=cafef00d|GPR4=cafef00d STRAYS=0
++zero_page_last_word|90602ffc 80802ffc|GPR3=cafef00d|GPR4=cafef00d STRAYS=0
++# The Kernel Data is one bank seen at two addresses, 0x5fffe000 and 0x68ffe000
++kernel_data_alias|3ca06000 9065e000 3cc06900 8086e000|GPR3=cafef00d|GPR4=cafef00d STRAYS=0
++# Past the block, a store and a load land on the stray page and are counted
++stray_past_block|3ca01100 90650000 80850000|GPR3=cafef00d|GPR4=cafef00d STRAYS=2
++# tw and twi: nothing when the condition is false, an illegal (no program
++# exception is delivered) when it is true; twi 4,r3,0 is a compiler's null check
++twi_eq_false|0c830000|GPR3=00000005|ILLEGAL=0
++twi_eq_true|0c830000|GPR3=00000000|ILLEGAL=1
++tw_lt_true|7e032008|GPR3=ffffffff GPR4=00000001|ILLEGAL=1
++tw_lt_false|7e032008|GPR3=00000002 GPR4=00000001|ILLEGAL=0
++tw_unconditional|7fe32008||ILLEGAL=1
+diff --git a/SheepShaver/jit-test/vectors/selfmod.txt b/SheepShaver/jit-test/vectors/selfmod.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/selfmod.txt
+@@ -0,0 +1,17 @@
++# Code that changes, announced: a block runs, a word in it is rewritten, the
++# range is invalidated (opcode 6 selector 3, invalidate_cache_range(r3, r4)),
++# and the block runs again. The second run must see the new word: r8 = 1 + 2.
++# The plain loop is always right; the decode cache must agree with it.
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++#
++# The range [body+8, body+12) lies strictly inside the block: neither end of it
++selfmod_inside_block|7fc802a6 48000005 7d2802a6 39490030 48000029 3d6038e0 616b0002 916a0008 386a0008 388a000c 18000003 4800000d 7fc803a6 48000018 38a00001 38c60001 38e00001 7d083a14 4e800020||GPR6=00000002 GPR7=00000002 GPR8=00000003
++# The range [body+8, body+16) spans two buckets, neither of them the block's own
++selfmod_block_before_range|7fc802a6 48000005 7d2802a6 39490030 48000029 3d6038e0 616b0002 916a0008 386a0008 388a0010 18000003 4800000d 7fc803a6 48000018 38a00001 38c60001 38e00001 7d083a14 4e800020||GPR6=00000002 GPR7=00000002 GPR8=00000003
++# A range of 192 KB, wider than the 128 KB the buckets cover, whose buckets
++# exclude the block's: every address aliases into every bucket
++selfmod_wide_range|7fc802a6 48000005 7d2802a6 39490034 4800002d 3d6038e0 616b0002 916a0008 3c6afffe 38630040 3c8a0001 18000003 4800000d 7fc803a6 48000018 38a00001 38c60001 38e00001 7d083a14 4e800020 ||GPR6=00000002 GPR7=00000002 GPR8=00000003
++# The block lies before execute()'s entry: a block's bounds are its own first and
++# last instructions, never the address the run began at
++selfmod_block_before_entry|38a00001 38c60001 38e00001 7d083a14 4e800020 7fc802a6 48000005 7d2802a6 3949ffe4 4bffffdd 3d6038e0 616b0002 916a0008 386a0008 388a000c 18000003 4bffffc1 7fc803a6|ENTRY=14|GPR6=00000002 GPR7=00000002 GPR8=00000003
