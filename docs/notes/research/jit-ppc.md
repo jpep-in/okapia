@@ -958,9 +958,13 @@ card's startup application (OkapiaBench) runs, at `cpu_copy` after 300 s where t
 7.6.1 chosen in the boot menu: "Reusing the 280 MB block", the PowerPC translator at the 68k's arena address, no
 second claim (free heap 625,120 KB after the 68k's arena, 557,677 KB at its restart, 520,100 KB after the PowerPC
 translator's tables). Built with `OKAPIA_JIT_PPC_ENV="PPC_JIT_IRQ=500 PPC_JIT_FLUSH=20000"`, the translator reports
-both modes and the boot goes on as without them (42 flushes in 200 s). Not done yet: `JIT_PPC_SELFTEST`, `run-test.sh` for this engine (it needs the boot signal),
-five in-place restarts, Shut Down from translated code, and everything on the Pi 4. The boot menu's second box
-waits too.
+both modes and the boot goes on as without them (42 flushes in 200 s). Later the same day: the boot signal (the
+ROM's `SynchIdleTime` patch logs `Macintosh idle` on this engine too, about 22 s into a QEMU boot of 7.6.1 with
+`jitppc true`), and `run-test.sh` judging a PowerPC card or image (`OKAPIA_ENGINE=powerpc`), its verdict now a full
+`fsck_hfs` against the volume before the run, with drAtrb bit 11 read as in use. 7.6.1 with `jitppc true` killed
+after 150 s: OK, no structural damage, the volume left in use by bit 11 with a stale MDB for Mac OS's own mount
+check, which rebuilt it when measured ([Storage](../../topics/storage.md#status): the repair reads bit 8 only). Not done yet: `JIT_PPC_SELFTEST`, five in-place restarts, Shut Down from translated code, and everything on the
+Pi 4. The boot menu's second box waits too.
 
 - **The arena in the shared half**: `ExecMemArena(size)` in `execmem_circle.cpp` holds one static block
   (`malloc(size + 64 KB)`, aligned to 64 KB, made executable once), returns the same pointer to every caller and

@@ -106,8 +106,12 @@ The `idlewait` preference (upstream's default, and ours) makes `patch_idle_time(
 in the System being booted, so the first call to `idle_wait()` is the guest announcing it has run out of
 work. `main_okapia.cpp` logs it once (`Macintosh idle: it has finished starting (N ms)`); `screenshot.sh` and
 `run-test.sh` wait for it. `HasIdleTime()` (`patches/macemu/0005`) says whether the patch went in at all — a
-System with no `SynchIdleTime` never idles. **SheepShaver has no such patch**: judge the PowerPC boot by the
-screen.
+System with no `SynchIdleTime` never idles. On the PowerPC engine the same preference makes `PatchROM` put
+`OP_IDLE_TIME` into the ROM's `SynchIdleTime` (`rom_patches.cpp:2318`); `platform_bits_okapia.cpp` logs the same line
+at the first `idle_wait()`, and `IdlePatchReport()` says after `InitAll` whether the patch went in (`Idle patch in
+SynchIdleTime` or `no idle patch: …`). 7.6.1 with the Old World ROM idles about 22 s into a QEMU boot with `jitppc
+true` (2026-11-28). The line says the Macintosh ran out of work once, not that the Finder is drawn: after a pulled
+plug it came some 30 s before the Finder's first window. The screen stays the verdict.
 
 `idle_wait()` is also the one moment the Macintosh is known to be between jobs, which is what anything
 re-entering the Toolbox needs — telling the ROM the mouse resolution, for instance
