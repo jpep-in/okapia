@@ -47,6 +47,7 @@ struct TFirmwareStartup
     bool bNoSound;
     int  nBootDriver;
     int  nCpuPpc;                   // the PowerPC engine's processor: InitAll reads it
+    bool bJitPpc;                   // its translator: fixed at init_emul_ppc
 };
 void FirmwareStartupRead (TFirmwareStartup *pOut);
 bool FirmwareStartupSame (const TFirmwareStartup &A, const TFirmwareStartup &B);

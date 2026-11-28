@@ -121,7 +121,8 @@ re-entering the Toolbox needs — telling the ROM the mouse resolution, for inst
 - [x] PowerPC restart in place when the startup is unchanged (2026-09-14); judged since 2026-11-26 on the firmware's
       list before and after the firmware runs (`FirmwareStartupRead()`, every `disk` and `cdrom` line with its `*`),
       the PowerPC engine's own copy never being written by the menu: another volume chosen, or one mounted, unmounted
-      or made read-only at a restart, now resets the board
+      or made read-only at a restart, now resets the board; so does a change of `cpuppc` or `jitppc`, both fixed at the
+      engine's start (2026-11-28)
 - [x] Clean shut down on both engines, disk closed, display blanked (2026-09-14)
 - [x] Startup chime at power-on and at every restart (2026-09-14)
 - [x] `Macintosh idle` boot signal on the 68k engine
