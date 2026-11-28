@@ -100,6 +100,10 @@ most, every other form staying a call to its handler:
   per register) and dcbz (two STP of xzr on the aligned line): when
   the range is not all in the block, a stub runs the form through its
   handler and the block resumes after it, CR made whole before;
+- lfd, lfs, stfd, stfs and their update and indexed forms on the same
+  path, the FPR in the register file: lfs is FCVT, as the handler's C
+  float-to-double conversion; stfs moves bits outside exponents 874 to
+  896 and uses FCVT inside, as fp_store_single_convert; no flag;
 - lwarx and stwcx.: the interpreter's reservation in regs, stwcx.
   storing only while it is valid and on the same EA, CR0 written
   without flags;
@@ -379,7 +383,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2482 @@
+@@ -0,0 +1,2549 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -751,6 +755,7 @@ new file mode 100644
 +};
 +
 +const uint32 OFF_GPR = offsetof(powerpc_registers, gpr);
++const uint32 OFF_FPR = offsetof(powerpc_registers, fpr);
 +const uint32 OFF_CR = offsetof(powerpc_registers, cr);
 +const uint32 OFF_PC = offsetof(powerpc_registers, pc);
 +const uint32 OFF_SPCFLAGS = offsetof(powerpc_registers, spcflags);
@@ -2077,7 +2082,33 @@ new file mode 100644
 +// checked against gGuestSize with no flag set, and the access at X_BASE + x16.
 +// Outside the block, the cold thunk gives x16 the offset vm.hpp's routing
 +// gives. The byte-reversed forms are the host's own order: no REV.
-+enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_STW, M_STB, M_STH, M_STWBR, M_STHBR };
++enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
++       M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
++
++inline uint32 fpr_off(int r) { return OFF_FPR + 8 * r; }
++
++// The value stfs stores, as fp_store_single_convert computes it, from FPR r
++// into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
++// as the host's FPCR stands, as the handler's C conversion) inside. No flag.
++void emit_store_single(int r)
++{
++	LDR_xi(3, X_REGS, fpr_off(r));
++	bitfield(true, 2, 4, 3, 52, 62);				// UBFX x4, x3, #52, #11
++	SUB_wi(4, 4, 874);								// zero-extended: below 874 is large
++	SUB_xi(4, 4, 23);
++	uint32 *native = TBZ_fwd(true, 4, 63);			// exponent in [874, 896]
++	LSR_xi(4, 3, 32);
++	logic_wimm(0, 4, 4, 0xc0000000);
++	LSR_xi(3, 3, 29);
++	logic_wimm(0, 3, 3, 0x3fffffff);
++	logic_reg(false, 1, false, 3, 3, 4);
++	uint32 *done = B_fwd();
++	fix14(native, code_ptr);
++	emit(0x9e670000 | (3 << 5) | 0);				// FMOV d0, x3
++	emit(0x1e624000 | (0 << 5) | 0);				// FCVT s0, d0
++	emit(0x1e260000 | (0 << 5) | 3);				// FMOV w3, s0
++	fix26(done, code_ptr);
++}
 +
 +int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
 +{
@@ -2085,8 +2116,17 @@ new file mode 100644
 +		return T_NONE;
 +	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
 +	const bool store = kind >= M_STW;
-+	if (update && (ra == 0 || (!store && ra == rd)))
++	const bool fp = kind == M_LFS || kind == M_LFD || kind == M_STFS || kind == M_STFD;
++	if (update && (ra == 0 || (!store && !fp && ra == rd)))
 +		return T_NONE;						// invalid forms: the handler's answer
++	// An FP store's value first, in x3, which the cold path keeps
++	if (kind == M_STFD) {
++		LDR_xi(3, X_REGS, fpr_off(rd));
++		emit(0xdac00c00 | (3 << 5) | 3);				// REV x3, x3
++	} else if (kind == M_STFS) {
++		emit_store_single(rd);
++		REV_w(3, 3);
++	}
 +	if (indexed) {
 +		const int b = rget(rb, 2);
 +		if (ra == 0) MOV_ww(0, b);
@@ -2114,6 +2154,21 @@ new file mode 100644
 +	case M_STW: REV_w(IP1, rget(rd, 2)); ldst_x(STR_W_X, IP1, X_BASE, IP0); break;
 +	case M_STH: REV16_w(IP1, rget(rd, 2)); ldst_x(STRH_W_X, IP1, X_BASE, IP0); break;
 +	case M_STB: ldst_x(STRB_W_X, rget(rd, 2), X_BASE, IP0); break;
++	case M_LFD:
++		ldst_x(0xf8606800, 3, X_BASE, IP0);				// LDR x3, [x20, x16]
++		emit(0xdac00c00 | (3 << 5) | 3);				// REV x3, x3
++		STR_xi(3, X_REGS, fpr_off(rd));
++		break;
++	case M_LFS:
++		// fp_load_single_convert is the host's float to double: FCVT
++		ldst_x(LDR_W_X, 3, X_BASE, IP0);
++		REV_w(3, 3);
++		emit(0x1e270000 | (3 << 5) | 0);				// FMOV s0, w3
++		emit(0x1e22c000 | (0 << 5) | 0);				// FCVT d0, s0
++		emit(0xfd000000 | ((fpr_off(rd) >> 3) << 10) | (X_REGS << 5) | 0);	// STR d0, [x19, fpr]
++		break;
++	case M_STFD: ldst_x(0xf8206800, 3, X_BASE, IP0); break;	// STR x3, [x20, x16]
++	case M_STFS: ldst_x(STR_W_X, 3, X_BASE, IP0); break;
 +	case M_STWBR: ldst_x(STR_W_X, rget(rd, 2), X_BASE, IP0); break;
 +	case M_STHBR: ldst_x(STRH_W_X, rget(rd, 2), X_BASE, IP0); break;
 +	}
@@ -2258,6 +2313,14 @@ new file mode 100644
 +		case 790: return translate_mem(op, M_LHBR, false, true);	// lhbrx
 +		case 662: return translate_mem(op, M_STWBR, false, true);	// stwbrx
 +		case 918: return translate_mem(op, M_STHBR, false, true);	// sthbrx
++		case 535: return translate_mem(op, M_LFS, false, true);	// lfsx
++		case 567: return translate_mem(op, M_LFS, true, true);		// lfsux
++		case 599: return translate_mem(op, M_LFD, false, true);	// lfdx
++		case 631: return translate_mem(op, M_LFD, true, true);		// lfdux
++		case 663: return translate_mem(op, M_STFS, false, true);	// stfsx
++		case 695: return translate_mem(op, M_STFS, true, true);	// stfsux
++		case 727: return translate_mem(op, M_STFD, false, true);	// stfdx
++		case 759: return translate_mem(op, M_STFD, true, true);	// stfdux
 +		case 1014: return translate_dcbz(op);
 +		case 20: return translate_lwarx(op);
 +		case 150: return translate_stwcx(op);
@@ -2297,6 +2360,14 @@ new file mode 100644
 +	case 43: return translate_mem(op, M_LHA, true);
 +	case 44: return translate_mem(op, M_STH, false);
 +	case 45: return translate_mem(op, M_STH, true);
++	case 48: return translate_mem(op, M_LFS, false);
++	case 49: return translate_mem(op, M_LFS, true);
++	case 50: return translate_mem(op, M_LFD, false);
++	case 51: return translate_mem(op, M_LFD, true);
++	case 52: return translate_mem(op, M_STFS, false);
++	case 53: return translate_mem(op, M_STFS, true);
++	case 54: return translate_mem(op, M_STFD, false);
++	case 55: return translate_mem(op, M_STFD, true);
 +	case 46: return translate_multiple(op, true);			// lmw
 +	case 47: return translate_multiple(op, false);			// stmw
 +	}
