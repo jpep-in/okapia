@@ -1,6 +1,6 @@
 jit-test: vectors for the PowerPC translator's own forms
 
-gen-jit-forms.py writes vectors/jit-forms.txt, 23,398 vectors on the
+gen-jit-forms.py writes vectors/jit-forms.txt, 23,647 vectors on the
 forms the translator (0027) emits itself and on its conventions: every
 compare kind, field and bit with the branch wanted either way, a handler
 or a second compare between compare and branch, record forms then a
@@ -25,12 +25,14 @@ and to an unpinned register:
   their OE forms, zero divisors and 0x80000000 / -1 on every register
   shape, mulli on every kind of SIMM;
 - shifts: slw, srw, sraw on amounts 0 to 64 and with bits above the
-  sixth set, srawi on every amount, CA in and out.
+  sixth set, srawi on every amount, CA in and out;
+- indexed loads and stores, update and byte-reversed forms, on every
+  bank's edges, rA = 0, rA = rB, unpinned, between compare and branch.
 diff --git a/SheepShaver/jit-test/gen-jit-forms.py b/SheepShaver/jit-test/gen-jit-forms.py
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/gen-jit-forms.py
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,277 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -280,6 +282,29 @@ new file mode 100644
 +                vec(f"srawi{'.' if rc else ''}_{sh}_{v:x}_x{x >> 28:x}", [X(824, 3, 5, sh, rc), X(824, 20, 21, sh, rc)],
 +                    f"GPR3={v:x} GPR20={v:x} XER={x:x}")
 +
++# Indexed loads and stores, update and byte-reversed forms, on the same sites: the
++# base split between rA and rB, rA = 0, rA = rB, unpinned registers
++MEMX = [("w", 151, 23), ("h", 407, 279), ("ha", 407, 343), ("b", 215, 87), ("wbr", 662, 534), ("hbr", 918, 790),
++        ("wbr_w", 662, 23), ("w_wbr", 151, 534), ("hbr_h", 918, 279)]
++for ea in SITES:
++    hi, lo = (ea + 0x8000) >> 16 & 0xffff, ea & 0xffff
++    base = [addis(8, 0, hi), addi(8, 8, lo - 0x10 if lo >= 0x10 else lo), li(9, 0x10 if lo >= 0x10 else 0)]
++    for name, st, ld in MEMX:
++        vec(f"memx_{name}_{ea:x}", base + [X(st, 3, 8, 9), X(ld, 4, 8, 9), X(ld, 21, 9, 8)], "GPR3=89abcdef")
++        if st + 32 in (183, 439, 247):
++            vec(f"memx_{name}u_{ea:x}", base + [addi(10, 8, 0), X(st + 32, 3, 10, 9), X(ld + 32, 4, 8, 9), X(ld, 5, 10, 0)],
++                "GPR3=fedcba98")
++    vec(f"memx_unpinned_{ea:x}", [addis(23, 0, hi), addi(23, 23, lo), li(22, 0), X(151, 25, 23, 22), X(23, 26, 22, 23),
++                                  X(87, 28, 23, 22)], "GPR25=13579bdf")
++vec("memx_r0_base", [X(151, 3, 0, 4), X(23, 5, 0, 4), X(534, 6, 0, 4)], "GPR3=cafef00d GPR4=10002000 GPR0=10000000")
++vec("memx_ra_rb_same", [X(151, 3, 4, 4), X(23, 5, 4, 4)], "GPR3=cafef00d GPR4=08080000")
++vec("memx_lwzux_ra_rd", [X(55, 3, 3, 4)], "GPR3=10100000 GPR4=4")
++vec("memx_stwux_ra_rs", [X(183, 3, 3, 4)], "GPR3=10100000 GPR4=4")
++vec("memx_lwzux_ra0", [X(55, 3, 0, 4)], "GPR4=10100000")
++for ea in (0x10100000, 0x2000, 0x5fffe000, 0x30000000):
++    vec(f"memx_between_cmp_bc_{ea:x}", [addis(8, 0, ea >> 16), li(9, ea & 0x7fff), cmp_(0, 3, 4), X(23, 10, 8, 9),
++                                        X(151, 10, 9, 8), bc(12, 0, 8), addi(5, 5, 1), addi(6, 6, 1)], "GPR3=1 GPR4=2")
++
 +print("# The translator's own forms and conventions (gen-jit-forms.py writes this file).")
 +print("# Copyright (C) 2026  Jonathan Pepin")
 +print("# SPDX-License-Identifier: GPL-2.0-or-later")
@@ -289,7 +314,7 @@ diff --git a/SheepShaver/jit-test/vectors/jit-forms.txt b/SheepShaver/jit-test/v
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/jit-forms.txt
-@@ -0,0 +1,23401 @@
+@@ -0,0 +1,23650 @@
 +# The translator's own forms and conventions (gen-jit-forms.py writes this file).
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -23691,3 +23716,252 @@ new file mode 100644
 +srawi_31_12345678_x2|7c65fe70 7e95fe70|GPR3=12345678 GPR20=12345678 XER=20000000
 +srawi._31_12345678_x0|7c65fe71 7e95fe71|GPR3=12345678 GPR20=12345678 XER=0
 +srawi._31_12345678_x2|7c65fe71 7e95fe71|GPR3=12345678 GPR20=12345678 XER=20000000
++memx_w_10100000|3d001010 39080000 39200000 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_10100000|3d001010 39080000 39200000 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_10100000|3d001010 39080000 39200000 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_10100000|3d001010 39080000 39200000 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_10100000|3d001010 39080000 39200000 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_10100000|3d001010 39080000 39200000 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_10100000|3d001010 39080000 39200000 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_10100000|3d001010 39080000 39200000 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_10100000|3d001010 39080000 39200000 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_10100000|3d001010 39080000 39200000 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_10100000|3d001010 39080000 39200000 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_10100000|3d001010 39080000 39200000 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_10100000|3d001010 39080000 39200000 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_10100000|3d001010 39080000 39200000 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_10100000|3ee01010 3af70000 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_10100003|3d001010 39080003 39200000 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_10100003|3d001010 39080003 39200000 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_10100003|3d001010 39080003 39200000 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_10100003|3d001010 39080003 39200000 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_10100003|3d001010 39080003 39200000 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_10100003|3d001010 39080003 39200000 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_10100003|3d001010 39080003 39200000 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_10100003|3d001010 39080003 39200000 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_10100003|3d001010 39080003 39200000 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_10100003|3d001010 39080003 39200000 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_10100003|3d001010 39080003 39200000 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_10100003|3d001010 39080003 39200000 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_10100003|3d001010 39080003 39200000 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_10100003|3d001010 39080003 39200000 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_10100003|3ee01010 3af70003 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_2ff8|3d000000 39082fe8 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_2ff8|3d000000 39082fe8 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_2ff8|3d000000 39082fe8 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_2ff8|3d000000 39082fe8 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_2ff8|3d000000 39082fe8 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_2ff8|3d000000 39082fe8 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_2ff8|3d000000 39082fe8 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_2ff8|3d000000 39082fe8 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_2ff8|3d000000 39082fe8 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_2ff8|3d000000 39082fe8 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_2ff8|3d000000 39082fe8 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_2ff8|3d000000 39082fe8 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_2ff8|3d000000 39082fe8 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_2ff8|3d000000 39082fe8 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_2ff8|3ee00000 3af72ff8 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_2ffc|3d000000 39082fec 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_2ffc|3d000000 39082fec 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_2ffc|3d000000 39082fec 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_2ffc|3d000000 39082fec 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_2ffc|3d000000 39082fec 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_2ffc|3d000000 39082fec 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_2ffc|3d000000 39082fec 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_2ffc|3d000000 39082fec 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_2ffc|3d000000 39082fec 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_2ffc|3d000000 39082fec 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_2ffc|3d000000 39082fec 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_2ffc|3d000000 39082fec 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_2ffc|3d000000 39082fec 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_2ffc|3d000000 39082fec 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_2ffc|3ee00000 3af72ffc 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_2ffe|3d000000 39082fee 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_2ffe|3d000000 39082fee 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_2ffe|3d000000 39082fee 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_2ffe|3d000000 39082fee 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_2ffe|3d000000 39082fee 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_2ffe|3d000000 39082fee 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_2ffe|3d000000 39082fee 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_2ffe|3d000000 39082fee 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_2ffe|3d000000 39082fee 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_2ffe|3d000000 39082fee 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_2ffe|3d000000 39082fee 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_2ffe|3d000000 39082fee 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_2ffe|3d000000 39082fee 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_2ffe|3d000000 39082fee 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_2ffe|3ee00000 3af72ffe 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_3000|3d000000 39082ff0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_3000|3d000000 39082ff0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_3000|3d000000 39082ff0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_3000|3d000000 39082ff0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_3000|3d000000 39082ff0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_3000|3d000000 39082ff0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_3000|3d000000 39082ff0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_3000|3d000000 39082ff0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_3000|3d000000 39082ff0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_3000|3d000000 39082ff0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_3000|3d000000 39082ff0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_3000|3d000000 39082ff0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_3000|3d000000 39082ff0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_3000|3d000000 39082ff0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_3000|3ee00000 3af73000 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_100|3d000000 390800f0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_100|3d000000 390800f0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_100|3d000000 390800f0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_100|3d000000 390800f0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_100|3d000000 390800f0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_100|3d000000 390800f0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_100|3d000000 390800f0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_100|3d000000 390800f0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_100|3d000000 390800f0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_100|3d000000 390800f0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_100|3d000000 390800f0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_100|3d000000 390800f0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_100|3d000000 390800f0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_100|3d000000 390800f0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_100|3ee00000 3af70100 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_5fffe000|3d006000 3908dff0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_5fffe000|3d006000 3908dff0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_5fffe000|3d006000 3908dff0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_5fffe000|3d006000 3908dff0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_5fffe000|3d006000 3908dff0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_5fffe000|3d006000 3908dff0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_5fffe000|3d006000 3908dff0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_5fffe000|3d006000 3908dff0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_5fffe000|3d006000 3908dff0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_5fffe000|3d006000 3908dff0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_5fffe000|3d006000 3908dff0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_5fffe000|3d006000 3908dff0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_5fffe000|3d006000 3908dff0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_5fffe000|3d006000 3908dff0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_5fffe000|3ee06000 3af7e000 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_5ffffffc|3d006000 3908ffec 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_5ffffffc|3d006000 3908ffec 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_5ffffffc|3d006000 3908ffec 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_5ffffffc|3d006000 3908ffec 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_5ffffffc|3d006000 3908ffec 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_5ffffffc|3d006000 3908ffec 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_5ffffffc|3d006000 3908ffec 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_5ffffffc|3d006000 3908ffec 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_5ffffffc|3d006000 3908ffec 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_5ffffffc|3d006000 3908ffec 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_5ffffffc|3d006000 3908ffec 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_5ffffffc|3d006000 3908ffec 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_5ffffffc|3d006000 3908ffec 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_5ffffffc|3d006000 3908ffec 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_5ffffffc|3ee06000 3af7fffc 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_68ffe000|3d006900 3908dff0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_68ffe000|3d006900 3908dff0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_68ffe000|3d006900 3908dff0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_68ffe000|3d006900 3908dff0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_68ffe000|3d006900 3908dff0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_68ffe000|3d006900 3908dff0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_68ffe000|3d006900 3908dff0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_68ffe000|3d006900 3908dff0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_68ffe000|3d006900 3908dff0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_68ffe000|3d006900 3908dff0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_68ffe000|3d006900 3908dff0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_68ffe000|3d006900 3908dff0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_68ffe000|3d006900 3908dff0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_68ffe000|3d006900 3908dff0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_68ffe000|3ee06900 3af7e000 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_68fffffe|3d006900 3908ffee 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_68fffffe|3d006900 3908ffee 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_68fffffe|3d006900 3908ffee 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_68fffffe|3d006900 3908ffee 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_68fffffe|3d006900 3908ffee 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_68fffffe|3d006900 3908ffee 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_68fffffe|3d006900 3908ffee 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_68fffffe|3d006900 3908ffee 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_68fffffe|3d006900 3908ffee 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_68fffffe|3d006900 3908ffee 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_68fffffe|3d006900 3908ffee 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_68fffffe|3d006900 3908ffee 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_68fffffe|3d006900 3908ffee 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_68fffffe|3d006900 3908ffee 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_68fffffe|3ee06900 3af7fffe 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_fffff00|3d001000 3908fef0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_fffff00|3d001000 3908fef0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_fffff00|3d001000 3908fef0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_fffff00|3d001000 3908fef0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_fffff00|3d001000 3908fef0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_fffff00|3d001000 3908fef0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_fffff00|3d001000 3908fef0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_fffff00|3d001000 3908fef0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_fffff00|3d001000 3908fef0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_fffff00|3d001000 3908fef0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_fffff00|3d001000 3908fef0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_fffff00|3d001000 3908fef0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_fffff00|3d001000 3908fef0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_fffff00|3d001000 3908fef0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_fffff00|3ee01000 3af7ff00 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_ffffffc|3d001000 3908ffec 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_ffffffc|3d001000 3908ffec 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_ffffffc|3d001000 3908ffec 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_ffffffc|3d001000 3908ffec 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_ffffffc|3d001000 3908ffec 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_ffffffc|3d001000 3908ffec 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_ffffffc|3d001000 3908ffec 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_ffffffc|3d001000 3908ffec 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_ffffffc|3d001000 3908ffec 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_ffffffc|3d001000 3908ffec 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_ffffffc|3d001000 3908ffec 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_ffffffc|3d001000 3908ffec 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_ffffffc|3d001000 3908ffec 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_ffffffc|3d001000 3908ffec 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_ffffffc|3ee01000 3af7fffc 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_10fffffc|3d001100 3908ffec 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_10fffffc|3d001100 3908ffec 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_10fffffc|3d001100 3908ffec 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_10fffffc|3d001100 3908ffec 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_10fffffc|3d001100 3908ffec 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_10fffffc|3d001100 3908ffec 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_10fffffc|3d001100 3908ffec 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_10fffffc|3d001100 3908ffec 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_10fffffc|3d001100 3908ffec 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_10fffffc|3d001100 3908ffec 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_10fffffc|3d001100 3908ffec 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_10fffffc|3d001100 3908ffec 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_10fffffc|3d001100 3908ffec 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_10fffffc|3d001100 3908ffec 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_10fffffc|3ee01100 3af7fffc 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_11000000|3d001100 39080000 39200000 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_11000000|3d001100 39080000 39200000 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_11000000|3d001100 39080000 39200000 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_11000000|3d001100 39080000 39200000 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_11000000|3d001100 39080000 39200000 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_11000000|3d001100 39080000 39200000 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_11000000|3d001100 39080000 39200000 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_11000000|3d001100 39080000 39200000 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_11000000|3d001100 39080000 39200000 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_11000000|3d001100 39080000 39200000 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_11000000|3d001100 39080000 39200000 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_11000000|3d001100 39080000 39200000 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_11000000|3d001100 39080000 39200000 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_11000000|3d001100 39080000 39200000 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_11000000|3ee01100 3af70000 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_w_11000100|3d001100 390800f0 39200010 7c68492e 7c88482e 7ea9402e|GPR3=89abcdef
++memx_wu_11000100|3d001100 390800f0 39200010 39480000 7c6a496e 7c88486e 7caa002e|GPR3=fedcba98
++memx_h_11000100|3d001100 390800f0 39200010 7c684b2e 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_hu_11000100|3d001100 390800f0 39200010 39480000 7c6a4b6e 7c884a6e 7caa022e|GPR3=fedcba98
++memx_ha_11000100|3d001100 390800f0 39200010 7c684b2e 7c884aae 7ea942ae|GPR3=89abcdef
++memx_hau_11000100|3d001100 390800f0 39200010 39480000 7c6a4b6e 7c884aee 7caa02ae|GPR3=fedcba98
++memx_b_11000100|3d001100 390800f0 39200010 7c6849ae 7c8848ae 7ea940ae|GPR3=89abcdef
++memx_bu_11000100|3d001100 390800f0 39200010 39480000 7c6a49ee 7c8848ee 7caa00ae|GPR3=fedcba98
++memx_wbr_11000100|3d001100 390800f0 39200010 7c684d2c 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_hbr_11000100|3d001100 390800f0 39200010 7c684f2c 7c884e2c 7ea9462c|GPR3=89abcdef
++memx_wbr_w_11000100|3d001100 390800f0 39200010 7c684d2c 7c88482e 7ea9402e|GPR3=89abcdef
++memx_w_wbr_11000100|3d001100 390800f0 39200010 7c68492e 7c884c2c 7ea9442c|GPR3=89abcdef
++memx_w_wbru_11000100|3d001100 390800f0 39200010 39480000 7c6a496e 7c884c6c 7caa042c|GPR3=fedcba98
++memx_hbr_h_11000100|3d001100 390800f0 39200010 7c684f2c 7c884a2e 7ea9422e|GPR3=89abcdef
++memx_unpinned_11000100|3ee01100 3af70100 3ac00000 7f37b12e 7f56b82e 7f97b0ae|GPR25=13579bdf
++memx_r0_base|7c60212e 7ca0202e 7cc0242c|GPR3=cafef00d GPR4=10002000 GPR0=10000000
++memx_ra_rb_same|7c64212e 7ca4202e|GPR3=cafef00d GPR4=08080000
++memx_lwzux_ra_rd|7c63206e|GPR3=10100000 GPR4=4
++memx_stwux_ra_rs|7c63216e|GPR3=10100000 GPR4=4
++memx_lwzux_ra0|7c60206e|GPR4=10100000
++memx_between_cmp_bc_10100000|3d001010 39200000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
++memx_between_cmp_bc_2000|3d000000 39202000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
++memx_between_cmp_bc_5fffe000|3d005fff 39206000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
++memx_between_cmp_bc_30000000|3d003000 39200000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2

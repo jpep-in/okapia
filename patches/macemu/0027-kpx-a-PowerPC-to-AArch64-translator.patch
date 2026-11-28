@@ -70,7 +70,9 @@ most, every other form staying a call to its handler:
 - b, bl, bc (a side exit to a stub after the block; CTR decremented in
   the register file, LR written before the test), bclr and bcctr;
 - mfspr and mtspr of LR and CTR;
-- lwz, lbz, lhz, lha, stw, stb, sth and their update forms: the address
+- lwz, lbz, lhz, lha, stw, stb, sth and their update forms, the same
+  indexed (lwzx... sthux; the address rA|0 plus rB) and lwbrx, lhbrx,
+  stwbrx, sthbrx (the host's own order, no REV): the address
   less gGuestLow compared with gGuestSize without flags (SUB, SUB, TBZ)
   and the access at X_BASE plus that offset; outside the block, a cold
   stub calls vm.hpp's own routing (zero page, Kernel Data, stray page)
@@ -352,7 +354,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2066 @@
+@@ -0,0 +1,2093 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -1752,33 +1754,40 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
-+// Loads and stores, D-form: EA in w0, then x16 = EA - gGuestLow checked against
-+// gGuestSize with no flag set, and the access at X_BASE + x16. Outside the
-+// block, the cold thunk gives x16 the offset vm.hpp's routing gives.
-+enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_STW, M_STB, M_STH };
++// Loads and stores, D-form and X-form: EA in w0, then x16 = EA - gGuestLow
++// checked against gGuestSize with no flag set, and the access at X_BASE + x16.
++// Outside the block, the cold thunk gives x16 the offset vm.hpp's routing
++// gives. The byte-reversed forms are the host's own order: no REV.
++enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_STW, M_STB, M_STH, M_STWBR, M_STHBR };
 +
-+int translate_mem(uint32 op, int kind, bool update)
++int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
 +{
 +	if (!mem_fast_ok || !sw.mem)
 +		return T_NONE;
-+	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
 +	const bool store = kind >= M_STW;
 +	if (update && (ra == 0 || (!store && ra == rd)))
 +		return T_NONE;						// invalid forms: the handler's answer
-+	const int32 d = (int16)(op & 0xffff);
-+	if (ra == 0) MOV_wimm(0, d);
-+	else ADD_wimm(0, rget(ra, 1), d);
++	if (indexed) {
++		const int b = rget(rb, 2);
++		if (ra == 0) MOV_ww(0, b);
++		else addsub_reg(false, false, false, 0, rget(ra, 1), b);
++	} else {
++		const int32 d = (int16)(op & 0xffff);
++		if (ra == 0) MOV_wimm(0, d);
++		else ADD_wimm(0, rget(ra, 1), d);
++	}
 +	MOV_wimm(IP1, guest_low());
 +	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
 +	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
 +	uint32 *br = TBZ_fwd(false, IP1, 63);
 +	add_stub(STUB_MEM, br, true)->back = code_ptr;
 +	switch (kind) {
-+	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: {
++	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR: {
 +		const int t = rdst(rd, 2);
-+		ldst_x(kind == M_LWZ ? LDR_W_X : kind == M_LBZ ? LDRB_W_X : LDRH_W_X, t, X_BASE, IP0);
++		ldst_x(kind == M_LWZ || kind == M_LWBR ? LDR_W_X : kind == M_LBZ ? LDRB_W_X : LDRH_W_X, t, X_BASE, IP0);
 +		if (kind == M_LWZ) REV_w(t, t);
-+		else if (kind != M_LBZ) REV16_w(t, t);
++		else if (kind == M_LHZ || kind == M_LHA) REV16_w(t, t);
 +		if (kind == M_LHA) SXTH_w(t, t);
 +		rput(rd, t);
 +		break;
@@ -1786,6 +1795,8 @@ new file mode 100644
 +	case M_STW: REV_w(IP1, rget(rd, 2)); ldst_x(STR_W_X, IP1, X_BASE, IP0); break;
 +	case M_STH: REV16_w(IP1, rget(rd, 2)); ldst_x(STRH_W_X, IP1, X_BASE, IP0); break;
 +	case M_STB: ldst_x(STRB_W_X, rget(rd, 2), X_BASE, IP0); break;
++	case M_STWBR: ldst_x(STR_W_X, rget(rd, 2), X_BASE, IP0); break;
++	case M_STHBR: ldst_x(STRH_W_X, rget(rd, 2), X_BASE, IP0); break;
 +	}
 +	if (update) {
 +		const int a = rdst(ra, 1);
@@ -1851,6 +1862,24 @@ new file mode 100644
 +		case 536: return translate_shift(op, SH_RIGHT);		// srw
 +		case 792: return translate_shift(op, SH_ARITH);		// sraw
 +		case 824: return translate_srawi(op);
++		case 23: return translate_mem(op, M_LWZ, false, true);		// lwzx
++		case 55: return translate_mem(op, M_LWZ, true, true);		// lwzux
++		case 87: return translate_mem(op, M_LBZ, false, true);		// lbzx
++		case 119: return translate_mem(op, M_LBZ, true, true);		// lbzux
++		case 151: return translate_mem(op, M_STW, false, true);	// stwx
++		case 183: return translate_mem(op, M_STW, true, true);		// stwux
++		case 215: return translate_mem(op, M_STB, false, true);	// stbx
++		case 247: return translate_mem(op, M_STB, true, true);		// stbux
++		case 279: return translate_mem(op, M_LHZ, false, true);	// lhzx
++		case 311: return translate_mem(op, M_LHZ, true, true);		// lhzux
++		case 343: return translate_mem(op, M_LHA, false, true);	// lhax
++		case 375: return translate_mem(op, M_LHA, true, true);		// lhaux
++		case 407: return translate_mem(op, M_STH, false, true);	// sthx
++		case 439: return translate_mem(op, M_STH, true, true);		// sthux
++		case 534: return translate_mem(op, M_LWBR, false, true);	// lwbrx
++		case 790: return translate_mem(op, M_LHBR, false, true);	// lhbrx
++		case 662: return translate_mem(op, M_STWBR, false, true);	// stwbrx
++		case 918: return translate_mem(op, M_STHBR, false, true);	// sthbrx
 +		case 0: return translate_compare(op, false, false);	// cmp
 +		case 32: return translate_compare(op, true, false);	// cmpl
 +		case 28: return translate_logic(op, 0);				// and
