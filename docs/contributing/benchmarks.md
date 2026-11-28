@@ -59,6 +59,7 @@ OkapiaBench 2
 # code 68k                          the code that ran: 68k or ppc
 # sysarch 68k                       the machine: a 68k application on a Power Mac says "code 68k, sysarch ppc"
 # machine 11 / cpu 5 / cput … / fpu 3 / system 00000761 / ram … / vm off / qd 00000230 / quicktime … / screen 1024x768x8
+# ppcf 00000…                       Gestalt 'ppcf', the PowerPC's features ("none" on a 68k): bit 4, 0x10, the graphics instructions
 # clock microseconds               or "ticks": System 7.1's Microseconds does not count
 cpu_sieve 84271 5 00000404          name, microseconds (Time Manager), ticks, check
 cpu_coremark 19346848 1163 ok it/s=16077.83 iterations=200000
@@ -77,6 +78,7 @@ RETRO68=~/github-repositories/Retro68-build ./scripts/build-okapiabench.sh   # b
 ./scripts/build-okapiabench.sh qemu/sd-contents/boot755.img                    # ...and into Startup Items
 ./scripts/build-okapiabench.sh --68k-only                                      # build/okapiabench/68k/OkapiaBench.bin
 ./scripts/build-okapiabench.sh -- -DONLY=cpu_crc -DNO_RECAP                    # with switches
+./scripts/build-okapiabench.sh -- -DFAMILY=cpu_ -DSHUTDOWN                     # one family, then Shut Down
 REFERENCE=ref.h ./scripts/build-okapiabench.sh                                 # the recap scores against ref.h
 ```
 
@@ -86,7 +88,10 @@ directory holding its `toolchain/`. The two builds are joined by Retro68's `Rez`
 resources, the PowerPC fragment in the data fork and a `cfrg` to find it. The script copies with Retro68's
 hfsutils straight into the image, into `System Folder:Startup Items` or a French System's `Dossier
 Système:Ouverture au démarrage`: **never on a card an emulator is using**. Compile-time switches: `-DONLY=<name>`
-runs one test; `-DNO_RECAP` quits once the file is written; `-DDEPTH=<bits>` starts at that depth;
+runs one test; `-DFAMILY=<prefix>` runs the tests whose name starts with it (`cpu_`, `tb_`, `emb_`; `qd_` and `cqd_`
+include the depth sweep, other families skip it and the `app_` preparation); `-DNO_RECAP` quits once the file is
+written; `-DSHUTDOWN` shuts the Macintosh down (`ShutDwnPower`) once the file is closed, instead of the recap and the
+quit, for a harness that waits for the emulator to end (`run.py okapia --shutdown`); `-DDEPTH=<bits>` starts at that depth;
 `-DREPEAT=<n>` runs each test n times to see whether its check is stable; `-DSCALE=<n>` multiplies every
 iteration count; `-DSTRETCH_DEBUG` hashes `qd_stretch` part by part. `NO_EMBENCH=1` and `REFERENCE=<header>` are
 given to the script, not as flags.
@@ -138,6 +143,37 @@ keep a baseline, `report` reads files without booting (a Pi's card, a SheepShave
 and the last column says whether every configuration computed the same: an exact FPU gives a 68881's bits on any
 host, so `fpu_` checks agree between exact cores and runs, interpreted or translated. `--emit-header` writes a run as
 the recap's reference.
+
+**The PowerPC engine, through desktop Okapia.** `run.py okapia` boots desktop Okapia (`make -C src/hosts/desktop`)
+instead of a Basilisk II. Each run gets a card folder in the work directory: the image cloned (`cp -c`, never the
+original), its old MacBench removed from Startup Items (`hdel`, prepared volumes carry one) and OkapiaBench copied in;
+an `Okapia_Prefs` with `disk`, `romppc` (a link to `--romppc` or `$OKAPIA_PPC_ROM`), `rom` with `--rom`, `engine
+/<image> powerpc` (`--engine 68k` for the other), `extfs /shared`, `extfsname Okapia`, `nosound true` and the
+configuration's lines. `okapia --headless --quiet --work-dir <tag>.run` runs it on its own copy, and the result is read
+from that copy's `shared/`. Without configurations: `interp="jitppc false"` and `jit="jitppc true"`.
+
+```
+RETRO68=~/github-repositories/Retro68-build-ppc ./scripts/build-okapiabench.sh -- -DFAMILY=cpu_ -DSHUTDOWN
+RETRO68_BIN=~/github-repositories/Retro68-build-ppc/toolchain/bin OKAPIA_PPC_ROM=9500.rom \
+python3 tools/okapiabench/run.py okapia --shutdown --repeat 3 --save ppc.json \
+    build/desktop/okapia systems/prepared/sys761.img /tmp/ob a="perfreport false" b="perfreport true"
+```
+
+| Option | Effect |
+|---|---|
+| `--romppc FILE` | the PowerMac ROM (default `$OKAPIA_PPC_ROM`), linked into each card |
+| `--rom FILE` | a 68k ROM as well, for `--engine 68k` |
+| `--engine powerpc\|68k` | the `engine` line for the volume (default `powerpc`) |
+| `--shutdown` | OkapiaBench was built `-DSHUTDOWN`: after `END` the run waits for okapia to exit and is refused unless the code is 3 (Shut Down); without it okapia is killed at `END` |
+| `--allow-incomplete` | (every mode) read a result file without `END` instead of refusing it; its column says `INCOMPLETE` |
+
+Every mode: OkapiaBench comes from `OKAPIABENCH_BIN` (default `build/okapiabench/OkapiaBench.bin`), Retro68's hfsutils
+from `RETRO68_BIN`, with `HOME` set to the work directory; `OKAPIABENCH_TIMEOUT` (1800 s) ends a run that never writes
+`END`. The binary's sha256 is printed with each column and saved in `--save`'s JSON (`okapiabench_sha256`, per
+configuration and per result). The last column reads `yes`, `NO` with every check, or `MISSING` with the columns
+that lack the test: a test one column ran and another did not is not the same work, and a test missing from some of
+`--repeat`'s runs gets a check `missing-in-…`, so never `yes`. With `--compare`, the saved columns' checks are compared
+too (`saved <name>`). A file without `END`, a run that died, is refused by `report` and `--reference`.
 
 ## Results
 
@@ -510,6 +546,8 @@ runs, changed from one call to the next (fixed since, [Pitfalls](#pitfalls)). At
 - [ ] Period references also worth recording: Norton System Info, Ziff-Davis MacBench
 - [x] OkapiaBench 2: renamed, PowerPC and fat application, CoreMark, Embench-IoT, real work, Color QuickDraw and the
       depth sweep, result files dated and written test by test, recap on screen, `run.py report` and scores (2026-11-27)
+- [x] `run.py okapia`: the PowerPC engine of desktop Okapia, `-DFAMILY`, `-DSHUTDOWN` (exit code 3 required),
+      `MISSING`, files without `END` refused, `--compare` on checks, the binary's sha256 per column (2026-11-28)
 - [ ] OkapiaBench 2 on a Pi 4, both engines, interpreter and translator
 - [ ] A period machine's run kept as the reference (`run.py --reference`, `--emit-header`)
 - [ ] OkapiaBench on Okapia's releases, so that a user need not build it
@@ -527,7 +565,8 @@ runs, changed from one call to the next (fixed since, [Pitfalls](#pitfalls)). At
   it was stopped. The descriptor is static and a memory barrier precedes the call.
 - **The result file is written test by test**: a test that never returns leaves the lines before it, which is how
   the one above was found.
-- **`-DONLY=name`, without quotes**: CMake's flags lose them; the name is turned into a string in `bench.h`.
+- **`-DONLY=name` and `-DFAMILY=prefix`, without quotes**: CMake's flags lose them; the name is turned into a string
+  in `bench.h`.
 - **QuickDraw's dither carries its error from one call to the next**: `cqd_convert`'s copies with `ditherCopy` drew
   differently at every repetition (three checks in three passes), the same sequence with the translator and the
   interpreter. It looked like a translator fault between two runs and was not. The dithered copies are still timed;
@@ -535,6 +574,8 @@ runs, changed from one call to the next (fixed since, [Pitfalls](#pitfalls)). At
 - **System 7.1 has a `Microseconds` trap that does not count**: it answers, always the same. Every time read 0 and
   CoreMark, which calibrates itself on that clock, never reached its second and ran for ever. The clock is now tried
   across a tick at start; when it does not move, the times are ticks (`# clock ticks`).
+- **Shut Down follows `END` within half a second**: `run.py okapia --shutdown` first read the process's exit before the
+  file and refused a good run ("exited with code 3 before END"); the file is now read once more after the exit.
 - **Two runs set to 0:60 and 0:480 once differed by exactly 8×** under QEMU; the guest clock was not at fault (Mac Ticks
   30,894 for ~30,600 expected at 519 s). Reproduce before investigating.
 - **Never tune headless and trust it windowed**: a QEMU window changes frame buffer costs by an order of magnitude
@@ -549,3 +590,7 @@ runs, changed from one call to the next (fixed since, [Pitfalls](#pitfalls)). At
   kept for the record and not used.
 - **2026-09-12** — Pi 4 far below expectations: CPU 2.25. Led to the bottleneck study and its counter-review.
 - **2026-09-13** — rev2.
+- **2026-11-28** — `run.py okapia` on the MacBook Pro M4, `-DFAMILY=cpu_ -DSHUTDOWN`, 7.6.1 and the Power Macintosh
+  9500 ROM, two configurations (`perfreport false`/`true`): 15 tests each, every check equal, both runs ended by
+  Shut Down (code 3, `Shut down cleanly, disk closed`), about 50 s a run. 7.6.1 answers no Gestalt `'ppcf'`
+  (`# ppcf none`), so whether the graphics instructions (bit 4) are announced is not established on this System.

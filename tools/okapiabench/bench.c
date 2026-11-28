@@ -133,11 +133,32 @@ static void record(const char *name, unsigned long usec, unsigned long ticks, un
 	strncpy(r->extra, skipped ? "" : g_extra, sizeof r->extra - 1); r->extra[sizeof r->extra - 1] = 0;
 }
 
-void skip(const char *name, const char *why)
+int benchWants(const char *name)
 {
 #ifdef ONLY
-	if (strcmp(name, ONLY_NAME) != 0) return;
+	if (strcmp(name, ONLY_NAME) != 0) return 0;	/* a build that runs one test, to look at it alone */
 #endif
+#ifdef FAMILY
+	if (strncmp(name, FAMILY_NAME, strlen(FAMILY_NAME)) != 0) return 0;	/* one family, for routine runs */
+#endif
+	return 1;
+}
+
+int benchWantsFamily(const char *prefix)
+{
+#ifdef FAMILY
+	unsigned long a = strlen(prefix), b = strlen(FAMILY_NAME);
+	if (strncmp(prefix, FAMILY_NAME, a < b ? a : b) != 0) return 0;
+#endif
+#ifdef ONLY
+	if (strncmp(ONLY_NAME, prefix, strlen(prefix)) != 0) return 0;
+#endif
+	return 1;
+}
+
+void skip(const char *name, const char *why)
+{
+	if (!benchWants(name)) return;
 	put(name); put(g_suffix); put(" skip "); put(why); put("\r");
 	g_checkIsVerdict = 0;
 	record(name, 0, 0, 0, 1);
@@ -152,9 +173,7 @@ void run(const char *name, TestProc proc)
 #ifdef REPEAT
 	int pass;
 #endif
-#ifdef ONLY
-	if (strcmp(name, ONLY_NAME) != 0) return;	/* a build that runs one test, to look at it alone */
-#endif
+	if (!benchWants(name)) return;
 #ifdef REPEAT	/* the same test again and again: is its check the same every time? */
 	for (pass = 0; pass < REPEAT; pass++) {
 #endif

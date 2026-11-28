@@ -23,6 +23,8 @@
 #define OKB_STR2(x) #x
 #define OKB_STR(x) OKB_STR2(x)
 #define ONLY_NAME OKB_STR(ONLY)
+/* -DFAMILY=cpu_ runs the tests whose name starts with it (a bare prefix too) */
+#define FAMILY_NAME OKB_STR(FAMILY)
 
 typedef unsigned long (*TestProc)(void);
 
@@ -32,6 +34,8 @@ void run(const char *name, TestProc proc);
 unsigned long benchMicros(void);	/* the Time Manager's microseconds, or ticks scaled */
 int benchHasMicroseconds(void);		/* 0: the times are ticks scaled (System 7.1) */
 void skip(const char *name, const char *why);
+int benchWants(const char *name);	/* -DONLY, -DFAMILY: does this build run that test? */
+int benchWantsFamily(const char *prefix);	/* could a test whose name starts with prefix run? */
 extern char g_suffix[8];		/* appended to every name: "@16" in the depth sweep */
 extern char g_extra[40];		/* a test may set it: written after its check */
 extern int g_checkIsVerdict;		/* the check is a verdict: 1 ok, 0 FAIL */
