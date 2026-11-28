@@ -54,7 +54,9 @@ most, every other form staying a call to its handler:
 - addi, addis, add, subf, and, or, xor, ori, oris, xori, xoris, andi.,
   andis., rlwinm (shifts, extracts, rotate and mask); andc, orc, eqv
   (BIC, ORN, EON), nand, nor (and MVN), extsb, extsh, cntlzw (SXTB,
-  SXTH, CLZ);
+  SXTH, CLZ); rlwimi (BFI of rS rotated so that the field comes first
+  when the mask does not wrap, else the two halves under logical-
+  immediate masks) and rlwnm (NEG, RORV, AND);
 - the forms that write CA: addc, adde, addze, addme, subfc, subfe,
   subfze, subfme, addic, addic., subfic; and neg. Each is one 64-bit
   addition of the operands, zero-extended as every guest register is in
@@ -365,7 +367,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2218 @@
+@@ -0,0 +1,2276 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -643,6 +645,7 @@ new file mode 100644
 +inline void UDIV_w(int rd, int rn, int rm) { emit(0x1ac00800 | (rm << 16) | (rn << 5) | rd); }
 +inline void ASR_wi(int rd, int rn, int sh) { bitfield(false, 0, rd, rn, sh, 31); }
 +// Shifts by a register, X forms: the amount is the register mod 64
++inline void RORV_w(int rd, int rn, int rm) { emit(0x1ac02c00 | (rm << 16) | (rn << 5) | rd); }
 +inline void LSLV_x(int rd, int rn, int rm) { emit(0x9ac02000 | (rm << 16) | (rn << 5) | rd); }
 +inline void LSRV_x(int rd, int rn, int rm) { emit(0x9ac02400 | (rm << 16) | (rn << 5) | rd); }
 +inline void ASRV_x(int rd, int rn, int rm) { emit(0x9ac02800 | (rm << 16) | (rn << 5) | rd); }
@@ -1487,6 +1490,61 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
++// rlwimi: rA = (rotl(rS, SH) & m) | (rA & ~m), the mask as kpx computes it
++// (wrapping when MB > ME, all ones when MB = ME + 1). A mask that does not
++// wrap is a field: BFI of rS rotated so that the field's bits come first.
++// Otherwise the two halves, each mask a logical immediate.
++int translate_rlwimi(uint32 op)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, sh = (op >> 11) & 31;
++	const int mb = (op >> 6) & 31, me = (op >> 1) & 31;
++	const uint32 m = ppc_mask(mb, me);
++	const int s_ = rget(rs, 1), a = rget(ra, 0);
++	if (m == 0xffffffff) {
++		if (sh) ROR_wi(a, s_, 32 - sh);
++		else MOV_ww(a, s_);
++	} else if (mb <= me) {
++		const int lsb = 31 - me, width = me - mb + 1;
++		const int r = (lsb - sh) & 31;
++		int t = s_;
++		if (r) {
++			ROR_wi(IP0, s_, r);
++			t = IP0;
++		}
++		BFI_w(a, t, lsb, width);
++	} else {
++		if (sh) ROR_wi(IP0, s_, 32 - sh);
++		else MOV_ww(IP0, s_);
++		logic_wimm(0, IP0, IP0, m);
++		logic_wimm(0, a, a, ~m);
++		logic_reg(false, 1, false, a, a, IP0);
++	}
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
++// rlwnm: rA = rotl(rS, rB & 31) & m; RORV takes its amount mod 32
++int translate_rlwnm(uint32 op)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int mb = (op >> 6) & 31, me = (op >> 1) & 31;
++	const uint32 m = ppc_mask(mb, me);
++	const int s_ = rget(rs, 1), b = rget(rb, 2), a = rdst(ra, 0);
++	addsub_reg(false, true, false, IP0, XZR, b);		// a left rotation is a right one by -n
++	if (m == 0xffffffff)
++		RORV_w(a, s_, IP0);
++	else {
++		RORV_w(IP0, s_, IP0);
++		logic_wimm(0, a, IP0, m);
++	}
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
 +// rD = rA + rB, or rB - rA (subf): ~rA + rB + 1 for OE
 +int translate_addsub(uint32 op, bool sub)
 +{
@@ -1948,7 +2006,9 @@ new file mode 100644
 +		const int xo = (op >> 1) & 0x3ff;
 +		return xo == 16 || xo == 528 ? translate_branch(op) : T_NONE;
 +	}
++	case 20: return translate_rlwimi(op);
 +	case 21: return translate_rlwinm(op);
++	case 23: return translate_rlwnm(op);
 +	case 24: return translate_logic_imm(op, 1, false, false);	// ori
 +	case 25: return translate_logic_imm(op, 1, true, false);	// oris
 +	case 26: return translate_logic_imm(op, 2, false, false);	// xori
