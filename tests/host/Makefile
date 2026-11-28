@@ -321,7 +321,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # holds it to the plain loop on every vector and to testppc's two digests.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
 PPC_INT_DIGEST := a9d5c9fb92f6f474
-PPC_FP_DIGEST := 16cb683647906475
+PPC_FP_DIGEST := 6fa67e712ed4b001
 check-ppc:
 	@$(MAKE) --no-print-directory -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test
 	cd $(PPC_JIT_TEST) && python3 -I compare.py --bin $(CURDIR)/ppc-jit-test

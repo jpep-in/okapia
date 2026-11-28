@@ -1,0 +1,85 @@
+ppc-operations: fnmadd and fnmsub negate the rounded result
+
+fnmadd is fmadd, then the sign of the result changed (Book I), and kpx
+wrote it -mathlib_fmadd(x, y, z). Apple clang and GCC turn that into the
+host's negated multiply-add, AArch64's FNMADD (and FMSUB for fnmsub),
+which rounds the negated exact value: under RP and RM the other
+neighbour, and +0 where the PowerPC gives -0 (fnmadd 0 * 2 + -0). The
+negation now goes through a volatile, which no compiler folds, in ops
+of their own (fnmadd_rounded and the others), the decode table pointing
+at them; the old ops stay, unused, as 0020 left them.
+
+fnmadds, fnmsubs and fres are single-precision instructions whose FPRF
+classified the result as a double, so a single denormal read as a
+normal number: the decode table now gives them float, as fadds has.
+
+jit-test's vectors/fpu.txt (0029) holds the cases: 876 answers kpx did
+not give. The FP stream's digest changes again.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+@@ -151,6 +151,16 @@
+ DEFINE_OP1(frin, double, round(x));
+ DEFINE_OP1(frip, double, ceil(x));
+ DEFINE_OP1(friz, double, trunc(x));
++
++// fnmadd and fnmsub negate the rounded result (Book I). Through the volatile,
++// a compiler cannot turn -fma() into the host's negated multiply-add, which
++// on AArch64 (FNMADD, FMSUB) rounds the negated exact value: another result
++// in RP and RM, and +0 where -0 is due.
++template< class T > static inline T fp_negate_rounded(T x) { volatile T t = x; return -t; }
++DEFINE_OP3(fnmadd_rounded, double, fp_negate_rounded(mathlib_fmadd(x, y, z)));
++DEFINE_OP3(fnmsub_rounded, double, fp_negate_rounded(mathlib_fmsub(x, y, z)));
++DEFINE_OP3(fnmadds_rounded, double, fp_negate_rounded(mathlib_fmadd((float)x, (float)y, (float)z)));
++DEFINE_OP3(fnmsubs_rounded, double, fp_negate_rounded(mathlib_fmsub((float)x, (float)y, (float)z)));
+ 
+ DEFINE_OP2(fadds, float, x + y);
+ DEFINE_OP2(fsubs, float, x - y);
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+@@ -451,27 +451,27 @@
+ 	  X_form, 63, 40, CFLOW_NORMAL
+ 	},
+ 	{ "fnmadd",
+-	  EXECUTE_FP_ARITH(double, fnmadd, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(double, fnmadd_rounded, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FNMADD),
+ 	  A_form, 63, 31, CFLOW_NORMAL
+ 	},
+ 	{ "fnmadds",
+-	  EXECUTE_FP_ARITH(double, fnmadds, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(float, fnmadds_rounded, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FNMADDS),
+ 	  A_form, 59, 31, CFLOW_NORMAL
+ 	},
+ 	{ "fnmsub",
+-	  EXECUTE_FP_ARITH(double, fnmsub, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(double, fnmsub_rounded, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FNMSUB),
+ 	  A_form, 63, 30, CFLOW_NORMAL
+ 	},
+ 	{ "fnmsubs",
+-	  EXECUTE_FP_ARITH(double, fnmsubs, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(float, fnmsubs_rounded, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FNMSUBS),
+ 	  A_form, 59, 30, CFLOW_NORMAL
+ 	},
+ 	{ "fres",
+-	  EXECUTE_FP_ARITH(double, fres, RD, RB, NONE, NONE, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(float, fres, RD, RB, NONE, NONE, RC_BIT_G, true),
+ 	  PPC_I(FRES),
+ 	  A_form, 59, 24, CFLOW_NORMAL
+ 	},
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.hpp
+@@ -376,5 +376,7 @@
+ template<> struct fp_exception_condition<op_fmsub> : fp_fma_exception_condition<double, true> { };
+ template<> struct fp_exception_condition<op_fnmadd> : fp_fma_exception_condition<double, false> { };
+ template<> struct fp_exception_condition<op_fnmsub> : fp_fma_exception_condition<double, true> { };
++template<> struct fp_exception_condition<op_fnmadd_rounded> : fp_fma_exception_condition<double, false> { };
++template<> struct fp_exception_condition<op_fnmsub_rounded> : fp_fma_exception_condition<double, true> { };
+ 
+ #endif /* PPC_EXECUTE_H */

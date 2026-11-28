@@ -1185,8 +1185,8 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   neither saves nor touches it (`exceptionstub64.S:96-122`). NI is never read (`ppc-bitfields.hpp:156`), so never
   set FPCR.FZ.
 - **FPRF**: every arithmetic form decoded with FPSCR = true classifies its result while VE = 0
-  (`ppc-execute.cpp:523-525`, `:908-937`). Single forms (`fadds`, `fmadds`: `ppc-decode.cpp:373-376`, `:413-414`) and
-  `frsp` (`ppc-execute.cpp:970`) classify in float; `fnmadds`/`fnmsubs` in double (`ppc-decode.cpp:458-470`). Kept
+  (since `0030` whatever VE, unless an enabled invalid operation or zero divide leaves FRT). Single forms
+  (`fadds`, `fmadds`) and `frsp` classify in float, `fnmadds`/`fnmsubs`/`fres` too since `0031`. Kept
   lazy: the last result and its precision stay in a host register and are classified at block exits, before handler
   calls, and at `mffs` and `mcrfs`. `fcmpu`/`fcmpo` write FPCC themselves (`ppc-execute.cpp:804`); Rc forms copy
   FPSCR[0:3], not FPRF (`ppc-cpu.hpp:125-126`). dyngen drops FPRF (`ppc-translate.cpp:1336-1392`), not an option while
@@ -1196,9 +1196,10 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   (`ppc-operations.hpp:142-143`):
   fused op, `FCVT S,D`, `FNEG`, `FCVT D,S`.
 - **Fused**, once the interpreter uses `fma()` (Phase 0): `fmadd` = `FMADD`; `fmsub` = `FNMSUB` (n·m − a);
-  `fnmadd`/`fnmsub` = the fused instruction then `FNEG`, matching `-mathlib_fmadd`/`-mathlib_fmsub`
-  (`ppc-operations.hpp:140-141`) — AArch64's `FNMADD`/`FMSUB` round the negated exact value (an ISA fact), which
-  differs in directed modes; `fmadds` = `FMADD` then the two `FCVT`s.
+  `fnmadd`/`fnmsub` = the fused instruction then `FNEG`, matching kpx's `fnmadd_rounded`/`fnmsub_rounded` (`0031`:
+  the compiler had turned `-mathlib_fmadd` itself into `FNMADD`) — AArch64's `FNMADD`/`FMSUB` round the negated
+  exact value (an ISA fact), which differs in directed modes; `fmadds` = `FCVT` of each operand to single, `FMADD S`,
+  `FCVT D,S` (kpx narrows the operands, `0020`).
 - **`fctiw`/`fctiwz`**: NaN gives `0x80000000` where `FCVT` gives 0; in-range results are sign-extended into the FPR,
   saturated results and NaN zero-extended (`ppc-execute.cpp:851-872`). `fctiwz` is inline: `FCVTZS W`, a NaN fix-up
   and the two upper-word cases. `fctiw` with RN = 0 is `FCVTNS`, as the interpreter after Phase 0's
@@ -1231,7 +1232,10 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   (AArch64 propagates a signalling NaN before a quiet one wherever it stands, and `-x` and `fma(x, y, -z)` negate
   the NaN they pass) where a PowerPC takes frA, frB, frC in that order and keeps the sign; VE=1 and an invalid
   operation, or ZE=1 and a zero divide, wrote FRT and FPRF, which must stay; and under VE=1 FPRF was never set.
-  1,617 answers; FP stream digest `16cb683647906475`.
+  1,617 answers; FP stream digest `16cb683647906475`. `0031`: `fnmadd` was `-mathlib_fmadd()`, which clang and GCC
+  compile into AArch64's `FNMADD` (`FMSUB` for `fnmsub`), rounding the negated exact value: another result in RP and
+  RM, +0 for −0; the negation now goes through a volatile. `fnmadds`, `fnmsubs` and `fres` classified their result
+  as a double (a single denormal read as normal). 876 answers; digest `6fa67e712ed4b001`.
 
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
