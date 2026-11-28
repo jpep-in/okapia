@@ -1070,6 +1070,13 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   mutant whose stub skips the handler fails 49 vectors). `lwarx`/`stwcx.` keep kpx's reservation in regs
   (`reserve_valid`, `reserve_addr`; one CPU), `stwcx.` writing CR0 without flags. `INSN_MAX_WORDS` 128 (`lmw r0`:
   92 words). 32,606 vectors. All 8.34× and 8.99×; QuickDraw 9.72× and 11.1×, Color QuickDraw 9.57× and 10.3×, Toolbox 9.80× and 9.51×.
+- **FP loads and stores** (`lfd`, `lfs`, `stfd`, `stfs`, update and indexed): the integer path, the FPR in the
+  register file. `lfs` is `FCVT d, s`, which is what the handler's `(double)float` compiles to, under the same FPCR;
+  `stfs` moves the bits as `fp_store_single_convert` does outside exponents 874–896 and takes `FCVT s, d` inside
+  (a mutant with the bound at 875 fails 33 vectors). Exact on both hosts' terms, no FP arithmetic: that is Phase 4.
+  On the way: an eight-byte access at a bank's last word (`0x2ffc`, `0x5ffffffc`, a stray page's `0xffc`) runs past
+  kpx's own arrays (`gZeroPage`, `gKernelData`, `gStrayPage`) in the interpreter as well, and a vector doing it
+  corrupted the harness for the vectors after it; the FP vectors keep off them. 33,030 vectors. All 8.43× and 9.10×; FP 1.19× → 1.82× and 1.21× → 1.81× (`fp_fft`, `fp_matrix` still mostly FP arithmetic through handlers), applications 8.05× and 7.94×.
 
 #### Integer forms where AArch64 and kpx disagree
 
