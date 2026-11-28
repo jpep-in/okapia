@@ -24,7 +24,9 @@ subsystem with its status, pitfalls and verified facts with `file:line` referenc
 Quadra-class on a small board, not a workstation.
 
 - **No allocation** in the emulation loop, the compositor, the audio path or the frame path. Allocate at startup.
-- The Mac RAM block is allocated **first**, before drivers. Everything else fits a 1 GB board. Kernel under 4 MB.
+- The Mac RAM block is allocated **first**, before drivers. Everything else fits a 1 GB board.
+- **A lean kernel, no size to aim at**: every growth of the image or its `.bss` has a reason. Circle's reservation
+  is a layout constant the build checks, not a budget ([Build](docs/contributing/build.md#pitfalls)).
 - No virtuals, `std::function` or exceptions in hot paths; precomputed tables over per-pixel work.
 - Measure before optimising, but don't write obvious waste while waiting.
 

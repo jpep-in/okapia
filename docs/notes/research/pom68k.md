@@ -83,7 +83,7 @@ Moira and the JIT):
 | Files | 19 `std::filesystem`, 48 `fopen`/streams | A layer over FatFs, and the [Storage](../../topics/storage.md) durability work redone on its SCSI and ATA paths |
 | JIT code memory | `src/jit/JitCodeBuffer.cpp:122-134` (`mmap`, `MAP_JIT`) | A 64 KB-aligned arena with `PXN` cleared ([68k JIT](jit-68k.md#executable-memory-is-reachable)) |
 | Allocation | `std::vector`/`std::string`/maps 2,232 times in `src/` | To audit against the no-allocation rule in the loop |
-| Size | 8.7 MB AArch64 binary, GUI included | `KERNEL_MAX_SIZE` is 4 MB for both engines; `kernel8.img` is 2.8 MB today |
+| Size | 8.7 MB AArch64 binary, GUI included | `KERNEL_MAX_SIZE` is 4 MB for both engines *(16 MB since 2026-11-14, [Decisions](../../project/decisions.md#kernel_max_size-of-16-mb))*; `kernel8.img` is 2.8 MB today |
 
 ## What it would bring, what it would cost
 
