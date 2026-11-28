@@ -859,7 +859,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,64 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -916,6 +916,14 @@ new file mode 100644
 +`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`)
 +are read from the environment, so `PPC_JIT_BLOCK=1 ./compare.py` reruns
 +everything one instruction per block.
++
++Its test modes run the same way: `PPC_JIT_PARANOID=1` compares every block
++the loop enters with its source and logs code changed with no invalidation;
++`PPC_JIT_POISON=flags,scratch,shadow` fills NZCV, the scratch registers or
++the register file's copies of the pinned GPRs with garbage wherever
++translated code must not rely on them; `PPC_JIT_IRQ=n` triggers an interrupt,
++`PPC_JIT_FLUSH=n` forgets every translation and `PPC_JIT_MARK=n` marks them
++all, every n returns to the loop. Each must leave `compare.py` equal.
 diff --git a/SheepShaver/jit-test/vectors/macemu-jit.txt b/SheepShaver/jit-test/vectors/macemu-jit.txt
 new file mode 100644
 --- /dev/null
