@@ -163,7 +163,11 @@ void ether_reset (void)
         && FirmwareWantedEngine () == FirmwareEnginePowerPC
         && FirmwareStartupSame (Before, After))
     {
-        CLogger::Get ()->Write (FROM, LogNotice, "Same startup: restarting in place");
+        // The free heap at every round: a number that does not move is the
+        // proof that a restart leaves nothing behind (the translator's tables
+        // and arena included)
+        CLogger::Get ()->Write (FROM, LogNotice, "Same startup: restarting in place, %u KB free",
+                                (unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
         InputInit ();
         VideoReclaim ();
         return;

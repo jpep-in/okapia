@@ -101,7 +101,8 @@
 
 This default applies to the **Pi kernel**. The desktop arm64 Makefile includes the in-tree translator by default
 (`src/hosts/desktop/Makefile:62-70`); `jit true` still chooses runtime use. This does not make the Pi translator a
-validated default, and it does not change the interpreted PowerPC engine.
+validated default. The PowerPC engine's translator (`OKAPIA_JIT_PPC=1`, card `jitppc`) is off by default on both
+hosts ([PowerPC engine](../topics/engine-powerpc.md#status), [plan](../notes/research/jit-ppc.md)).
 
 - **Why not by default**: the translator has paid on the Pi (below), but what makes it safe to leave on is not all
   proved yet: System 7.1, restarts in a row, the durability test on hardware. The interpreter already outruns a

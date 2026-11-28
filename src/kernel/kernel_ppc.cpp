@@ -244,6 +244,10 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
 
     CLogger::Get ()->Write (FROM, LogNotice, "Entering PowerPC execution");
     BoardLogFlush ();       // everything up to here, before anything can crash
+#ifdef JIT_PPC_ENV
+    extern void JitPpcPrepare (void);       // jit_ppc_circle.cpp
+    JitPpcPrepare ();       // the translator reads its switches at its start
+#endif
     init_emul_ppc ();
     if (PrefsFindBool ("jitppc"))
     {

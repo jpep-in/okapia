@@ -134,6 +134,21 @@ else ifeq ($(ENGINE),sheepshaver)
   # produces on this board, which is what should decide it.
   ENGINE_DEFINES = -DHAVE_CONFIG_H -DSHEEPSHAVER -DPPC_CHECK_TICKS=50000
   ENGINE_VPATH   = $(COMMON)/sheepshaver:
+  ifeq ($(OKAPIA_JIT_PPC),1)
+    # Experimental, off by default: the PowerPC to AArch64 translator beside
+    # kpx's interpreter (patches/macemu/0027), used when the card says
+    # "jitppc true". Circle supplies the executable memory, the arena it shares
+    # with the 68k translator, and the clock (jit_ppc_circle.cpp). Combines with
+    # OKAPIA_JIT_ARM64=1 in one image, one translator per engine.
+    # OKAPIA_JIT_PPC_ENV="PPC_JIT_IRQ=100 ..." hands the translator's switches
+    # and test modes over, which a hosted build reads from the environment.
+    # okapia-clean when switching any of them. See docs/topics/engine-powerpc.md.
+    ENGINE_DEFINES += -DPPC_ENABLE_JIT_ARM64=1 -DJIT_PPC_OWN_MEMORY -DJIT_PPC_OWN_POLL
+    ENGINE_VPATH   := $(ENGINE_VPATH)$(MACEMU)/kpx_cpu/src/cpu/jit_arm64:
+    ifneq ($(OKAPIA_JIT_PPC_ENV),)
+      ENGINE_DEFINES += -DJIT_PPC_ENV='"$(OKAPIA_JIT_PPC_ENV)"'
+    endif
+  endif
   UAE            = $(MACEMU)/uae_cpu_2021
   CPUGEN         = $(GEN)
 else
@@ -177,6 +192,9 @@ CPU_SRCS    = $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
               $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/cpu/ppc/ppc-translate.cpp \
               $(KPX)/src/utils/utils-cpuinfo.cpp $(KPX)/sheepshaver_glue.cpp \
               $(MACEMU)/CrossPlatform/vm_alloc.cpp
+ifeq ($(OKAPIA_JIT_PPC),1)
+CPU_SRCS   += $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+endif
 GEN_SRCS    =
 endif
 # audio_dummy.cpp, ether_dummy.cpp, prefs_dummy.cpp and user_strings_dummy.cpp
@@ -217,7 +235,8 @@ PLATFORM_SRCS = $(COMMON)/compositor_okapia.cpp $(COMMON)/video_shared_okapia.cp
                 $(COMMON)/hfs_volume_okapia.cpp $(COMMON)/card_okapia.cpp \
                 $(COMMON)/mac_encoding_okapia.cpp $(COMMON)/ether_okapia.cpp \
                 $(MACEMU)/CrossPlatform/video_blit.cpp \
-                $(wildcard $(COMMON)/sheepshaver/*.cpp)
+                $(wildcard $(COMMON)/sheepshaver/*.cpp) \
+                $(OKAPIA)/jit_ppc_circle.cpp
 endif
 # Upstream Unix files reused unchanged.
 REUSED_SRCS = $(MACEMU)/Unix/extfs_unix.cpp $(MACEMU)/Unix/sys_unix.cpp
@@ -605,9 +624,11 @@ $(SHARED_OBJ):
 # two builds, which is how the list was drawn in the first place.
 # One fact about the image does reach the shared half on purpose: whether the
 # 68k engine carries the translator, which the boot menu offers or greys
-# (okapia_menu.cpp) in both engines' windows. Stated here rather than read
-# from ENGINE_DEFINES, which the shared half only sees by accident.
-SHARED_DEFINES = $(if $(filter 1,$(OKAPIA_JIT_ARM64)),-DOKAPIA_TRANSLATOR=1)
+# (okapia_menu.cpp) in both engines' windows, and whether the PowerPC engine
+# does, which the log's build line names (hal_circle.cpp). Stated here rather
+# than read from ENGINE_DEFINES, which the shared half only sees by accident.
+SHARED_DEFINES = $(if $(filter 1,$(OKAPIA_JIT_ARM64)),-DOKAPIA_TRANSLATOR=1) \
+                 $(if $(filter 1,$(OKAPIA_JIT_PPC)),-DOKAPIA_TRANSLATOR_PPC=1)
 
 $(SHARED_OBJ)/%.o: %.cpp | $(SHARED_OBJ) $(STR_IDS)
 	@printf '  CC    %s (shared)\n' "$(notdir $<)"

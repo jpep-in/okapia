@@ -939,6 +939,29 @@ harness's timing kernels (V1). Every other form goes through its handler from da
 
 ### Phase 2b — the board, once desktop Okapia boots 7.6.1 with the skeleton
 
+**Phase 2b progress (2026-11-28).** `ExecMemArena()` in `execmem_circle.cpp` as written below;
+`jit_arm64_host_alloc_code` calls it. `src/hosts/circle/jit_ppc_circle.cpp` is the translator's Circle host, in the
+PowerPC `PLATFORM_SRCS`: `jit_ppc_host_alloc_code` (the arena, its line with the free heap) and `jit_ppc_host_poll`
+(`CTimer::GetClockTicks()`, `powerpc_check_ticks()` once a millisecond); the poll lives there rather than in a
+`jit_ppc_okapia.cpp`, the desktop keeping the hosted default. `OKAPIA_JIT_PPC=1` in `src/kernel/Makefile`'s
+sheepshaver branch: `-DPPC_ENABLE_JIT_ARM64=1 -DJIT_PPC_OWN_MEMORY -DJIT_PPC_OWN_POLL`, the translator in kpx's
+`CPU_SRCS` and its directory on that engine's `VPATH`; `0027` unchanged (its `__builtin___clear_cache` is libgcc's
+`__clear_cache` on Circle, as `0012`'s). `OKAPIA_JIT_PPC_ENV="NAME=value ..."` reaches the translator's switches and
+test modes through `setenv` in `JitPpcPrepare()`, before `init_emul_ppc`. `jitppc` joined `TFirmwareStartup` and
+`FirmwareStartupSame`; an in-place restart logs the free heap; the build line says `jit-ppc`
+(`OKAPIA_TRANSLATOR_PPC`, the shared half's only knowledge of it). `make-pi-sd.sh`'s second kernel is the one with
+both switches. QEMU kernels: 3,263 KB image and 3,880 KB with `.bss` by default, 3,282 KB and 3,905 KB with
+`OKAPIA_JIT_PPC=1` (the translator's tables on the heap: 16 MB of code and about 14 MB of tables, claimed at
+`init_emul_ppc`), 3,326 KB and 4,013 KB with both. Under QEMU, 7.6.1 with `jitppc true` reaches the Finder and the
+card's startup application (OkapiaBench) runs, at `cpu_copy` after 300 s where the interpreter is still at
+`cpu_sieve` after 240 s; in the image with both translators, 7.5.5 with `jit true` to the Finder, Special → Restart,
+7.6.1 chosen in the boot menu: "Reusing the 280 MB block", the PowerPC translator at the 68k's arena address, no
+second claim (free heap 625,120 KB after the 68k's arena, 557,677 KB at its restart, 520,100 KB after the PowerPC
+translator's tables). Built with `OKAPIA_JIT_PPC_ENV="PPC_JIT_IRQ=500 PPC_JIT_FLUSH=20000"`, the translator reports
+both modes and the boot goes on as without them (42 flushes in 200 s). Not done yet: `JIT_PPC_SELFTEST`, `run-test.sh` for this engine (it needs the boot signal),
+five in-place restarts, Shut Down from translated code, and everything on the Pi 4. The boot menu's second box
+waits too.
+
 - **The arena in the shared half**: `ExecMemArena(size)` in `execmem_circle.cpp` holds one static block
   (`malloc(size + 64 KB)`, aligned to 64 KB, made executable once), returns the same pointer to every caller and
   refuses a larger size, as `MacRamClaim` does (`src/common/mac_ram_okapia.h:31-35`), and logs the free heap.

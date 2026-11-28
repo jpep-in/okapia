@@ -172,8 +172,18 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] Test modes: `PPC_JIT_PARANOID`, `PPC_JIT_POISON=flags,scratch,shadow`, `PPC_JIT_IRQ`, `PPC_JIT_FLUSH`,
         `PPC_JIT_MARK`; the harness equal under each, OkapiaBench's checks equal on 7.6.1 under each and on 8.6
         under `IRQ` and `FLUSH`; `PARANOID` saw no code changed unannounced in 7.6.1 (2026-11-28)
-  - [ ] The lockstep, the Circle host (`jit_ppc_circle.cpp`, Phase 2b), `jitppc` in the firmware's restart
-        comparison
+  - [x] `jitppc` in the firmware's restart comparison: a change at a PowerPC restart resets the board, as `cpuppc`
+        does (2026-11-28)
+  - [x] The Circle host (Phase 2b): kernel `OKAPIA_JIT_PPC=1`, `jit_ppc_circle.cpp` (code memory and the 1 kHz
+        seam by the clock), the 16 MB code arena shared with the 68k translator (`ExecMemArena()`,
+        `execmem_circle.cpp`); the switches and test modes through `OKAPIA_JIT_PPC_ENV`. Under QEMU, 7.6.1 reaches
+        the Finder with `jitppc true` and runs OkapiaBench further in the same time than the interpreter; in one
+        image with `OKAPIA_JIT_ARM64=1`, a 68k Macintosh with `jit true` restarted into 7.6.1 with `jitppc true`
+        hands its arena over, claimed once (2026-11-28)
+  - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
+        maintenance on real caches, free heap through restarts and the engine switch; `JIT_PPC_SELFTEST`,
+        `run-test.sh` for this engine and five in-place restarts under QEMU
+  - [ ] The lockstep
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)
