@@ -1,0 +1,91 @@
+kpx: let a build set the PowerPC switches
+
+SheepShaver/src/Unix/sysdeps.h defines PPC_DECODE_CACHE,
+PPC_FLIGHT_RECORDER, the PPC_PROFILE_* counters and the rest without
+asking whether they are already set. ppc-config.hpp guards each of them
+with #ifndef, but sysdeps.h comes first, so -DPPC_DECODE_CACHE=0 or
+-DPPC_FLIGHT_RECORDER=2 on the command line is overridden: by a
+"redefined" warning under GCC, silently under -w. The decode cache's
+size is a constant inside the class.
+
+Each switch in sysdeps.h is now guarded, and the decode cache's size is
+PPC_DECODE_CACHE_ENTRIES, documented and defaulted beside
+PPC_DECODE_CACHE in ppc-config.hpp. Every default is unchanged: a build
+that sets nothing compiles exactly as before.
+
+What it opens: a build without the decode cache to compare against, the
+flight recorder's full register level, the register-use profile, and a
+small decode cache that fills, all without editing a header.
+
+diff --git a/SheepShaver/src/Unix/sysdeps.h b/SheepShaver/src/Unix/sysdeps.h
+--- a/SheepShaver/src/Unix/sysdeps.h
++++ b/SheepShaver/src/Unix/sysdeps.h
+@@ -111,16 +111,32 @@
+ #else
+ # define ROM_IS_WRITE_PROTECTED 1
+ #endif
+-// Configure PowerPC emulator
++// Configure PowerPC emulator; a build may set any of these with -D
++#ifndef PPC_REENTRANT_JIT
+ #define PPC_REENTRANT_JIT 1
++#endif
++#ifndef PPC_CHECK_INTERRUPTS
+ #define PPC_CHECK_INTERRUPTS 1
++#endif
++#ifndef PPC_DECODE_CACHE
+ #define PPC_DECODE_CACHE 1
++#endif
++#ifndef PPC_FLIGHT_RECORDER
+ #define PPC_FLIGHT_RECORDER 1
++#endif
++#ifndef PPC_PROFILE_COMPILE_TIME
+ #define PPC_PROFILE_COMPILE_TIME 0
++#endif
++#ifndef PPC_PROFILE_GENERIC_CALLS
+ #define PPC_PROFILE_GENERIC_CALLS 0
++#endif
++#ifndef PPC_PROFILE_REGS_USE
+ #define PPC_PROFILE_REGS_USE 0
++#endif
++#ifndef KPX_MAX_CPUS
+ #define KPX_MAX_CPUS 1
+-#if ENABLE_DYNGEN
++#endif
++#if ENABLE_DYNGEN && !defined(PPC_ENABLE_JIT)
+ #define PPC_ENABLE_JIT 1
+ #endif
+ #if defined(__i386__) || defined(__x86_64__)
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-config.hpp
+@@ -83,6 +83,18 @@
+ 
+ 
+ /**
++ *	PPC_DECODE_CACHE_ENTRIES
++ *
++ *		Number of decoded instructions the decode cache holds before
++ *		it is flushed whole.
++ **/
++
++#ifndef PPC_DECODE_CACHE_ENTRIES
++#define PPC_DECODE_CACHE_ENTRIES 32768
++#endif
++
++
++/**
+  *	PPC_ENABLE_JIT
+  *
+  *		Define to 1 if dynamic translation is used. This requires
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -357,7 +357,7 @@
+ 
+ #if PPC_DECODE_CACHE
+ 	// Decode Cache
+-	static const uint32 DECODE_CACHE_MAX_ENTRIES = 32768;
++	static const uint32 DECODE_CACHE_MAX_ENTRIES = PPC_DECODE_CACHE_ENTRIES;
+ 	static const uint32 DECODE_CACHE_SIZE = DECODE_CACHE_MAX_ENTRIES * sizeof(block_info::decode_info);
+ 	block_info::decode_info * decode_cache;
+ 	block_info::decode_info * decode_cache_p;
