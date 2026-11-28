@@ -1,0 +1,109 @@
+mathlib: the fused forms round once, through fma()
+
+mathlib_fmadd computed ((long double)x * y) + z when long double is
+wider than double. On an AArch64 GCC target long double is binary128 in
+software: the product is exact, the sum rounds to binary128, the result
+rounds to double, two roundings and four library calls per fmadd. Where
+long double is double (Apple clang on arm64), the expression fused or
+not depending on -ffp-contract. Neither is the PowerPC's fmadd, which
+rounds once.
+
+fma() and fmaf() are that rounding, the same on every host, and a GCC
+or clang AArch64 target makes each one instruction. The single forms
+(fmadds, fmsubs, fnmadds, fnmsubs) computed in double and narrowed to
+float, a second rounding even with fma(): a sum just above a single
+midpoint becomes the midpoint and rounds to even. They now take fmaf()
+on their single operands, through ops of their own in the decode table.
+
+jit-test's vectors/extra.txt has both cases: (1+2^-27)^2 - (1+2^-26)
+gives 2^-54 only when fused, and (1+2^-12)^2 + 2^-60 in single precision
+gives 1+2^-11+2^-23, which double rounding turns into 1+2^-11.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/mathlib/mathlib.hpp b/SheepShaver/src/kpx_cpu/src/mathlib/mathlib.hpp
+--- a/SheepShaver/src/kpx_cpu/src/mathlib/mathlib.hpp
++++ b/SheepShaver/src/kpx_cpu/src/mathlib/mathlib.hpp
+@@ -91,37 +91,32 @@
+ #endif
+ 
+ // Floating-Point Multiply Add/Subtract functions
+-#if (SIZEOF_LONG_DOUBLE > SIZEOF_DOUBLE) && (SIZEOF_DOUBLE > SIZEOF_FLOAT)
+-// FIXME: this is wrong for underflow conditions
++// One rounding, as the PowerPC's fused forms: fma() computes x * y + z exactly
++// and rounds once. The former ((long double)x * y) + z rounded twice wherever
++// long double is wider than double (software binary128 on an AArch64 GCC
++// target), and fused or not depending on the compiler where it is not.
+ #ifndef mathlib_fmadd
+ static inline double mathlib_fmadd(double x, double y, double z)
+ {
+-	return ((long double)x * (long double)y) + z;
++	return fma(x, y, z);
+ }
+ static inline float mathlib_fmadd(float x, float y, float z)
+ {
+-	return ((double)x * (double)y) + z;
++	return fmaf(x, y, z);
+ }
+ #define mathlib_fmadd(x, y, z) (mathlib_fmadd)(x, y, z)
+ #endif
+ #ifndef mathlib_fmsub
+ static inline double mathlib_fmsub(double x, double y, double z)
+ {
+-	return ((long double)x * (long double)y) - z;
++	return fma(x, y, -z);
+ }
+ static inline float mathlib_fmsub(float x, float y, float z)
+ {
+-	return ((double)x * (double)y) - z;
++	return fmaf(x, y, -z);
+ }
+ #define mathlib_fmsub(x, y, z) (mathlib_fmsub)(x, y, z)
+ #endif
+-#endif
+-#ifndef mathlib_fmadd
+-#define mathlib_fmadd(x, y, z) (((x) * (y)) + (z))
+-#endif
+-#ifndef mathlib_fmsub
+-#define mathlib_fmsub(x, y, z) (((x) * (y)) - (z))
+-#endif
+ 
+ // 7.12.6.2  The exp2 functions
+ #ifdef HAVE_EXP2F
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp
+@@ -139,8 +139,12 @@
+ DEFINE_OP1(fneg, double, -x);
+ DEFINE_OP3(fnmadd, double, -mathlib_fmadd(x, y, z));
+ DEFINE_OP3(fnmsub, double, -mathlib_fmsub(x, y, z));
+-DEFINE_OP3(fnmadds, double, -(float)mathlib_fmadd(x, y, z));
+-DEFINE_OP3(fnmsubs, double, -(float)mathlib_fmsub(x, y, z));
++// The single forms round once, to single: computed in double and then narrowed,
++// a sum just above a single midpoint becomes the midpoint and rounds to even
++DEFINE_OP3(fmadds, double, mathlib_fmadd((float)x, (float)y, (float)z));
++DEFINE_OP3(fmsubs, double, mathlib_fmsub((float)x, (float)y, (float)z));
++DEFINE_OP3(fnmadds, double, -mathlib_fmadd((float)x, (float)y, (float)z));
++DEFINE_OP3(fnmsubs, double, -mathlib_fmsub((float)x, (float)y, (float)z));
+ DEFINE_OP2(fsub, double, x - y);
+ DEFINE_OP3(fsel, double, (x >= 0.0) ? y : z);
+ DEFINE_OP1(frim, double, floor(x));
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+@@ -411,7 +411,7 @@
+ 	  A_form, 63, 29, CFLOW_NORMAL
+ 	},
+ 	{ "fmadds",
+-	  EXECUTE_FP_ARITH(float, fmadd, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(float, fmadds, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FMADDS),
+ 	  A_form, 59, 29, CFLOW_NORMAL
+ 	},
+@@ -426,7 +426,7 @@
+ 	  A_form, 63, 28, CFLOW_NORMAL
+ 	},
+ 	{ "fmsubs",
+-	  EXECUTE_FP_ARITH(float, fmsub, RD, RA, RC, RB, RC_BIT_G, true),
++	  EXECUTE_FP_ARITH(float, fmsubs, RD, RA, RC, RB, RC_BIT_G, true),
+ 	  PPC_I(FMSUBS),
+ 	  A_form, 59, 28, CFLOW_NORMAL
+ 	},
