@@ -185,6 +185,10 @@ setting from `SPVolCtl` — see [Input](input.md).
         in-place restarts with the free heap unchanged (604,882 KB each) and Shut Down from translated code, clean
         (2026-11-28)
   - [x] The boot menu's "JIT (PowerPC only)" box (2026-11-28)
+  - [ ] Phase 3, coverage, in the order the interpreted-forms counter gives (`PPC_JIT_STATS`)
+        ([progress](../notes/research/jit-ppc.md#phase-3--coverage)):
+    - [x] The carry forms and every OE form of the add family: 7.6.1 3.71×, 8.6 3.98× the interpreter over
+          OkapiaBench (2.78× and 3.57× before) (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
