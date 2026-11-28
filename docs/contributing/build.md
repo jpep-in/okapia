@@ -213,7 +213,7 @@ applied is skipped.
 | macemu `0001` vm: let a port place the guest itself | lets a bare-metal port choose where SheepShaver's Mac memory, Low Memory and Kernel Data live ([PowerPC engine](../topics/engine-powerpc.md#memory-layout)) |
 | macemu `0002` glue: a port that does not trap can still compile | `sigsegv_handler()` no longer `#error`s without `HAVE_SIGSEGV_SKIP_INSTRUCTION` |
 | macemu `0003` video_blit: the 1-bit expanders ignore the palette | 1-bit screens use `ExpandMap` like the other depths |
-| macemu `0004` ppc-cpu: a seam for a port with no thread to spare | `powerpc_check_ticks()` every `ppc_check_ticks_quantum` instructions |
+| macemu `0004` ppc-cpu: a seam for a port with no thread to spare | `powerpc_check_ticks()` every `ppc_check_ticks_quantum` blocks in the decode-cache loop, instructions in the plain one |
 | macemu `0005` rsrc_patches: say whether the idle patch went in | `HasIdleTime()` |
 | macemu `0006` disk_generic: let a backend say its medium can be taken out | removable media and file size asked of the backend |
 | macemu `0007` memory: name the guest address before the host fault | `DIRECT_ADDRESSING_GUARD` |

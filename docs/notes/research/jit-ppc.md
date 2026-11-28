@@ -1,187 +1,1541 @@
 # A PowerPC JIT for Okapia
 
-> Study and plan of 2026-11-28, no code yet. Question: is there a PowerPC → AArch64 JIT for SheepShaver or
-> elsewhere worth taking, or should Okapia do for the PowerPC what it did for the 68k? Sources: `kpx_cpu` in
-> `external/macemu`, `rcarmo/macemu-jit` in `external/macemu-jit` (pinned `ba4a541`) and its published pages, the
-> 68k study ([68k JIT](jit-68k.md)), OkapiaBench's runs of 2026-11-27
+> Study and plan of 2026-11-28, revised the same day after a review against the code. Question: is there a
+> PowerPC → AArch64 JIT for SheepShaver or elsewhere worth taking, or should Okapia do for the PowerPC what it did
+> for the 68k? Sources: `kpx_cpu` in `external/macemu` (Okapia's patches applied), `rcarmo/macemu-jit` in
+> `external/macemu-jit` (pinned `ba4a541`) and its published pages, the 68k study ([68k JIT](jit-68k.md)), the 68k
+> translator (`patches/macemu/0012`) and the harness beside it in the macemu clone `MACEMU_CLONE` names
+> (`scripts/build-native-basilisk.sh:23`; branch `jit-aarch64`, `BasiliskII/jit-test/`: "the clone" below),
+> OkapiaBench's runs of 2026-11-27
 > ([Benchmarks](../../contributing/benchmarks.md#okapiabench-2-on-the-macbook-pro-m4-both-engines-2026-11-27)).
+> Below, `kpx_cpu/` is `external/macemu/SheepShaver/src/kpx_cpu/` and `SS/` is `external/macemu/SheepShaver/src/`.
 > Status boxes for this work live on the [PowerPC engine](../../topics/engine-powerpc.md#status) page.
 
 ## Verdict
 
-- **One PowerPC → AArch64 JIT exists for SheepShaver, and it does not pay yet**: `macemu-jit`'s, the only figure
-  it publishes is 1.889× *slower* than the interpreter, on a deliberately dispatch-heavy loop. Its design (short
-  blocks, no block-to-block chaining yet, its register cache flushed at every memory access) is the profile of the
-  same fork's 68k route, which gave parity on our Pi 4.
+- **One PowerPC → AArch64 JIT exists for SheepShaver, and it does not pay**: `macemu-jit`'s. Its only figure is
+  1.889× *slower* than the interpreter, on a loop of five integer instructions and a `bdnz` run outside Mac OS
+  ([result of 2026-08-02](https://github.com/rcarmo/macemu-jit/blob/master/SheepShaver/docs/AARCH64_JIT_BENCHMARK_RESULT_20260802.md)).
+  That is its ordinary speed, not an instrumented mode: the back edge returns to C and the register cache is off in
+  a block that holds a `bc`. It boots the Old World desktop and was never timed on work inside the guest.
 - **No other one can be grafted**: the PowerPC → AArch64 translators in production serve game consoles (Dolphin's
   for the GameCube and Wii) or a whole machine (QEMU's TCG); they are to be read, not taken.
-- **The route that paid for the 68k is the plan here**: a translator of our own beside the interpreter, shaped
-  like `patches/macemu/0012` — registers kept in host registers across blocks, long blocks chained directly,
-  loads and stores inline, everything it does not know left to the interpreter. `kpx_cpu` already has the
-  frame for it: a JIT path in its execute loop, a block cache and the cache invalidation of `icbi`, all
-  compiled out today because its only code generator is dyngen, which has no AArch64 target.
-- **First, measure**: build `macemu-jit`'s translator on our tree and time it with OkapiaBench (Phase 1), as the
-  68k route A was. Build our own only if it does not pay.
+- **Route A is read, not built.** `macemu-jit`'s translator uses a guest address as a host address
+  (`ppc-jit.cpp:49-50`, `:744`). Okapia banks Low Memory, Kernel Data and strays (`kpx_cpu/src/cpu/vm.hpp:207-232`),
+  so building it on our tree means rewriting its memory paths, dispatch and seam: the parts that decide speed. A
+  timing would measure our rewrite, not its design. Its limits are in its code:
+  - backward branches never chained (`ppc-jit.cpp:966-970`);
+  - the register cache refused in any block with a `bc` (`:3909`) and flushed before every guest-memory instruction
+    (`:789`, `ra_flush_all`).
+  The 68k route A gave parity for the same reasons
+  ([68k JIT](jit-68k.md#after-the-escalation-fix-2026-11-14-parity-not-a-gain)); route G skipped its step 0 and paid
+  ([Emu68](emu68.md#route-g-an-emu68-shaped-jit-for-okapia)).
+- **The route that paid for the 68k is the plan**: a translator of our own beside the interpreter, shaped like
+  `patches/macemu/0012` — registers pinned across blocks, the host's flags for one lazy CR field, blocks chained
+  directly, a return table and a budget, coherence by epoch and source compare, loads and stores inline through
+  Okapia's banked memory, and every form it does not know run by the interpreter's handler on the same register
+  file. `kpx_cpu`'s `PPC_ENABLE_JIT` frame is not that frame: it is typed for dyngen, its block cache allocates and
+  its loop calls no seam. The translator gets a loop and tables of its own, as 0012 has.
+- **The 68k translator was carried by its instruments as much as by its design**: a harness with no ROM, test
+  modes, counters that named what to translate next, A/B boots with checks, and the Pi the day the skeleton worked.
+  They are built first here, and kept ([Toolkit](#toolkit-and-verification)).
 
 ## Why it is worth it
 
 - **The interpreted PowerPC engine is the slowest thing Okapia runs.** On the MacBook Pro M4 (2026-11-27), the
   same System 7.6.1: CoreMark 16,174 iterations a second on the 68k engine translated, 1,483 interpreted, 1,465
   on the PowerPC engine; Embench 9,032, 585 and 744. On a Pi 4, Speedometer's CPU score is 2.96 for the PowerPC
-  engine against 6.84 for the interpreted 68k one, and 35.01 for the 68k translator
+  engine (rev2, relative to a Power Mac 6100/60) and 6.84 for the interpreted 68k one (rev2, relative to a Quadra
+  650): not one scale. The 68k translator scored 35.01 against 6.53 interpreted on the same board, 5.4×
   ([Benchmarks](../../contributing/benchmarks.md#summary)).
-- **A PowerPC translator also speeds up the 68k code of Mac OS**: the ROM's 68k emulator is itself PowerPC code.
-  OkapiaBench's `tb_traps` takes 7.7 s on the PowerPC engine against 0.19 s translated, and the 68k build of
-  OkapiaBench under Mac OS 8.6 runs CoreMark ten times slower than its PowerPC build (147 against 1,461).
-- **The PowerPC translates more simply than the 68k**: fixed 32-bit instructions, a load/store architecture,
-  no condition codes set by every instruction, and a FPU in IEEE double that the host's FPU computes directly,
-  where the 68881's extended precision forced softfloat calls (the 68k translator's FPU gain is 1.7×).
+- **A PowerPC translator also speeds up the 68k code of Mac OS**: the ROM's 68k emulator is PowerPC code, an
+  interpreter entered through a table of 8-byte entries once per 68k instruction (`SS/rom_patches.cpp:748`,
+  `kpx_cpu/sheepshaver_glue.cpp:589-592`). OkapiaBench's `tb_traps` takes 7.7 s on the PowerPC engine against 0.2 s
+  translated, and the 68k build of OkapiaBench under Mac OS 8.6 runs CoreMark ten times slower than its PowerPC
+  build (147 against 1,461).
+- **The PowerPC translates more simply than the 68k**: fixed 32-bit instructions, a load/store architecture, flags
+  set only by compares and record forms, and a FPU in IEEE double — host instructions plus FPRF, single narrowing
+  and a few conversion quirks, where the 68881 needed softfloat (the 68k translator's FPU gain is 1.7×).
+- **It teaches how Apple made its transition**: the ROM's 68k emulator, Mixed Mode and the DR emulator are read on
+  the way (Phase 1), and every design choice is written with the reading or the count that justified it.
 
 ## What exists
 
 | Project | Translates | Licence | For Okapia |
 |---|---|---|---|
-| `kpx_cpu` (kanjitalk755 SheepShaver) | PowerPC → host, through dyngen | GPL-2.0-or-later | dyngen for PowerPC, x86 and MIPS hosts only (`configure.ac:1595-1618`, [PowerPC engine](../../topics/engine-powerpc.md)); the JIT frame is reusable |
-| [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit) | PowerPC → AArch64, direct emission (`SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp`, 4,215 lines) | GPL-2.0-or-later | on by default there; boots the OldWorld desktop; 303 interpreter/JIT equivalence cases; one timing, 1.889× slower than the interpreter ([result of 2026-08-02](https://github.com/rcarmo/macemu-jit/blob/master/SheepShaver/docs/AARCH64_JIT_BENCHMARK_RESULT_20260802.md)); chaining listed as remaining work ([plan](https://github.com/rcarmo/macemu-jit/blob/master/SheepShaver/AARCH64_JIT_PLAN.md)). Last SheepShaver commit seen: 2026-08-03 |
-| Dolphin `JitArm64` | Gekko/Broadway (GameCube, Wii) → AArch64 | not checked | in production for the GameCube and Wii, with fastmem through host faults ([issue 13444](https://bugs.dolphin-emu.org/issues/13444)); tied to its console's processor and memory model. A source of design, not of code |
-| QEMU TCG (`qemu-system-ppc`) | the whole machine → any host | not checked | what UTM runs Mac OS 9 with on Apple silicon ([The Register](https://www.theregister.com/2023/09/29/utm_apple_hypervisor_foss_fest/)); a whole-machine emulator, far beyond a 4 MB kernel |
+| `kpx_cpu` (kanjitalk755 SheepShaver) | PowerPC → host, through dyngen | GPL-2.0-or-later | dyngen for PowerPC, x86 and MIPS hosts only (`SS/Unix/configure.ac:1595-1618`, [PowerPC engine](../../topics/engine-powerpc.md)). Its `PPC_ENABLE_JIT` frame is typed for dyngen (below); `ppc-translate.cpp` (1,618 lines) is a checklist of forms and of a block's shape |
+| [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit) | PowerPC → AArch64, direct emission (`SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/`, 4,637 lines, `ppc-jit.cpp` 4,215 of them) | the tree's `SheepShaver/COPYING` is GPLv2; the JIT files carry no notice (`ppc-jit.cpp:1-8`) | hooked into the decode-cache loop with a cache of its own, not into kpx's JIT frame; guest addresses used as host addresses (`ppc-jit.cpp:49-50`); forward chaining on by default (`:136-143`), backward branches back to C (`:966-970`); register cache refused in any block with a `bc` (`:3909`); `fmul`, the `fmadd` family and single-precision arithmetic declined (`:3466-3479`, `:3525-3566`); boots the Old World desktop; 303 equivalence cases; one timing, 1.889× slower than the interpreter. Last SheepShaver commit seen: 2026-08-03 |
+| Dolphin `JitArm64` | Gekko/Broadway (GameCube, Wii) → AArch64 | GPL-2.0-or-later (`COPYING`, `Jit.cpp:2`) | in production for the GameCube and Wii, with fastmem through host faults ([issue 13444](https://bugs.dolphin-emu.org/issues/13444)); tied to its console's processor and memory model. A source of design, not of code: read in Phase 1 |
+| Emu68 (`src/PPC_*.cpp`) | PowerPC → AArch64, bare metal on a Pi (8,256 lines, last changed 2026-11-10) | MPL-2.0 (`LICENSE`) | the same author's design as its 68k translator, on a PowerPC guest: `LRUCache`, `ReturnStack`, pinned `GPR`/`FPR` (`PPC_Translator.cpp:10-16`). The closest in host and constraints; read in Phase 1 |
+| PearPC (`src/cpu/cpu_jitc_aarch64/`) | PowerPC → AArch64 (18,700 lines, 2026-07), beside its x86 ones | GPL-2.0-or-later | a translator built for Mac OS workloads, with a flag liveness analysis (`ppc_liveness.h`); read in Phase 1 |
+| Cemu (`src/Cafe/HW/Espresso/Recompiler/`) | Espresso (a 750 descendant) → IML → x86-64 and AArch64 | MPL-2.0 | an intermediate form and a register allocator between PowerPC and the host; read in Phase 1 |
+| DingusPPC | a PowerPC interpreter in a Power Macintosh emulator | GPL-3.0 | a second reading of FPU and FPSCR semantics and of what the Mac ROMs expect, for the known answers |
+| QEMU TCG (`qemu-system-ppc`) | the whole machine → any host | not checked | what UTM runs Mac OS 9 with on Apple silicon ([The Register](https://www.theregister.com/2023/09/29/utm_apple_hypervisor_foss_fest/)); a whole-machine emulator, far beyond a lean kernel |
 | MAME's PowerPC recompiler | 6xx through its UML → backends | — | MAME has an ARM64 backend (`drcbearm64.cpp`); whether its PowerPC cores use it in production was not established |
 | RPCS3's PPU recompiler | the PS3's PowerPC, through LLVM | not checked | on arm64 since 2024 ([blog](https://rpcs3.net/blog/?p=2011)); another PowerPC (the Cell's), and LLVM |
 | Cemu's recompiler | Espresso (Wii U) | not checked | x86-64; an AArch64 backend was envisaged in 2023 ([PR 641](https://www.github.com/cemu-project/Cemu/pull/641)), none found |
 
-## What `kpx_cpu` already provides
+## What `kpx_cpu` provides
 
-- **A JIT path in the execute loop**, compiled when `PPC_ENABLE_JIT` (`ppc-config.hpp:92-93`, defined as
-  `ENABLE_DYNGEN`): find or `compile_block(pc())`, `codegen.execute(bi->entry_point)`, check `spcflags()` on exit,
-  `SPCFLAG_JIT_EXEC_RETURN` to force a new lookup after an invalidation (`ppc-cpu.cpp:587-620`). The reentrant
-  variant (`PPC_REENTRANT_JIT`) lets an `EMUL_OP` that calls back into PowerPC code run translated code too.
-- **The interpreter beside it**, with its decode cache (`ppc-cpu.cpp:622-`): blocks of pre-decoded instructions
-  ending at `CFLOW_END_BLOCK`, each entry an `execute` member function — what a translator calls for an
-  instruction it does not know.
-- **Cache coherence**: `icbi` accumulates a range and `isync` invalidates it (`ppc-execute.cpp:1251-1281`);
-  SheepShaver's `FlushCodeCache(start, end)` calls `invalidate_cache_range` (`sheepshaver_glue.cpp:729-732`).
-  A stale decode cache already cost a boot once ([PowerPC engine](../../topics/engine-powerpc.md#pitfalls)).
-- **SheepShaver's own opcodes** — `EMUL_OP`, `NATIVE_OP`, the return to emulation — reach
-  `sheepshaver_cpu::execute_sheep` (`sheepshaver_glue.cpp:253-276`): exits of a block, as `EmulOp` is in the 68k
-  translator.
-- **The register file** (`ppc-registers.hpp:229-233`): 32 GPRs, 32 FPRs, 32 vector registers, CR, XER, then LR,
-  CTR, FPSCR, VSCR, VRSAVE — the layout translated code reads and writes at fixed offsets.
-- **The seam** of `patches/macemu/0004`: `PPC_CHECK_TICKS` instructions between two calls of
-  `powerpc_check_ticks()`, the board's clock work. Translated code has no instruction count; it must spend a budget
-  as the 68k translator does.
-- **The processor it reports**: `PVR = 0x000c0000`, a 7400 with AltiVec (`src/common/sheepshaver/main_okapia.cpp:68`;
-  OkapiaBench reads `cput 0000010c`). Applications that test for AltiVec take their vector paths.
+Okapia builds it interpreted with `SS/Unix/sysdeps.h`: `PPC_REENTRANT_JIT`, `PPC_CHECK_INTERRUPTS`,
+`PPC_DECODE_CACHE` and `PPC_FLIGHT_RECORDER` at 1, `KPX_MAX_CPUS` 1, no dyngen. These are set without `#ifndef`
+guards (`SS/Unix/sysdeps.h:114-121`), so a `-D` cannot override them.
+
+- **A JIT path in the execute loop, typed for dyngen.** `PPC_ENABLE_JIT` is `ENABLE_DYNGEN` (`ppc-config.hpp:92-94`):
+  find or `compile_block(pc())`, `codegen.execute()`, `check_spcflags()`, `SPCFLAG_JIT_EXEC_RETURN` after an
+  invalidation (`ppc-cpu.cpp:587-620`). `powerpc_jit` derives from dyngen, `codegen_context_t` holds a
+  `powerpc_dyngen&`, and `compile1` and the `EMUL_OP` trampolines emit dyngen operations (`ppc-cpu.hpp:312-338`,
+  `kpx_cpu/sheepshaver_glue.cpp:283-465`, `:906-930`). 0004's seam is not in this loop. A translator of our own takes
+  a switch and a branch of its own in `execute()`, as 0012 sits beside `uae_cpu_2021`'s loop.
+- **The interpreter beside it**, with its decode cache (`ppc-cpu.cpp:622-726`). A handler is a plain function
+  `pf(cpu, opcode)` on the GNU ABI (`kpx_cpu/include/nvmemfun.hpp:43`, `:61-70`); handlers read and advance pc
+  themselves (`ppc-execute.cpp:57-60`, `:309-336`).
+- **A block cache that allocates and misses invalidations.** `lazy_allocator` does `new pool` while the guest runs
+  (`kpx_cpu/include/block-alloc.hpp:85-100`). A block's bounds are its last instruction and `execute()`'s argument
+  (`ppc-cpu.cpp:575`, `:677-679`), `intersect()` tests those two points (`ppc-blockinfo.hpp:78-82`), and `clear_range`
+  walks only the hash buckets of the range, whose hash wraps at 128 KB (`block-cache.hpp:30-49`, `:119-156`). The
+  whole cache is thrown away when 32,768 decoded instructions fill it (`ppc-cpu.cpp:668-674`).
+- **Nested runs in the slowest loop**: at `execute_depth > 1` the interpreter decodes every instruction, with no
+  cache (`ppc-cpu.cpp:585-587`, `:732-762`). Nested runs are `Execute68k` from an `EMUL_OP`, the nanokernel's
+  interrupt routine and `execute_macos_code` (`sheepshaver_glue.cpp:468-718`).
+- **Cache coherence**: `icbi` accumulates 32-byte lines into a range, flushed at a non-contiguous line, and `isync`
+  flushes it (`ppc-execute.cpp:1251-1283`); `FlushCodeCache` calls `invalidate_cache_range`
+  (`sheepshaver_glue.cpp:728-732`); Mac OS's `MakeExecutable` is patched to a native op (`SS/emul_op.cpp:261-266`),
+  and Okapia's flushes everything but the ROM (`src/common/sheepshaver/platform_bits_okapia.cpp:196-204`). A stale
+  decode cache already cost a boot once ([PowerPC engine](../../topics/engine-powerpc.md#pitfalls)).
+- **SheepShaver's own opcodes**, primary opcode 6, end a block (`CFLOW_JUMP|CFLOW_TRAP`): selector 0 `EMUL_RETURN`
+  (`QuitEmulator`), 1 `EXEC_RETURN`, 2 `EXEC_NATIVE` (pc = LR when FN is set), 3 and up `EMUL_OP`
+  (`sheepshaver_glue.cpp:194-211`, `:253-280`). `EMUL_OP` maps r8–r22 and r1 to the 68k registers and restores CR
+  masked (`:228-250`).
+- **The register file** (`ppc-registers.hpp:229-248`), in order: `gpr[32]`; `fpr[32]`; `vr[32]` (16 bytes each);
+  `cr` (packed `u32`); `xer` (four bytes: `so`, `ov`, `ca`, `byte_count`); `vscr`; `vrsave`; `fpscr`; `lr`; `ctr`;
+  `pc`; `spcflags`; `reserve_valid`; `reserve_addr`. `regs` is located at run time (`regs_ptr()`, `ppc-cpu.hpp:44-58`);
+  translated code takes offsets from `offsetof`, all within one `LDR`/`STR` immediate.
+- **Interrupts arrive between blocks, through the register file.** The tick calls `TriggerInterrupt()` from an IRQ
+  (`src/common/tick_okapia.cpp:185-191`). `check_spcflags` copies gpr, fpr, cr, fpscr, xer, lr, ctr and pc into
+  `HandleInterrupt`'s struct and back (`ppc-cpu.cpp:485-506`, `:515-523`). In `MODE_68K`, `HandleInterrupt` ORs a
+  Kernel Data word into CR, the bit the ROM's emulator polls; in `MODE_NATIVE` it runs the nanokernel nested
+  (`sheepshaver_glue.cpp:961-1046`). `spcflags`' `set()`/`clear()` are unlocked read-modify-writes in this build
+  (`kpx_cpu/src/cpu/spcflags.hpp:58-66`; `spin_lock` is empty without `HAVE_PTHREADS`, `SS/Unix/sysdeps.h:380-399`,
+  `src/common/sheepshaver/config.h:42-43`).
+- **No guest exception model**: no program, DSI, alignment or FP exception is raised (Phase 2).
+- **The seam** of `patches/macemu/0004`: `powerpc_check_ticks()` every `ppc_check_ticks_quantum` *blocks* in the
+  decode-cache loop (`ppc-cpu.cpp:704-709`), instructions only in the plain interpreter path (`:754-758`), the
+  quantum recalibrated to 1 kHz (`src/common/sheepshaver/cpu_ticks_okapia.cpp:88-113`). Translated code reaches it by
+  the clock.
+- **The time base**: `mftb` is `muldiv64(GetTicks_usec(), 25,000,000, 1e6)` (`ppc-execute.cpp:1219-1229`,
+  `src/common/sheepshaver/main_okapia.cpp:70`), the board's clock. No decrementer; unknown SPRs read 0
+  (`ppc-execute.cpp:1152-1195`).
+- **The FPU**: host doubles; single forms computed in double then narrowed; FPRF classified after every arithmetic
+  form while VE = 0 (`ppc-execute.cpp:488-535`); no sticky or exception bits (`PPC_ENABLE_FPU_EXCEPTIONS` 0,
+  `ppc-config.hpp:47-49`); RN put into the host's FPCR by `fesetround` (`ppc-execute.cpp:1067`, `:1095`, `:1124`).
+- **The processor it reports**: `PVR = 0x000c0000`, a 7400 with AltiVec (`main_okapia.cpp:68`; OkapiaBench reads
+  `cput 0000010c`), fixed: no preference changes it, here or upstream. The vector forms decode whatever PVR says
+  ([`cpuppc`](#the-guests-processor-cpuppc)).
+- **Tools already in the tree**: `test-powerpc.cpp` (2,242 lines), per-form generators
+  (`src/test/test-powerpc.cpp:1367-1851`),
+  a results file and `--jit` (`:2193-2227`), unusable as it is
+  ([PowerPC engine](../../topics/engine-powerpc.md#development-notes), 2026-09-04); `PPC_PROFILE_REGS_USE`
+  (`ppc-config.hpp:160-168`); a flight recorder (`SS/Unix/sysdeps.h:118`, `ppc-cpu.cpp:152-178`), unreliable as it is:
+  `logging` is never initialised (`ppc-cpu.cpp:144-150`), so whether `record_step` runs depends on what
+  `new sheepshaver_cpu()` (`sheepshaver_glue.cpp:854`) found in memory; `start_log()` sits under `#if 0`, and `dump_log`
+  is reached only from a SIGSEGV
+  handler Okapia never installs ([Phase 0](#phase-0--the-reference-and-the-instruments)).
 
 ## What the 68k translator leaves to reuse
 
-From [the translator](../../topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental):
+From [the translator](../../topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental), its patch and its
+history ([68k JIT](jit-68k.md), [Emu68](emu68.md#route-g-an-emu68-shaped-jit-for-okapia)).
 
-- **Circle's executable memory**: `execmem_circle.cpp` (16 MB of heap made executable once, claimed after the Mac RAM
-  block) is in the shared half; one engine runs at a time, so the arena can serve both — claimed **once**
-  ([Architecture](../../project/architecture.md#what-exists-once-and-what-exists-twice)).
-- **The block model**: direct branches between blocks, a return table for indirect transfers, a budget spent on
-  backward transfers that brings the loop back for interrupts and the seam.
-- **Coherence by epoch**: a flush raises an epoch; a block of an older epoch is compared with its source before
-  it runs again. Nothing is rewritten in translated code.
-- **What it does not know leaves the block**: the interpreter's handler, called from translated code.
-- **The measurements**: the gate on the Pi 4, Speedometer and OkapiaBench, sessions ended with Shut Down.
+**Design**
+
+- **Four rules from its first form** (`0012:641-659`): registers pinned while translated code runs (D0–D7 in
+  `w19`–`w26`, A0–A7 in `w8`–`w15`, loaded at entry and stored at exit, never around a block); the host's NZCV as
+  the condition codes; the interpreter's handler called on the same register file; direct branches between blocks.
+- **The loop around them**: a return table of 65,536 entries hashed with the address's upper half folded in
+  (`0012:944-953`); a budget spent on backward transfers and table jumps (`:1094-1113`); blocks of at most 64
+  instructions (`:2754`); exits patched into direct branches once their target exists.
+- **Coherence by epoch**: a flush raises an epoch, and a block of an older epoch is compared byte for byte with its
+  source before it runs again. Nothing is rewritten in translated code.
+- **FPU instructions as calls** through `call_thunk`, which keeps the pinned registers and the flags (`0012:898-917`).
+- **Its emitter**, `codegen_arm64.h` (502 lines, UAE4ARM's through `macemu-jit`). Its FP encoders stop at `FCVTAS`,
+  `FCVTZS X` and `FMSUB` (`codegen_arm64.h:472-490`).
+- **Its host interface**: two functions with hosted defaults (`JIT_ARM64_OWN_MEMORY`, `JIT_ARM64_OWN_POLL`; `MAP_JIT`,
+  `pthread_jit_write_protect_np` and `sys_icache_invalidate` around every emission and patched word,
+  `0012:727-741`, `:2711-2719`, `:3058-3086`), overridden on Circle by `jit_arm64_circle.cpp`.
+
+**Tools**
+
+- **A harness with no ROM** (`jit-test/README.md:20-31` on the clone): the core alone (`testcpu`), 756 vectors
+  through interpreter and translator, self-modifying cases with and without a flush, hand-written extras, a fuzzer
+  comparing registers, flags, memory and stack, timing kernels.
+- **Test modes**: `B2_JIT_POISON` enters every block said to ignore incoming flags with them inverted; `B2_JIT_IRQ=n`
+  raises an interrupt every n returns to the loop (`0012:3188-3194`); `JIT_ARM64_CODE_SIZE` shrinks the code buffer
+  (`:697-702`), with which OkapiaBench confirmed the fix of an overflow found in review eleven days after landing
+  ([68k engine](../../topics/engine-68k.md#status)).
+- **Counters**: exits by kind, loop entries by reason, the 30 most interpreted opcodes (`B2_JIT_STATS`,
+  `B2_JIT_HISTOGRAM`, `0012:3184-3187`, `:3255-3270`); in the trace build, each declined form once
+  (`JIT_ARM64_REPORT_DECLINES`, `src/kernel/Makefile:78-81`). The decline report is what showed ~250,000 interpreted
+  FPU instructions a second on the Pi ([68k engine](../../topics/engine-68k.md#development-notes), 2026-11-16).
+- **A/B boots**: `run.py` compares builds and settings with repeats, checks and medians
+  ([Benchmarks](../../contributing/benchmarks.md#okapiabench)); `run-test.sh` with `OKAPIA_EXTRA_PREFS='jit true'`.
+
+**Process**
+
+- Written in upstream Basilisk II on macOS, harness and benchmark first, before any Mac booted (`0012:48-52`).
+- On Circle the same day (`a6e93db`, 2026-11-15): a 93-line glue file, 17 Makefile lines, a QEMU boot,
+  `run-test.sh`, a Pi session ended with Shut Down.
+- Then the Pi's numbers chose the work: the FPU at 1.3× against 5.4× on CPU set off the softfloat work, and the
+  decline report chose `FMOVEM` and the immediates ([68k engine](../../topics/engine-68k.md#development-notes)).
+- Its Pitfalls: declined forms keyed by decoded form, never by a field two forms share; trace the guest before
+  bisecting the translator; QEMU overstates exits; a translator makes cache-clean code a requirement
+  ([68k engine](../../topics/engine-68k.md#pitfalls)).
+
+**Debts not to repeat**
+
+- It allocates while the Macintosh runs (`malloc` per block, `std::unordered_map`, `std::vector`) and claims its
+  tables at the first start ([68k engine](../../topics/engine-68k.md#pitfalls), `0012:3184-3205`).
+- Its counters and modes are read from the environment in hosted builds; no Circle file sets them for it (only route
+  A's `jit_circle.cpp:278-283` does), so they never ran on the board.
+- Its harness and its configure switch never left the clone: they are not in `patches/macemu/`, and the clone's
+  `jit_arm64.cpp` (2,288 lines, last commit 2026-11-15) already lags 0012's (2,646).
+- Its harness never checked a translated FPU form: the clone's translator predates them (no `fpu_jit` in its
+  `jit_arm64.cpp`), so 0012's FPU forms were judged by OkapiaBench and Speedometer alone, and its fuzzer has no FPU
+  family. A copy of its `testcpu` still passes on an M3 (2026-11-28): 756 of 756 vectors, and 1,943 fuzz cases
+  identical, none different, 57 skipped. `testppc` covers the FPU from its first FP form.
+- It is not the default until System 7.1, five restarts and `run-test.sh` on the Pi's card pass
+  ([Decisions](../../project/decisions.md#no-jit-by-default-two-experimental-ones)).
+
+**Executable memory is the 68k engine's today**: `execmem_circle.cpp` (shared half) only clears PXN for a range
+(`:43-70`). The 16 MB arena is claimed by `jit_arm64_host_alloc_code` in `jit_arm64_circle.cpp` (`:47-71`), which
+only the 68k half compiles (`src/kernel/Makefile:200-202`, under `#ifdef JIT_ARM64`). Moving it to the shared half is
+the first board step (Phase 2b).
 
 ## The plan
 
-Each phase ends with a measurement, and a phase that does not pay stops the plan.
+### How the work is steered
 
-### Phase 0 — the baseline and the cheap gains
+- **No phase gates the next.** The instruments are built before what they judge: the harness and the profile before
+  the first translated form, the counters with it, the A/B driver (`run.py`'s PowerPC boot mode) before the first V2,
+  earlier desktop comparisons (Phase 0's fix timings, `cpuppc`'s pair) being hand-started runs read with `run.py report`
+  ([The tools, in order](#the-tools-in-order)), because every phase uses them. The [verdict points](#verdict-points)
+  read them, and a reading redirects the work: what to
+  translate next, what to fix. The Pi's FPU 1.3× did that for the 68k
+  ([68k engine](../../topics/engine-68k.md#development-notes), 2026-11-15). The Pi 4 reading, against
+  [Decisions](../../project/decisions.md#no-jit-by-default-two-experimental-ones), decides whether the translator can
+  leave "experimental". A reading below the interpreter is a finding to explain in the code, as route A's parity
+  was, not an automatic stop.
+- **Correctness lands a change; speed is recorded** at every landing ([Acceptance](#acceptance)).
+- **Order of the work** (the commits themselves: [The tools, in order](#the-tools-in-order)):
+  1. The guards, then `testppc` with the interpreter alone, then `tests/host`, the `ENGINE_WRAPS` split, the PowerPC
+     trace build and `PPCEXTRA`, beside Phase 0: the fork's vectors, `test-powerpc`'s forms and a random stream, the
+     integer stream
+     (`check_ppc_core`) pinned as `check_fpu_core` pins the 68881 (`tests/host/check_fpu_core.cpp:1-24`). The
+     interpreter fixes land after them, each with its test; the FP stream (`check_ppc_fpu`) is pinned after the last
+     FP fix.
+  2. The skeleton (Phase 2), every form through its handler, passing (1) unchanged.
+  3. Forms, one commit per family, each with its vectors and a fuzz family (Phase 3).
+  4. Desktop boots and OkapiaBench through `run.py`.
+  5. Circle glue, `JIT_PPC_SELFTEST`, QEMU, `run-test.sh`.
+  6. The Pi 4; then forms again, in the order the counters give.
 
-- OkapiaBench on the Pi 4, PowerPC engine interpreted, Systems 7.6.1 and 8.6, three runs each: the reference every
-  later phase is compared with (the M4 runs exist).
-- `VM_CAN_ACCESS_UNALIGNED` for AArch64 Normal memory (`vm.hpp:27`): every 32-bit guest read is four byte reads
-  today, 24 % of an interpreted memory instruction's cost
-  ([PowerPC engine](../../topics/engine-powerpc.md#cpu-kpx_cpu-interpreted)). An interpreter change, and the
-  translator's loads rest on the same question.
-- `PVR` of a 750 against a 7400, OkapiaBench and Speedometer: what the vector paths cost under the interpreter.
-- Where Mac OS 8.6 spends its time: native PowerPC code, the ROM's 68k emulator, SheepShaver's own opcodes — a
-  count by program-counter range in a trace build, so that the translator is aimed at what runs.
+### Where it is written
 
-### Phase 1 — route A: `macemu-jit`'s translator, measured
+1. **Sources** in `external/macemu`'s working tree, `SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/`, behind
+   `PPC_ENABLE_JIT_ARM64`, exported to `patches/macemu/` at each milestone (the FPU series' workflow,
+   `0013`–`0015`). Its files take basenames found nowhere else on the kernel's `VPATH` (`ppc-jit-arm64.cpp`, not
+   `jit_arm64.cpp`; `src/kernel/Makefile:324-325`, `:489`).
+2. **First host: desktop Okapia, headless, on one Apple Silicon Mac**, named in every reading; every desktop reading
+   that is compared comes from that machine; Pi readings are compared on one Pi, one kernel, one card (V3). It has the
+   board's `kpx_cpu`, memory model and seam
+   ([Desktop](../../topics/desktop.md)). Checked on an
+   M3 (2026-11-28): the desktop builds in 15 s, and 7.6.1 with a Power Macintosh 9500 ROM reaches the Finder headless
+   less than 18 s after the engine starts, the seam at 1000 Hz. Its PowerPC objects build with `-std=gnu++14 -w`
+   under clang (`src/hosts/desktop/Makefile:173`), the kernel's with GCC, so the translator compiles under both, with
+   warnings on for its own files.
+3. **The core alone, no ROM needed** (`--rom` is optional and runs outside `tests/host`): the harness, first on macOS,
+   written in `external/macemu` beside the patched kpx and
+   exported. Not in the clone: it needs 0001's `VM_PORT_PLACES_GUEST`, and the clone is shallow, predates 0012 and
+   carries none of Okapia's SheepShaver patches.
+4. **Upstream SheepShaver second**, before the series is offered. The memory emitter has two forms from the start:
+   - flat: a constant `VMBaseDiff`, which is REAL addressing, or DIRECT with `NATMEM_OFFSET`
+     (`SS/MacOSX/config/config-macosx-aarch64.h:409`);
+   - banked: `VM_PORT_PLACES_GUEST`, one unsigned compare against `gGuestLow`/`gGuestSize` and the cold path
+     otherwise, which covers the zero page, Kernel Data and strays.
+   A `scripts/build-native-sheepshaver.sh` gives a native SheepShaver for the homogeneous comparison
+   ([Benchmarks](../../contributing/benchmarks.md#status)). Whether the Xcode project or `src/Unix`'s configure builds
+   on arm64 macOS is not established; `scripts/build-native-basilisk.sh:34` excludes SheepShaver.
+5. **Circle third**, as soon as the desktop boots (Phase 2b).
+6. **Behaviour-changing patches in a worktree of their own.** Other sessions build in this checkout. The guards and
+   `jit-test/` change nothing they compile; the interpreter fixes and a changed 0004 do. Those are developed in a
+   separate worktree (`git worktree add ../okapia-ppc-fixes`), whose `scripts/bootstrap.sh` fetches and patches its own
+   submodules; each fix is exported to that worktree's `patches/macemu/`, committed, and reaches this checkout's
+   `external/macemu` through `scripts/apply-patches.sh`.
 
-- Build its `ppc-jit.cpp` against our `kpx_cpu` (`OKAPIA_JIT_PPC=macemu`, a build switch like `OKAPIA_JIT=1`), on the
-  desktop first (`src/hosts/desktop`, Apple silicon), then the Pi 4.
-- OkapiaBench and Speedometer, translator against interpreter; every OkapiaBench check must be the
-  interpreter's.
-- **Decision**: CoreMark or Embench at least 2× the interpreter on the Pi 4 → finish this route (chaining is its
-  own remaining work); otherwise Phase 2. Its code remains a reference for the PowerPC forms it already translates
-  and their helpers.
+### Upstream form
 
-### Phase 2 — our own translator: the frame
+A series from the first export, `patches/macemu/0016` onward:
 
-- `OKAPIA_JIT_PPC=1` and a preference (`jitppc true`), off by default, beside the 68k translator's switches
-  ([Decisions](../../project/decisions.md#no-jit-by-default-two-experimental-ones)).
-- In `kpx_cpu`'s `PPC_ENABLE_JIT` path, our own code generator instead of dyngen: `compile_block` emits AArch64, the
-  block cache and `spcflags()` stay theirs. A patch in `patches/macemu/`, as `0012` is.
-- A block runs until a branch, or an instruction the translator does not know: that one is called through the
-  interpreter's handler and ends the block.
-- An equivalence harness on the host (`tests/host`): each translated instruction against the interpreter, on
-  random registers and memory, before any boot. `macemu-jit`'s 303 cases are a starting list.
-- First boot: System 7.6.1 then 8.6 under QEMU and the desktop, OkapiaBench's checks identical.
+1. The guards on kpx's switches (`0016`).
+2. The harness (`0017`), with `test-powerpc.cpp`'s record mode for non-PowerPC hosts
+   ([The harness](#the-harness-testppc)) in the same patch.
+3. The interpreter fixes (Phase 0), one patch each.
+4. The translator, behind `PPC_ENABLE_JIT_ARM64`, with a host interface of two functions and hosted defaults, as
+   0012: memory (`MAP_JIT` and `pthread_jit_write_protect_np`, compiled and patched on the engine thread) and the
+   poll. `codegen_arm64.h` is shared with BasiliskII by a symbolic link, as `SS/Unix` already shares files.
+5. `--enable-jit-arm64` in `SS/Unix/configure.ac`.
 
-### Phase 3 — integer code at speed
+New patches are numbered in landing order, since `apply-patches.sh` applies them in glob order. Only `0016` and `0017`
+are fixed here; the fixes take `0018` onward as they land, and the translator, `--enable-jit-arm64`, and the 68k's
+configure switch and `jit-test` each take the next free number when they land. A renumbering updates Phase 0, this
+section, The tools, in order, the Deliverables and build.md's patch table in the same change. 0004's rewrite replaces it
+in place (Phase 0).
 
-- **Registers**: the 68k pins its 16; the PowerPC has 32 GPRs against the 31 the host has, the state pointer and
-  temporaries included. Start with a block-local cache with write-back at exits, r1 (stack) kept in a register;
-  measure pinning more (r2, r3 to r12).
-- **Condition register**: CR0 computed lazily from the host's NZCV and XER's SO, the other fields packed in one host
-  register; XER's CA in a register.
-- **Loads and stores inline**: guest address plus the base, `LDR` then `REV` (big-endian, as in the 68k translator);
-  the guest frame buffer's placement checked first, since any access to Device memory must be alignment-safe
-  ([Display](../../topics/display.md)).
-- **Chaining**: direct branches between blocks, a table for `bclr`/`bcctr` (returns and indirect calls, CFM's
-  glue), the budget on backward branches and the seam reached through it.
-- `lwarx`/`stwcx.` as `LDXR`/`STXR` or a reservation kept in a register; `rlwinm`/`rlwimi` as `UBFM`/`BFM` for
-  contiguous masks; `isel` as `CSEL`; `dcbz` on 32 bytes.
-- **Gate**: OkapiaBench's `cpu_` and `emb_` and CoreMark on the Pi 4; the 68k translator's 10 to 16× on integer
-  tests is the order of magnitude to aim at.
+`patches/macemu/` is the source of truth. The clone's branch (`jit-ppc`) is rebuilt from it before anything is
+offered upstream; the 68k's configure switch and `jit-test` are exported to `patches/macemu/` the same way. Upstream
+reads its own `jit` key (`sheepshaver_glue.cpp:184-191`). `macemu-jit`'s translator is a reference, not a source.
+
+### Phase 0 — the reference and the instruments
+
+**Progress (2026-11-28).** Landed in this checkout, uncommitted: `0016` (guards), `0017` (`testppc`, `compare.py`,
+macemu-jit's 298 vectors, `extra.txt`, `selfmod.txt`, the random streams, `--spcflags-race`), `0018`–`0025`
+(the fixes below, plus three this work found: the vector state left uninitialised, `spcflags` updates lost between
+threads, `tw`/`twi` not decoded), `make -C tests/host check-ppc` with both digests pinned, the regeneration of
+`ppc-execute-impl.cpp` from both Makefiles, the recorder started and dumped from Okapia (`OKAPIA_PPC_FLIGHT`),
+`PPCEXTRA`, `ENGINE68K_WRAPS` with `scripts/check-wraps.sh`, `cpuppc`, and run.py's desktop-Okapia mode with
+`-DFAMILY`, `-DSHUTDOWN`, `ppcf` in OkapiaBench's header and `MISSING`. Each fix was red in `testppc` before it, and
+was developed in place rather than in a worktree: every one landed within minutes of being written. Findings on
+the way:
+- the kernel's `ppc-execute.o` made 16 soft-quad calls for the fused forms; it makes none after `0020`;
+- every `twi 4,r3,0` that OkapiaBench's PowerPC code executes went through `execute_illegal` (the flight recorder,
+  dumped at the first one, showed it is a null check after a cross-fragment call);
+- macemu-jit's `vec_*` vectors read vector registers kpx never wrote (their `vspltisw` words are not decoded), so
+  their results depended on what `operator new` returned until `0023`;
+- `--spcflags-race` lost about 8,000 of 4,000,000 updates on an M3 before `0024`;
+- `OKAPIA_TRACE=1` did bind the PowerPC half's `Sys_read`/`Sys_write` to the 68k's wrapper: `check-wraps.sh` refuses
+  that link now;
+- Mac OS 7.6.1 has no Gestalt `ppcf` (OkapiaBench prints `ppcf none`): on that System no software chooses a vector path
+  through it, whatever the PVR ([`cpuppc`](#the-guests-processor-cpuppc)). With `cpuppc 750` it boots, reads
+  `cput 00000108`, and OkapiaBench's checks are the 7400's;
+- a first version of `0021` took the decode loop's `entry`, which is `execute()`'s argument, for the block's start:
+  every block after the run's entry came out inverted and was never invalidated, and 7.6.1 ran into stale code at
+  once (the CPU at `0x7c`, tens of millions of illegal instructions). `testppc` passed, its entry being its first
+  word; the flight recorder hid it (twice the decoded entries, more whole flushes); bisecting the series on pristine
+  copies, then on variants of the patch, found it. `selfmod.txt` now has a block before `execute()`'s entry
+  (`ENTRY=`), and a desktop boot with OkapiaBench belongs to every change of the decode cache.
+
+Still open in this phase: the PowerPC trace build with the FP stream on the board (the digest equal to the
+desktop's), the profile, the recorder's freeze at the first stray (it needs `0001`'s lines in `vm.hpp`) and the
+desktop fault handler, and 0004's rewrite.
+
+- **`VM_CAN_ACCESS_UNALIGNED` dropped.** GCC 15 already compiles the byte-wise 32-bit accessor (`vm.hpp:109-123`) to
+  `LDR`+`REV` in the `lwz` handler and `REV`+`STR` in the `stw` one (objdump of `ppc-execute.o`; clang's `lwz` the
+  same; reproduced with a two-line C file at `-O2 -mcpu=cortex-a72`); the halfword forms are checked too. The 24 %
+  memory cost of 2026-09-04 is therefore not byte reads; the bank checks (`vm.hpp:207-232`) are the candidate, to be
+  measured by the profile. The [PowerPC engine](../../topics/engine-powerpc.md#cpu-kpx_cpu-interpreted) page is
+  corrected in the same change.
+- **`0016`, the guards**: `#ifndef` guards on the `PPC_*` switches (`SS/Unix/sysdeps.h:115-121`, `:124`) and on the
+  decode cache's size (`DECODE_CACHE_MAX_ENTRIES`, a `static const`, `ppc-cpu.hpp:360`): today
+  `-DPPC_FLIGHT_RECORDER=2` or `-DPPC_DECODE_CACHE=0` is overridden: with a `redefined` warning in the kernel's GCC
+  build, silently on the desktop, whose `PPCFLAGS` carry `-w` (`src/hosts/desktop/Makefile:173`). Then `0017`, the
+  harness
+  ([The tools, in order](#the-tools-in-order)).
+- **Interpreter fixes, `patches/macemu/0018…`** (after `0016` and `0017`), upstream candidates, one patch each, each
+  with its test and each timed apart (three interpreted OkapiaBench runs before and three after, desktop Okapia headless
+  on the first host, read with `run.py report`, one column per file, until its PowerPC boot mode gives `--repeat 3`,
+  `tools/okapiabench/run.py:21`), all before the FP stream is pinned:
+  - `mathlib_fmadd`/`fmsub` through `fma()`. Today they compute `((long double)x*y)+z`
+    (`kpx_cpu/src/mathlib/mathlib.hpp:93-117`) with `SIZEOF_LONG_DOUBLE` 16 for both hosts
+    (`src/common/sheepshaver/config.h:27`): software binary128 rounded twice on the Pi, 16 calls (8 `__multf3`,
+    4 `__addtf3`, 4 `__subtf3`) in the kernel's `ppc-execute.o`. Apple clang's `long double` is 8 bytes on
+    arm64 and it compiles the expression to one `fmadd` (10 fused instructions in the desktop's
+    `cpu_ppc-execute.o`): the desktop already rounds once. So two known answers in `check_ppc_fpu` decide it: one where
+    rounding x·y to double first differs from the fused result (red on the host, whose copy of mathlib `tests/host`
+    compiles `-ffp-contract=off`), and one whose exact x·y+z lies within 2⁻¹¹³ of a midpoint between two doubles (red on
+    the board, GCC's binary128 path); both run in `tests/host` and in the PowerPC trace build. A random stream almost
+    never reaches a binary128 double rounding, so the digest is not the fix's test. `fma()` is the PowerPC's single
+    rounding for `fmadd`/`fmsub`/`fnmadd`/`fnmsub`, the same on both hosts, and removes the soft-quad calls from every
+    interpreted `fmadd` on the Pi. The single forms compute in double and round to float (`ppc-decode.cpp:413-414`,
+    `ppc-operations.hpp:142-143`), twice even with `fma()`: they take `fmaf` on their single operands, with a known
+    answer where the two roundings differ.
+  - `fctiw` with RN = 0 rounds ties away from zero on AArch64 hosts (`op_frin` = `round()`,
+    `ppc-operations.hpp:147`, used at `ppc-execute.cpp:858-863`) because `mathlib_lrint` is defined for x86 hosts only.
+    Round half to even, as the architecture specifies.
+  - `mtfsb1` never sets its bit: `execute_mtfsb` clears it and leaves setting it to `record_fpscr`
+    (`ppc-execute.cpp:1107-1131`), whose body is compiled out (`:446-472`). `mtfsb1 30`/`31` cannot select a directed
+    rounding mode. Set the bit directly; how often Mac OS executes it is not established.
+  - Decode-cache invalidation that finds every block intersecting [start, end): blocks entered before the range,
+    blocks spanning it, blocks hashed in skipped buckets.
+  - `logging` initialised to false in `init_flight_recorder` (assigned only in `start_log`/`stop_log`,
+    `ppc-cpu.cpp:183`, `:189`; `ppc-cpu.hpp:220`), upstream. In the same patch, a way to use it. Nothing starts it (the
+    only
+    `start_log()` is under `#if 0`, `sheepshaver_glue.cpp:938-940`), nothing Okapia installs dumps it (`dump_log` is
+    called from a SIGSEGV handler Okapia never sets, `:835`), `ppc_cpu` and the glue's `dump_log` are file-static
+    (`:726`, `:741`), and at level 2 `dump_log` prints GPRs, LR, CTR, CR and XER but not the FPRs and FPSCR it
+    records (`ppc-cpu.cpp:211-221`, `:163-170`). The patch exports a start and a dump-to-path entry point, prints the
+    FPRs in hex and FPSCR, and has `execute_illegal` dump once, at its first report, before the `ignoreillegal` test
+    (`ppc-execute.cpp:59-66`; `ignoreillegal` defaults to true, `SS/prefs_items.cpp:100`, so `abort()` is not reached on
+    Okapia).
+  - `spcflags`' `set()`/`clear()` with `__atomic_fetch_or`/`__atomic_fetch_and` ([Risks](#risks)).
+- **Okapia's side of the recorder**, an Okapia commit after the `logging` patch. The kernel's `ENGINE_DEFINES` take
+  `-DPPC_FLIGHT_RECORDER=0` once `0016` allows it (`src/kernel/Makefile:135`; 512 KB of heap saved,
+  `ppc-cpu.hpp:145-159`); the desktop keeps level 1 and takes level 2 through `PPCEXTRA` (about 13 MB for 32,768
+  steps). Hosted, `OKAPIA_PPC_FLIGHT=1` starts it in `src/kernel/kernel_ppc.cpp` between `init_emul_ppc ()` and
+  `emul_ppc ()` (`:191-192`; the desktop compiles that file), so the boot is covered (`start_log()` flushes the decode
+  cache itself, `ppc-cpu.cpp:181-185`, and blocks decode again with `record_step`, `:651-656`). It dumps to
+  `ppc-flight.log` in the folder desktop Okapia runs on (the `--work-dir` copy when given, beside
+  `okapia-desktop.log`):
+  - from `QuitEmulator` before `exit_emul_ppc` (`src/common/sheepshaver/main_okapia.cpp:347`, `:365`) and from
+    `kernel_ppc.cpp` before its own `exit_emul_ppc ()` (`:194`);
+  - at the first stray: the cold branch of `vm.hpp` (`:224-227`) sets a flag that `do_record_step`
+    (`ppc-cpu.cpp:152`) tests, so the ring freezes on the 32,768 instructions up to the stray, and
+    `powerpc_check_ticks` (`src/common/sheepshaver/cpu_ticks_okapia.cpp:129`) dumps it; dumping there without the
+    freeze would lose the stray, since an interpreter past 33 MIPS overwrites the ring within a millisecond;
+  - from a `sigaction` handler for SIGSEGV, SIGBUS, SIGILL and SIGTRAP that `src/hosts/desktop/main_desktop.cpp`
+    installs when `OKAPIA_PPC_FLIGHT` is set or `jitppc` is on. `dump_log` uses `fopen`/`fprintf`, which are not
+    async-signal-safe (`ppc-cpu.cpp:193-236`), so the handler writes through a descriptor opened when the recorder
+    starts, formats into a static buffer, uses `write(2)` only, then restores `SIG_DFL` and raises again, so macOS's
+    crash report still follows. Under the translator it also writes the loop-return ring, the current block and the
+    pinned registers to the same file.
+
+  With the recorder off, the decode-cache loop pays nothing (the test happens at decode); the plain loop, which runs
+  every nested `execute()` (`ppc-cpu.cpp:587`), pays a load and a branch per instruction (`:740-742`).
+- **Outside the series: 0004 rewritten in place.** It says instructions where the decode-cache loop counts blocks, in
+  its message, its `ppc-config.hpp` hunk and its `ppc-cpu.hpp` hunk
+  (`patches/macemu/0004-ppc-cpu-a-seam-for-a-port-with-no-thread-to-spare.patch:15-21`, `:43`, `:114-120`); the
+  PowerPC engine page is corrected with it. A changed hunk makes `apply-patches.sh` refuse a tree that has the old one
+  applied. The new 0004 is developed in the worktree above; once exported, it replaces the old one in this
+  checkout's `external/macemu` in one step (`git -C external/macemu apply -R` with the old file, then
+  `scripts/apply-patches.sh`), and that commit's message gives those two commands and
+  `make -C src/kernel okapia-clean` for every other checkout.
+- **No separate baseline campaign.** An interpreted OkapiaBench on the Pi takes an hour or more
+  ([Benchmarks](../../contributing/benchmarks.md#okapiabench-2-on-the-macbook-pro-m4-both-engines-2026-11-27)) and goes
+  stale with the kernel. Every Pi reading compares the preference off and on, one kernel, one card. Checked once: a
+  translator build with the preference off equals a default build within noise.
+- **The PowerPC profile** ([Instruments](#instruments)) is this phase's one measurement, and it stays.
+- **The PVR 750/7400 experiment** becomes a preference in Phase 2 ([`cpuppc`](#the-guests-processor-cpuppc)), named
+  in every reading after it.
+- **Teaches**: where Mac OS 8.6 spends its time (native code, the ROM's 68k emulator, SheepShaver's opcodes, nested
+  runs), how often it flushes code and over what ranges, and what the interpreter gets wrong.
+
+### Phase 1 — readings
+
+- **Route A, read (2026-11-28).** Kept as data:
+  - its decline list and reasons, as a checklist of traps (`ppc-jit.cpp:3466-3479`, `:3525-3566`);
+  - its 303 vectors, as seeds, with expected values recomputed by our interpreter;
+  - the semantics it debugged: XER as four bytes, `bclrl` reading LR before writing it, `EXEC_NATIVE` setting pc
+    after the op;
+  - its `rom-harness`: real ROM blocks, registers seeded, all GPRs, CR, XER, LR, CTR and PC compared against a
+    subset interpreter, blocks with memory accesses skipped; five bugs found, CR logical forms as no-ops among them
+    (`external/macemu-jit/SheepShaver/rom-harness/README.md:1-14`, `:76-82`). The model for `testppc --rom`
+    ([Fixed cases](#fixed-cases)).
+  Its code is a reference, not a source: it is built around a memory model and a register cache we do not take.
+- **PowerPC JIT designs, read, not built**, one page in the form of [Emu68](emu68.md),
+  `docs/notes/research/ppc-jit-designs.md`, before Phase 2:
+  - Dolphin `JitArm64`: register cache, CR representation, FPRF and FPSCR, block linking, invalidation on `icbi`,
+    fast memory;
+    - Emu68's `src/PPC_*.cpp`: a PowerPC guest on the Pi, bare metal, built from the 68k translator's parts (its block
+    cache, return stack, pinned registers); the same questions, and what it borrowed from its 68k side;
+  - PearPC's `cpu_jitc_aarch64`: the only one built for Mac OS workloads; its register mapping, CR/XER, flag
+    liveness, MMU path and AltiVec;
+  - Cemu's IML: whether an intermediate form and an allocator pay for themselves against direct emission;
+  - dyngen's `ppc-translate.cpp`, in tree: block shape (spcflags at entry, `ppc-dyngen.cpp:57-67`; constant jumps
+    followed, `ppc-translate.cpp:45`, `:565-590`; PC sync, `:179-183`) and what it leaves to handlers.
+    All five are in `reference/` (`scripts/fetch-reference.sh`, cloned 2026-11-28: `emu68`, `dolphin`, `pearpc`,
+  `cemu`, `dingusppc`), read and never copied without checking each file's licence. Output: the four or five decisions
+  the skeleton takes, each with the reading behind it.
+- **Apple's 68k emulators**, `docs/notes/research/apple-68k-emulators.md`, before Phase 3:
+  - the ROM's 68k emulator as SheepShaver sees it: code at `ROMBase+0x460000`, dispatch table at `ROMBase+0x480000`
+    with 8 bytes per opcode (`SS/rom_patches.cpp:747-749`), "Emulator start" at `0x36f900` (`:1067`), the ROM's last
+    megabyte copied to `ROMBase+0x400000` (`:728`); its registers: r8–r22 = D0–A6, r1 = A7, r24 = 68k PC, r25 = SR's
+    high byte, r27 = the next extension word, r29 = the dispatch entry, r30 = the emulator's address, r31 =
+    EmulatorData (`sheepshaver_glue.cpp:232-246`, `:570-592`); which 68k it emulates, from the public documentation,
+    not assumed;
+  - how an instruction is dispatched, read from the profile and a trace of dispatch entries;
+  - Mixed Mode, and the interrupt path (`HandleInterrupt`, `sheepshaver_glue.cpp:961-1046`);
+  - the DR emulator (`jit68k`, Apple's 68k → PowerPC recompiler): upstream disabled it outright
+    (`PrefsFindBool("jit68k") && 0`, `SS/emul_op.cpp:298-299`), and why; what enabling it would take on Okapia
+    (remove `&& 0`; place `DR_EMULATOR_BASE` and `DR_CACHE_BASE`, `SS/include/cpu_emulation.h:32-35`, as banks;
+    check whether its generated code is announced); whether it compounds with a PowerPC translator.
+  Sources: public documentation first (Inside Macintosh: PowerPC System Software, on the 68k emulator and Mixed Mode),
+  then `reference/supermario`, read and never copied. SuperMario is a 1994 source, so a behaviour seen there is a
+  hypothesis for the Old World ROMs until a trace confirms it.
+- **Teaches**: how others represent CR, link blocks and reach memory for a PowerPC guest; how Apple ran 68k code on
+  the PowerPC.
+
+### Phase 2 — the skeleton, in its final shape
+
+Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
+(`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite
+every emitter, thunk and exit stub. The first commit holds:
+
+- the register map and four thunks: enter, exit to the loop, interpreter handler, C call (0012's shape,
+  `0012:802-917`);
+- CR held in `wCR` and materialised at every exit;
+- the flag-free memory path and its cold stub;
+- side exits, direct chaining, the inline `bclr`/`bcctr` lookup and the budget;
+- a loop of its own with the clock-paced poll;
+- epoch coherence and the per-instruction code-buffer bound;
+- tables and arena claimed at start;
+- exit, decline and interpreted-form counters, the test modes, the bisect switches with `PPC_JIT_LOCKSTEP`,
+  `PPC_JIT_PARANOID`, and on hosted builds the loop-return ring and the translator's part of the fault report
+  ([The tools, in order](#the-tools-in-order), item 6).
+
+Instruction set: `addi`, `add`, `rlwinm`, `cmp`, `b`, `bc`, `lwz`, `stw` and one SheepShaver opcode — enough for the
+harness's timing kernels (V1). Every other form goes through its handler from day one.
+
+#### Registers
+
+- **Pinned across blocks**: loaded once at entry, stored once at the exit to the loop and around interpreter
+  handlers, never around a block (0012's rule 1). `macemu-jit`'s cache is block-local and gives up on any block that
+  holds a `bc` (`ppc-jit.cpp:3905-3909`); Emu68 and 0012 pin ([Emu68](emu68.md#the-four-decisions)).
+- **Host budget**: `x0`–`x17` and `x19`–`x28`, 28 registers. `x18` is never used (Apple's platform register; one map
+  serves both hosts); `x29`/`x30` are the frame and the link. Fixed roles: `regs`, the memory base, the block bound,
+  the budget, CR (packed), CA, LR and CTR — eight, against the 68k's five (`0012:716-726`). With about five
+  temporaries, 14 to 16 guest GPRs remain, depending on whether CA shares CR's register and whether the block's low
+  bound is a `MOVZ` constant. Pinned registers are written only as W registers.
+- **Which ones is decided by a count.** `PPC_PROFILE_REGS_USE` counts every `gpr()` access (`ppc-cpu.hpp:60-74`); it
+  is extended to count per `XLM_RUN_MODE` and to count `fpr()` (`:111-114`), and printed in the five-second report
+  instead of the destructor (`ppc-cpu.cpp:428-440`). First choice: the registers `execute_68k` hands the ROM's
+  emulator (r1, r8–r22, r24, r25, r27, r29, r31, with r0, r23, r26, r28 and r30 set too,
+  `sheepshaver_glue.cpp:563-591`), revised by the count; compiled code by the PowerPC ABI wants r1, r2, r3–r12 and the
+  callee-saved registers from r31 down. If one map cannot serve both, the next step is a second map for the
+  emulator's code (`ROMBase+0x460000` onward) with a store/load stub on edges between the two regions.
+- **C calls**: guest registers in `x19`–`x28` survive. Those in `x5`–`x17` are saved with NZCV by one call thunk, as
+  0012's `call_thunk` saves A0–A7 (`0012:898-917`). A handler reads the register file from memory, so every dirty
+  pinned register is stored before it and reloaded after.
+- **FPRs**: a pinned subset in V registers, the rest in `regs`. `v8`–`v15` keep their low 64 bits across C calls
+  (AAPCS64); the call thunk saves the others that hold FPRs. On the board, Circle saves `q0`–`q31` on IRQ when built
+  with GCC 12 or later (`sysconfig.h:465-478`, `exceptionstub64.S:105-121`). AltiVec registers stay in memory.
+
+#### Condition register and XER
+
+- **CR in one host register**, `wCR`, in kpx's packed layout (`ppc-registers.hpp:30-104`). A `bc` on a bit that is
+  not lazy is one `TBZ`/`TBNZ` on bit 31−BI; `crand`/`cror`/`crxor`/`creqv` are `UBFX`/`EOR`/`BFI` on `wCR`; `crclr`
+  and `crset` one `BFC`/`ORR`; `mtcrf` is `AND`/`BIC`/`ORR` with `field2mask` (`ppc-cpu.cpp:284-295`), through a
+  temporary when the mask is not a logical immediate.
+- **One lazy field in NZCV**: the last field written by `cmp`/`cmpl`/`cmpi`/`cmpli`, `fcmpu`/`fcmpo` or a record
+  form, whatever its crfD (`ppc-execute.cpp:345-353`). Its kind is kept with it:
+  - signed compare: LT, GT, EQ;
+  - unsigned compare: LO, HI, EQ;
+  - FP compare: MI, GT, EQ, and VS for unordered, which kpx puts in the SO position (`:796-805`).
+  Record forms compute with the plain instruction, then `TST wD, wD`. `record_cr0` copies XER.SO at record time
+  (`ppc-cpu.hpp:121-124`), so materialisation reads the SO byte; an OE form or `mtxer` between record and use
+  materialises first.
+- **NZCV discipline**: while a field is lazy, nothing the translator emits for itself sets flags. The CTR decrement is
+  `SUB` + `CBZ`/`CBNZ`, never `SUBS` (kpx decrements CTR whatever the condition, `ppc-execute.cpp:315-326`); the memory
+  check is flag-free; carry forms take their 64-bit flag-free form; divide fix-ups use `CBZ`; the call thunk saves
+  NZCV.
+- **Materialised into `wCR`** at every exit, side exit, handler call and return to the loop, so a chained successor
+  always enters with CR complete. `regs.cr` is reloaded after `check_spcflags`, because `HandleInterrupt` ORs the 68k
+  interrupt bit into it (`sheepshaver_glue.cpp:978-983`, copied back at `ppc-cpu.cpp:515-523`), and after an
+  `EMUL_OP`, which restores CR masked (`sheepshaver_glue.cpp:240-243`).
+- **Liveness across exits** comes only when the exit counters show the cost, with a POISON mode that tests it.
+- **XER**: four bytes, and `set_ov` also sets SO (`ppc-registers.hpp:108-146`). CA lives in a host register as 0 or
+  1; SO, OV and the byte count stay in `regs`. OE forms go through the handler until the counter says otherwise.
+  `lswx`/`stswx`, `mtxer`, `mfxer` and `mcrxr` store CA before the call and reload it after.
+
+#### Loads and stores
+
+- **Okapia's routing is kept**: below `0x3000` to the zero page, the two Kernel Data windows to their array, anything
+  outside [`gGuestLow`, `gGuestLow + gGuestSize`) to a counted 4 KB stray page, the block otherwise
+  (`vm.hpp:207-232`). Dropping it would let a stray guest store reach host memory, the code arena included
+  (`jit_arm64_circle.cpp:40-45`); on a complete 7.6 boot the stray count stays at zero
+  ([PowerPC engine](../../topics/engine-powerpc.md#memory-layout)).
+- **Fast path, flag-free**: `ADD w0, wRA, #d` (or `wRB`) · `MOVZ w1, #0x1000, LSL #16` (`gGuestLow` is fixed at
+  `0x10000000`, `src/common/sheepshaver/mac_layout.cpp:22`; hoisted per block) · `SUB w1, w0, w1` ·
+  `SUB x2, x1, xSize` (negative iff the offset is below `gGuestSize`) · `TBZ x2, #63, cold` · `LDR wD, [xBase, x1]` ·
+  `REV wD, wD`. One bound is enough because the block starts above `0x3000` and ends below both Kernel Data windows;
+  `mac_layout.cpp:56-62` checks only `0x68ffe000`, so an init assertion adds `0x5fffe000`
+  (`SS/include/cpu_emulation.h:38`). Like `vm.hpp`, the check tests only the first byte's address.
+- **Cold path**: a stub emitted once, reached by `BL`, taking `w0` = EA and resuming the access at the host address
+  `vm.hpp` would give, in its order: zero page, the two Kernel Data windows, stray (count and first address). It uses
+  only `x16`/`x17`, keeps NZCV and calls no C, so no pinned register is spilled. Its hits are counted by bank. How hot
+  the zero page is under the 68k emulator is not established (the `XLM_*` words at `0x2800`–`0x285c`,
+  `SS/include/xlowmem.h:29-56`, are read by absolute `lwz` in ROM patches, `rom_patches.cpp:1121-1125`); if the counter
+  shows it hot, it becomes a second inline test, as the interpreter tests it first.
+- **The guest frame buffer lies inside the block** (`mac_layout.cpp:45`), in Normal memory: unaligned `LDR`/`STR` are
+  safe for every guest access. Only the output frame buffer is Device memory ([Display](../../topics/display.md)).
+- **Forms**: `lwbrx`/`lhbrx`/`stwbrx`/`sthbrx` are plain accesses without `REV`; `lha` = `LDRH`, `REV16`, `SXTH`;
+  `lfd` = `LDR X`, `REV X`, `FMOV D`; `lfs` = `LDR W`, `REV`, `FMOV S`, `FCVT D,S`; `stfd` = `FMOV X`, `REV X`, `STR`;
+  `stfs` extracts bits (Phase 4). `lmw`/`stmw` do one check over [ea, ea+4n), then one access per register into
+  pinned host registers; the handler runs if the check fails.
+
+#### Blocks and chaining
+
+- **A block** runs up to 64 instructions (`0012:2754`) and ends at an unconditional transfer: `b`; `bclr`/`bcctr`
+  with no condition; a SheepShaver opcode; `isync`, or an `icbi` that starts a new range and so may flush
+  (`ppc-execute.cpp:1262-1281`). A `bc` is a side exit, as 0012 translates `Bcc` (`0012:1767-1797`): taken, it goes to
+  a stub patched into a direct branch once the target exists; otherwise the block goes on. Block ends do not come from
+  kpx's cflow, which marks every branch as an end (`ppc-decode.cpp:188-206`). A branch to the block's own head is an
+  internal loop edge that spends the budget (`0012:655-659`).
+- **An unconditional `b` ends the block and chains** with one host `B`. Following it, as dyngen's
+  `FOLLOW_CONST_JUMPS` does (`ppc-translate.cpp:45`, `:565-590`), copies the target into every predecessor; not
+  following keeps each block one contiguous [start, end), which keeps invalidation exact.
+- **`bc` semantics**: CTR is decremented whatever the condition (`ppc-execute.cpp:315-326`); the `bclr`/`bcctr`
+  target is the register & ~3, read before LK writes LR, so `bclrl` jumps to the old LR (`:328-333`). An
+  `EXEC_NATIVE` with FN set continues at LR (`sheepshaver_glue.cpp:268-273`) and takes the same lookup.
+- **Indirect lookup** emitted inline at each site, like 0012's `emit_lut_jump` (`0012:1094-1113`), so the host's
+  predictor sees one `BR` per guest site; hashed on pc >> 2, with the high half folded in. The ROM's 68k emulator is
+  the indirect branch to serve first (Phase 3).
+- **The budget** is spent on backward transfers and table jumps, as in 0012; it bounds the time between two returns
+  to the loop, where interrupts and the seam are seen.
+- **Code-buffer bound per instruction**: room for the largest form and every exit still to come before each
+  instruction, as 0012 since 2026-11-26 (`0012:2881-2897`). The worst PowerPC cases are `lmw`/`stmw` from r0
+  (32 accesses) and `lswi` of 32 bytes.
+
+#### Calling the interpreter
+
+- **A handler** is called as `pf(cpu, opcode)`: kpx keeps word 0 of the member pointer on the GNU ABI
+  (`nvmemfun.hpp:43`, `:61-70`), and dyngen calls `ii->execute.ptr()` the same way (`ppc-translate.cpp:1512-1522`).
+  Before the call: pc stored (branch, sheep and illegal handlers read it), CR and FPRF materialised, CA, the dirty
+  pinned GPRs, LR, CTR and any FPR held in a V register stored. After: reloaded.
+- **After a handler, the block goes on** when the form is `CFLOW_NORMAL` and cannot flush, nest or set spcflags, as
+  dyngen does (`ppc-translate.cpp:1534-1555`); spcflags are tested after the call. It ends after `icbi` and `isync`,
+  which may invalidate the running block, after a SheepShaver opcode, which may nest or quit
+  (`sheepshaver_glue.cpp:253-280`), and after any handler that leaves spcflags non-empty. 0012 ends the block after
+  every handler (rule 3, `0012:651-654`); with every form a handler in the skeleton, that rule would make every block
+  one instruction. `PPC_JIT_BLOCK=1` keeps it reachable for bisection.
+- **A block that ends at a handler** (above) leaves the next instructions to the interpreter while they would end a
+  block too, keyed by the decoded `instr_info` entry (primary opcode plus XO), never by a field two forms share:
+  0012's FMOVEM pitfall. A `CFLOW_NORMAL` form left to the interpreter, vector forms included, is a handler call
+  inside the block, not a run in the interpreter.
+- **No guest exception model.** kpx raises no program, DSI, alignment or FP exception:
+  - `sc` is `execute_illegal` (`ppc-execute.cpp:985-993`);
+  - `tw`/`twi`, `mtmsr`, `isel`, `stfiwx` and `fsqrt` are not decoded and run `execute_illegal`, which prints and
+    skips while `ignoreillegal` is set (`:57-66`; default true, `SS/prefs_items.cpp:100`);
+  - `mfmsr` returns `0xf072` (`ppc-execute.cpp:1146-1150`); unknown SPRs read 0 and ignore writes (`:1152-1195`).
+  The translator calls `execute_illegal` for the same opcodes and needs no precise state beyond a handler call's.
+- **Nesting**: at `execute_depth > 1` the interpreter runs, until the profile says nesting matters.
+
+#### The seam, interrupts and `spcflags`
+
+- **A loop of its own** at depth 1: lookup, call, spcflags test, poll. kpx's JIT loop calls no seam
+  (`ppc-cpu.cpp:587-620`); 0004 added it to the two interpreter loops only.
+- **The poll by the clock**: `jit_ppc_host_poll` at every return runs the seam's work (input, Ethernet, clock, PRAM
+  watchdog, the five-second line) only when 1000 µs have passed by `CTimer::GetClockTicks`, as `jit_arm64_host_poll`
+  does (`jit_arm64_circle.cpp:81-91`). `powerpc_check_ticks` is split into `Recalibrate` and the work
+  (`cpu_ticks_okapia.cpp:88-113`, `:129-167`). With the translator on, the counted calls of the decode-cache loop and
+  `do_interpret` (`ppc-cpu.cpp:704-709`, `:754-758`) also go through the clock-gated poll and `Recalibrate` is
+  skipped: one clock for both drivers, and nested runs under an `EMUL_OP` are still served. Interpreter mode is
+  unchanged. Under the translator, the quantum in the five-second line is not a speed, as the 68k's `k opcodes` are
+  not.
+- **Everything on the emulation thread**, between blocks, never from the tick IRQ. Before any `check_spcflags`, every
+  guest register is in `regs`, and all are reloaded after (`interrupt_copy`, `ppc-cpu.cpp:485-506`).
+- **`spcflags` is reloaded from memory at every test**, never kept in a register across blocks: the tick sets it from
+  an IRQ on Circle and from another thread on the desktop (`tick_okapia.cpp:185-191`,
+  `src/hosts/desktop/board_desktop.cpp:240-256`).
+
+#### Coherence
+
+- **The contract is the decode cache's**: code changed without `icbi`/`isync`, `FlushCodeCache` or `MakeExecutable`
+  runs stale, as on hardware. The translator adds no requirement; that it adds none is inferred from 7.6 and 8.6
+  booting with the decode cache, not proven. `PPC_JIT_PARANOID` measures it ([Code that changes](#code-that-changes)).
+- **Epoch and source compare**, as 0012: a flush over translated code raises the epoch, and a block of an older epoch
+  is compared with its source before it runs again. `code_bits` (one bit per 64 bytes) keeps flushes over memory with
+  no translation free, which CFM's loads into fresh memory are.
+- **Fed by kpx's own hook**: `FlushCodeCache` already reaches `invalidate_cache_range` (`sheepshaver_glue.cpp:728-732`),
+  so no Okapia glue is needed, unlike the 68k's hook in `src/common/main_okapia.cpp:365-386`. Translated `icbi`/`isync`
+  keep the interpreter's decode cache coherent too, since declined blocks run from it.
+- **Every `OP_RESET` after the first** forgets all translations and raises the epoch; `OP_RESET` flushes nothing today
+  (`SS/emul_op.cpp:286-296`).
+- **ROM**: `MakeExecutable` skips it (`platform_bits_okapia.cpp:196-204`) and it is writable in direct addressing
+  (`SS/Unix/sysdeps.h:107-109`). Whether translations there are checked like RAM's or kept is decided in this phase
+  and written down with its vector.
+
+#### Tables and memory
+
+- **No allocation in the loop, from the first commit.** The translator's tables are claimed with the arena at its
+  first start. kpx's `block_cache` stays the interpreter's, since its `lazy_allocator` calls `new pool` as blocks are
+  made; preallocating its pools at `init_emul_ppc` is an upstream candidate.
+- **Sized before any code**:
+  - code arena: 16 MB, shared with the 68k translator (Phase 2b);
+  - block table: open addressing, a fixed number of entries;
+  - return table: direct-mapped, 65,536 × 16 B = 1 MB, as 0012;
+  - epoch slots;
+  - source copies in a bump arena, reset at every flush;
+  - an exit-site pool;
+  - `code_bits`: one bit per 64 B of the 32-bit space, 8 MB, as 0012 (`0012:2702-2703`).
+  When any one runs out, everything is flushed and the flush is counted. All are logged with the free heap, as
+  `src/kernel/kernel.cpp:573-577` does for the 68k after each restart.
+- **The kernel**: no size to aim at (AGENTS.md; [Decisions](../../project/decisions.md#kernel_max_size-of-16-mb),
+  2026-11-28). The build checks `_end` against the reservation and fails past it (`src/kernel/Makefile:689-697`).
+  The translator's growth of the image and `.bss` is stated with its reason; its tables live on the heap, never in
+  `.bss` (route A's were 4.86 MB of `.bss`, [68k JIT](jit-68k.md#routes)).
+
+#### Restarts and Shut Down
+
+- **Restart in place**: a PowerPC Restart resets the nanokernel inside the engine; `ether_reset()` at `OP_RESET` runs
+  the firmware and returns to the same Macintosh when the startup is unchanged
+  ([Startup and shutdown](../../topics/startup-and-shutdown.md#restart-from-mac-os),
+  `platform_bits_okapia.cpp:134-178`).
+  It runs inside an `EMUL_OP`, so the arena's write pointer is reset only at the next return to the loop at depth 1:
+  no translated frame may return into rewritten code.
+- **Shut Down** reaches `QuitEmulator` from a handler (`EMUL_RETURN`, `sheepshaver_glue.cpp:259-261`); `exit_emul_ppc`
+  deletes `ppc_cpu` before `XPRAMExit` and `DiskExit` (`src/common/sheepshaver/main_okapia.cpp:363-378`). The
+  translator's state is not a member destroyed with `ppc_cpu`; it frees and unmaps nothing, and no translated frame is
+  resumed: `halt()` and `reboot()` never return (on the desktop, `_exit` and `execv`,
+  `src/hosts/desktop/main_desktop.cpp:522-547`).
+
+#### Host side
+
+- **Hooks named for this translator**, `jit_ppc_host_alloc_code` and `jit_ppc_host_poll`, behind `JIT_PPC_OWN_MEMORY`
+  and `JIT_PPC_OWN_POLL`, never the 68k's names: the rename lists only the symbols the PowerPC half defines
+  (`src/kernel/Makefile:676-683`), so a reference to a 68k-only name binds to the 68k's definition on both hosts.
+- **`jit_ppc_host_poll`** lives in `src/common/sheepshaver/jit_ppc_okapia.cpp`, which the existing wildcards compile
+  into the PowerPC half on both hosts (`src/kernel/Makefile:219`, `src/hosts/desktop/Makefile:198`). On the desktop
+  every PowerPC definition becomes local after `ld -r -exported_symbol _OkapiaRunPowerPC` (`:213-216`), so a poll in
+  `board_desktop.cpp`, where the 68k's lives, could not reach `powerpc_check_ticks`.
+- **`jit_ppc_host_alloc_code`** lives in `src/hosts/circle/jit_ppc_circle.cpp`, added to the PowerPC `PLATFORM_SRCS`
+  (an explicit list, `src/kernel/Makefile:211-219`), and calls the shared `ExecMemArena()`. The desktop takes the
+  hosted `MAP_JIT` default; emission, patching and flushes happen only on the engine thread
+  (`main_desktop.cpp:943-947`), never on the tick's.
+- **Emitter rules**: ARMv8.0 encodings only (Circle compiles the Pi 4 kernel for `cortex-a72`,
+  `libs/circle/Rules.mk:111-112`), no LSE; every emission and patched branch between `write_begin` and `write_end`,
+  then the cache maintenance (`0012:727-741`, `:2711-2719`); never `SyncDataAndInstructionCache` per block
+  ([68k JIT](jit-68k.md#executable-memory-is-reachable)).
+- **The once-or-twice rule restated** in the same change: architecture.md and build.md say a symbol the PowerPC half
+  references cannot be defined in the shared half, yet `MacRamClaim` and `FwOutputClaim` are called that way
+  (`main_okapia.cpp:144`, `:387`). What renames is what the PowerPC half defines; what fails is the shared half calling
+  a name both engines define.
+
+#### Preference, switch and boot menu
+
+- **The upstream translator reads SheepShaver's own `jit`** (`sheepshaver_glue.cpp:184-191`); the series needs no
+  Okapia key.
+- **On the card, `jitppc`**, declared in `platform_prefs_items` outside `#ifdef SHEEPSHAVER`
+  (`src/common/prefs_okapia.cpp:57-118`; undeclared, it would be dropped, `:109-111`; why outside, under
+  [`cpuppc`](#the-guests-processor-cpuppc)). `kernel_ppc.cpp` copies it onto `jit` in the PowerPC engine's private copy
+  right
+  after `PrefsInit` (`src/kernel/kernel_ppc.cpp:77`). Without that copy the card's 68k `jit true`, which SheepShaver
+  also parses (`SS/prefs_items.cpp:58`), would turn the PowerPC translator on.
+- **The mode is fixed at `init_emul_ppc`.** `jitppc` joins `TFirmwareStartup` and `FirmwareStartupSame`
+  (`src/common/okapia_firmware.h:43-49`, `src/common/okapia_menu.cpp:1019-1038`), so a change at an in-place restart
+  resets the board; today it would be ignored in place.
+- **`OKAPIA_JIT_PPC=1`**, in the sheepshaver branch (`src/kernel/Makefile:120-135`): `-DPPC_ENABLE_JIT_ARM64
+  -DJIT_PPC_OWN_MEMORY -DJIT_PPC_OWN_POLL`, and with `OKAPIA_TRACE=1` `-DJIT_PPC_REPORT_DECLINES` (as `:78-81`). The
+  translator joins the kpx `CPU_SRCS` and its directory `VPATH`. It combines with `OKAPIA_JIT_ARM64=1` in one image,
+  one translator per engine; `okapia-clean` when switching (`:702-705`).
+- **Desktop**: `PPC_CPU` gets the same file, `PPCFLAGS` `-DPPC_ENABLE_JIT_ARM64 -DJIT_PPC_OWN_POLL`. It stays off by
+  default until OkapiaBench's checks equal the interpreter's, then is on for arm64, as the 68k's is
+  (`src/hosts/desktop/Makefile:61-70`).
+- **Boot menu**: `OKAPIA_TRANSLATOR_PPC` beside `OKAPIA_TRANSLATOR` in `SHARED_DEFINES` (`src/kernel/Makefile:598`)
+  and in the desktop's `CXXFLAGS` (`src/hosts/desktop/Makefile:68`); a second box, "JIT (PowerPC only)", in English
+  and French (`assets/strings.tsv:125-126`). Today the one box reads "JIT (68K only)"
+  ([Boot menu](../../topics/boot-menu.md)).
+- **`scripts/make-pi-sd.sh`**'s second kernel becomes a translator kernel built with both switches, `jit true` and
+  `jitppc true` in its preferences; the translators' log lines replace route A's `Arena: ` check (`:43-47`).
+
+#### The guest's processor, `cpuppc`
+
+- **Why here**: every reading from V2 on names the model it ran, so the key exists before the first one. It does not
+  depend on the translator and can land first.
+- **What the model changes, phase by phase**: in the interpreter a vector form is one dispatch and a scalar loop over
+  4 to 16 lanes (`ppc-execute.cpp:1379-1402`; kpx has no host SIMD), where a scalar path pays a dispatch per element,
+  so a 7400 may win. A vector form is `CFLOW_NORMAL`, so in translated code it is a handler call inside the block
+  ([Calling the interpreter](#calling-the-interpreter)), at the interpreter's cost less the dispatch: the translator
+  speeds a 750's scalar path and leaves a 7400's vector one where it was. Until Phases 3 and 4 translate the scalar
+  forms, integer and FP, both models run mostly through handler calls, so the pair that bears on Phase 5 is read after
+  Phase 4.
+- **What the readings can see**: OkapiaBench has no vector code yet (no `-maltivec`,
+  `tools/okapiabench/CMakeLists.txt:19-25`;
+  its QuickTime test is skipped on PowerPC, `apps.c:193-194`), nor has Speedometer 4, which predates AltiVec. Their
+  pairs show the System's own vector use only. Its `vec_` family
+  ([Phase 5](#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter)) will judge the
+  translation of vector forms; Phase 5's question still needs an application that has both paths, named
+  before Phase 4 ends ([Open questions](#open-questions)).
+- **One variable reaches the guest**: `PVR`, set once (`main_okapia.cpp:68`), feeds the nanokernel's processor
+  information (`SS/main.cpp:191`, `:205`, `:219`) and its cache and TLB table (`SS/rom_patches.cpp:787`; the 750 and
+  7400 rows are identical, `:836-845`, `:864-873`), the ROM's patched `mfpvr` sites through `XLM_PVR`
+  (`SS/main.cpp:230`, `SS/rom_patches.cpp:771-776`, `:943-964`), DriverServicesLib (`:1993-2005`), Gestalt's CPU type
+  (`:1826-1833`), the Name Registry's processor node, `cpu-version` and cache properties
+  (`SS/name_registry.cpp:107-157`,
+  `:159`, rebuilt at every `OP_NAME_REGISTRY`, `SS/emul_op.cpp:280-282`) and `mfspr PVR` (`ppc-execute.cpp:1164-1166`).
+  Every table has a 750 case (`SS/rom_patches.cpp:834`, `SS/name_registry.cpp:123`, `:233`); cache geometry, `dcbz`'s
+  32 bytes and the clocks do not change. Upstream fixes a 7400 on every emulated host (`SS/Unix/main_unix.cpp:424`),
+  with no preference: the key is Okapia's and needs no patch.
+- **What software reads**: an application chooses its vector path from Gestalt `ppcf`, bit 4
+  (`gestaltPowerPCHasVectorInstructions`; bit 1 announces `stfiwx`, bit 2 `fsqrt`,
+  `reference/supermario/patchset/Custer/5-universal-interfaces-3.4.1-excluding-assembly.patch:146436-146442`). Nothing
+  in SheepShaver writes that word, and `PatchROM` skips the ROM's own per-processor code (`SS/rom_patches.cpp:778-785`).
+  7.6.1 on the TNT ROM has no `ppcf` at all (OkapiaBench's header, 2026-11-28), so on it no software takes a vector path
+  through Gestalt and the pair measures nothing; 8.6 is unchecked. OkapiaBench's header prints `ppcf` beside `cput`
+  (`tools/okapiabench/okapiabench.c:98`); the same word says whether `stfiwx` is announced, which kpx does not decode
+  ([Calling the interpreter](#calling-the-interpreter)).
+- **With a New World ROM**, once one boots: SuperMario's start manager gives the ROM's 68k emulator an AltiVec buffer
+  when `ppcf` reports vector instructions (`reference/supermario/patchset/Custer/8-source.patch:27504`,
+  `:29381-29411`), so the model changes the hot path Phase 3 serves first. Both models to the Finder, and the
+  profile's PC classes compared.
+- **The key**: `cpuppc`, `TYPE_INT32`, 750 or 7400, default 7400 in `AddPlatformPrefsDefaults`
+  (`src/common/prefs_okapia.cpp:200`), which both engines run: `write_prefs` writes every declared `TYPE_INT32`
+  (`SS/prefs.cpp:448-476`), so without a default every save would write `cpuppc 0`. 7400 is what upstream reports and
+  what `main_okapia.cpp:66-68` chose. `kernel_ppc.cpp` sets `PVR` to `0x00080000` (upstream's 750 on BeOS,
+  `SS/BeOS/main_beos.cpp:290-291`) or `0x000c0000` before `InitAll` (`src/kernel/kernel_ppc.cpp:174`); the desktop
+  compiles the same file (`src/hosts/desktop/Makefile:162-164`). Any other value is logged and keeps the 7400.
+- **Declared outside `#ifdef SHEEPSHAVER`**, as `romppc` is (`src/common/prefs_okapia.cpp:108`): the firmware reads
+  and writes only its own list, the 68k engine's (`src/common/okapia_firmware.h:37-42`). Undeclared there, the key is
+  dropped at load with a warning (`SS/prefs.cpp:417-420`) and `FirmwareStartupRead` cannot compare it; the line
+  survives a save (`src/common/prefs_okapia.cpp:320-336`), but the firmware never sees its value. `jitppc` has the
+  same constraint.
+- **Read once per engine start**: the engine reads its preferences at its first entry
+  (`src/kernel/okapia_main_ppc.cpp:17-24`,
+  `src/kernel/kernel_ppc.cpp:77`), after the firmware has run in the 68k engine and saved the card
+  (`src/kernel/okapia_boot.cpp:19-33`; a desktop process starts the same way,
+  `src/hosts/desktop/main_desktop.cpp:487-492`).
+  An in-place restart redoes neither `PatchROM` nor the kernel data; only the Name Registry is rebuilt from `PVR`. So
+  `cpuppc` joins `TFirmwareStartup` and `FirmwareStartupSame`, as `jitppc` does: a change at a PowerPC restart resets
+  the board, or starts the process again on a desktop (`src/common/sheepshaver/platform_bits_okapia.cpp:150-176`). A
+  second entry into the engine without a reset ([PowerPC engine](../../topics/engine-powerpc.md#status)) must read it
+  again.
+- **Vector state blind to the model**: kpx builds every decoder entry unconditionally (`ppc-decode.cpp:1790-1801`), so a
+  750 still executes vector forms and `mfspr`/`mtspr VRSAVE` (`ppc-execute.cpp:1161`, `:1188`) where a real 750
+  raises a program exception. There is no MSR[VEC] (`mfmsr` is `0xf072`, `:1146-1150`; SRR1 the same,
+  `sheepshaver_glue.cpp:513`), so no vector-unavailable exception, and the host's interrupt path saves no vector
+  register (`sheepshaver_glue.cpp:468-525`). Under a 7400 the guest's vector state rests on that; under a 750 nothing
+  should touch it.
+- **A vector-unit count** in the PowerPC trace build, taken where the decode cache fills so the hot path pays nothing:
+  opcode-4 forms, the opcode-31 vector loads and stores, `dst`/`dstst`/`dss` (decoded as no-ops,
+  `ppc-decode.cpp:318-331`), `mfvscr`/`mtvscr`, `mfspr`/`mtspr` 256. Under a 750 it reads 0; anything else names
+  software that probes the unit or ignores Gestalt. The translator's interpreted-forms counter cannot say it: it
+  prints the top 30 and exists only with the translator.
+- **The harness**: `testppc` keeps the 7400 stub (`kpx_cpu/src/test/test-powerpc.cpp:201`); vector forms decode
+  whatever PVR says. A translated `mfspr PVR` may be an immediate, as dyngen's is (`ppc-translate.cpp:803-804`):
+  `PVR` is fixed before `InitAll`.
+- **On the card only**: the boot menu admits a setting that unblocks a machine that refuses to start
+  ([Boot menu](../../topics/boot-menu.md#what-earns-a-place-here)); a model earns a place there only if one is found
+  that stops a System from starting.
+- **Checked when it lands**: 7.6.1 and 8.6 to the Finder with each model, by screenshot; OkapiaBench's header reads
+  `cput 00000108` or `0000010c`, and `ppcf` with bit 4 clear or set, or says the System does not answer. `run.py` takes
+  the line once its PowerPC boot mode exists ([below](#runpy-for-the-powerpc-engine)), `"g3=cpuppc 750"`
+  (`run.py:9-13`); before that, desktop Okapia headless once per model and `run.py report` on the two files. Docs in
+  the same change: [Preferences](../../preferences.md), engine-powerpc.md (the processor reported).
+- **Teaches**: what the System's own vector use costs, from OkapiaBench and Speedometer; whether an application's
+  vector path is worth translating, from the one named for it.
+
+#### End of Phase 2
+
+- **On the desktop**: 7.6.1 and 8.6 to the Finder, judged by screenshot; OkapiaBench through `run.py`'s PowerPC boot
+  mode, every check equal to the interpreted run; the first V2 reading.
+- **Teaches**: what a dispatch, a handler call and a memory check cost on this host, read by V1 before any Mac, as
+  route G's step 1 was meant to ([Emu68](emu68.md#route-g-an-emu68-shaped-jit-for-okapia)); the PowerPC's register
+  pressure under Mac OS.
+
+### Phase 2b — the board, once desktop Okapia boots 7.6.1 with the skeleton
+
+- **The arena in the shared half**: `ExecMemArena(size)` in `execmem_circle.cpp` holds one static block
+  (`malloc(size + 64 KB)`, aligned to 64 KB, made executable once), returns the same pointer to every caller and
+  refuses a larger size, as `MacRamClaim` does (`src/common/mac_ram_okapia.h:31-35`), and logs the free heap.
+  `jit_arm64_host_alloc_code` becomes a call to it; the 68k's QEMU boot and `run-test.sh` are rerun after the move.
+  Handing it over is safe: 68k → PowerPC happens at the firmware after the 68k Macintosh returned
+  (`src/kernel/kernel.cpp:505-509`, `src/kernel/okapia_boot.cpp:31-34`), and once a PowerPC Macintosh has run the way
+  back is a board reset (`kernel_ppc.cpp:192-211`). A row joins
+  [Architecture](../../project/architecture.md#resources-taken-once-for-the-life-of-the-board): executable code arena,
+  `ExecMemArena()`, else a second 16 MB claim at every engine switch. Never `vm_acquire`: on Circle it falls back to
+  `calloc`, non-executable heap (`SS/CrossPlatform/vm_alloc.cpp:309`).
+- **`jit_ppc_circle.cpp`** and `OKAPIA_JIT_PPC=1` in the Makefile.
+- **Under QEMU**: 7.6.1 to the Finder with `jitppc true`, judged by screenshot; `run-test.sh` with a PowerPC image
+  ([Durability](#durability)); `JIT_PPC_SELFTEST` PASS; five in-place restarts driven through the monitor.
+- **On a Pi 4**: 7.6.1 and 8.6 to the Finder; OkapiaBench and Speedometer against the interpreter; the Mac's ticks
+  against the clock; free heap after the Mac RAM block, after the arena and at each restart; an engine switch 68k →
+  PowerPC with both translators on; every session ended with Shut Down. The first V3 reading.
+- **Teaches**: what neither QEMU nor the first host shows — cache maintenance on real caches after each emission and
+  patched
+  branch; whether both translators' tables fit a 1 GB board beside 256 MB of Mac RAM.
+
+### Phase 3 — coverage
+
+One commit per family, each with its vectors and fuzz family, in the order the interpreted-forms counter gives on the
+desktop and the Pi.
+
+#### Integer forms where AArch64 and kpx disagree
+
+- **`divw`/`divwu`**: for a zero divisor and for `0x80000000 / −1`, kpx gives rA >> 31 (signed) and 0 (unsigned), and
+  sets OV for the OE forms (`ppc-execute.hpp:172-192`); `SDIV` gives 0 and `0x80000000`. `divw` = `SDIV`, with `CBZ`
+  on the divisor and on divisor + 1 to an out-of-line fix-up that tests rA = `0x80000000`. `divwu` = `UDIV`. OE forms
+  through the handler.
+- **`slw`/`srw`/`sraw`** take six bits of rB (`andi<0x3f>`, `ppc-decode.cpp:853-870`): amounts 32–63 give 0, or all
+  sign bits for `sraw`, which then sets CA to the sign (`ppc-execute.cpp:254-297`). The W forms of `LSLV`/`LSRV`/`ASRV`
+  take the amount mod 32; use the X forms on the zero- or sign-extended source, then `MOV wD`.
+- **Rotates**: masks wrap when MB > ME and are all ones when MB = ME + 1 (`mask_operand::compute`,
+  `ppc-operands.hpp:349-360`). Every other mask is a rotated run of ones, so a 32-bit logical immediate. `rlwinm` =
+  `ROR` + `AND`, or one `UBFX`/`UBFIZ`/`LSL`/`LSR` when the mask lines up; `rlwnm` = `NEG` + `RORV` + `AND`; `rlwimi`
+  = `BFI`/`BFXIL` when the mask lines up, else `ROR`, `AND`, `AND` with ~mask, `ORR`.
+- **Multiplies**: `mulhw` = `SMULL` + `ASR #32`, `mulhwu` = `UMULL` + `LSR #32`, Rc testing the high word; for
+  `mullwo`, OV when the 64-bit product differs from its own `SXTW` (`ppc-execute.cpp:414-439`).
+- **Update forms** read rA as a register, r0 included (`ppc-decode.cpp:683-685`), and write rD before rA, so with
+  rA = rD, rA ends with the EA (`ppc-execute.cpp:568-584`); non-update forms read rA = 0 as 0
+  (`ppc-decode.cpp:678-680`).
+  `lmw`/`stmw` run up to r31; `lswi` wraps from r31 to r0, treats nb = 0 as 32 and zero-fills a partial last word
+  (`ppc-execute.cpp:592-620`, `:664-712`).
+
+#### Carry
+
+kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or + CA (`ppc-execute.cpp:104-118`,
+`:154-185`; `ppc-decode.cpp:1033-1054`): what `ADDS`/`ADCS`/`SUBS`/`SBCS` put in C, with no inversion as in 0012's
+68k C (`0012:646-650`).
+
+- With NZCV free: `addc` = `ADDS` + `CSET CS`; `addic` = `ADDS` from a temporary holding SIMM + `CSET` (`addic.` also
+  records CR0); `subfc` = `SUBS wD, wB, wA` + `CSET`; `subfic` = `SUBS wD, wImm, wA` + `CSET`. The forms that consume
+  CA first load C with `SUBS wzr, wCA, #1`: `adde` = `ADCS wD, wA, wB`; `addze` = `ADCS wD, wA, wzr`; `addme` =
+  `ADCS wD, wA, wM1` (a temporary holding −1); `subfe` = `SBCS wD, wB, wA`; `subfze` = `SBCS wD, wzr, wA`; `subfme` =
+  `SBCS wD, wM1, wA`; each ends with `CSET wCA, CS`.
+- With a CR field lazy in NZCV: a 64-bit `ADD` of the zero-extended operands, plus CA where consumed (`MVN` for a
+  complemented rA), CA = bit 32.
+- `srawi`/`sraw`: CA = the sign AND any 1 bit shifted out (`ppc-execute.cpp:254-297`).
+
+#### Reservation, cache lines, `isel`
+
+- **`lwarx`/`stwcx.`** keep the interpreter's reservation: `reserve_valid` and `reserve_addr` in `regs`
+  (`ppc-registers.hpp:241-248`). `lwarx` sets both; `stwcx.` stores only when the reservation is valid and the address
+  matches, clears it, and sets CR0 to EQ when it stored, plus XER.SO (`ppc-execute.cpp:745-779`). Interrupts
+  (`interrupt_copy`) and plain stores leave it alone. Not `LDXR`/`STXR`: the exclusive monitor is lost at every block
+  exit, interrupt and C call.
+- **`dcbz`** zeroes the 32 bytes at ea & ~31 (`ppc-execute.cpp:1289-1294`): the store check on the line, then two
+  `STP xzr, xzr`; never `DC ZVA`, whose block size belongs to the core.
+- **`sync`, `eieio` and the `dcb*` hints** emit nothing (`ppc-translate.cpp:1125-1138`).
+- **`isel`** does not exist here: not a 750/7400 instruction, and kpx does not decode it.
+
+#### The ROM's 68k emulator
+
+- **The indirect branch to serve first.** `execute_68k` enters the opcode table at table + opcode × 8
+  (`sheepshaver_glue.cpp:589-592`); the table pointer is read from `KernelData+0x1074` (`:574`). Whether that word
+  equals `LA_DispatchTable` (`ROMBase+0x480000`, `rom_patches.cpp:748`), and how a handler reaches the next entry
+  (`bctr` through r29 or CTR is inferred, not shown), is not established; the profile reports both.
+- **Lookup, two candidates, chosen by hit rate on `tb_traps`**: (a) the general table, sized and hashed for 65,536
+  targets at an 8-byte stride; (b) a direct-mapped side table of 65,536 host addresses (512 KB), indexed by
+  (target − table base) >> 3 with the base read from `KernelData+0x1074` at run time, filled as entries are translated
+  and cleared at `OP_RESET` and by any flush over the emulator's copy. That copy lies in the ROM area but outside
+  `MakeExecutable`'s exemption, which covers `ROM_SIZE` = `0x400000` only (`platform_bits_okapia.cpp:196-204`,
+  `SS/include/cpu_emulation.h:30-31`). Chains from entries into handlers obey the epoch check like every other chain.
+- **Per dispatch**: one budget unit, as 0012 spends one per table jump. A dispatch entry stays a two-instruction
+  block that chains to its handler's block; the handler is not copied once per opcode.
+
+#### `mftb`
+
+- Translated as a call through the call thunk to the same `get_tb_ticks()` the handler uses
+  (`ppc-execute.cpp:1219-1229`),
+  right on both hosts. Inlined on the board only if bit-identical: `CNTPCT_EL0` × 1,000,000 / `CNTFRQ_EL0` as Circle
+  computes it (`libs/circle/lib/timer.cpp:267-275`), then × 25. A finer count interleaved with interpreted reads would
+  make the time base step back. An inline read keeps `g_nTimebaseReads` counting (`platform_bits_okapia.cpp:51-59`),
+  this engine's proof that the guest runs (`tick_okapia.cpp:143-160`).
+
+#### SheepShaver opcodes
+
+- `EMUL_OP` and `EXEC_NATIVE` become calls inside the block once the counter shows them hot, as 0012 kept A-line
+  traps and `MOVE CCR` inside. Those that may nest stay exits in tail position, dyngen's reentrant rule
+  (`sheepshaver_glue.cpp:308-461`).
+
+- **Teaches**: which forms Mac OS runs; how the ROM's emulator dispatches and what a return table does for it.
 
 ### Phase 4 — the FPU
 
-- `fadd`, `fsub`, `fmul`, `fdiv`, `fmadd`/`fmsub` (`FMADD`, one rounding as on the PowerPC), `fabs`, `fneg`, `fmr`,
-  conversions, in the host's FPU when FPSCR selects round-to-nearest with no exception enabled; the interpreter's
-  handler otherwise.
-- FPSCR's sticky bits and `fres`/`frsqrte`: the interpreter's results are the reference (the guest saw `kpx_cpu`,
-  not a particular chip), through calls.
-- **Gate**: OkapiaBench's `fp_` and `app_raytrace`, checks equal to the interpreter's.
+- **No guard.** kpx sets no exception or sticky bits, and RN reaches the host's FPCR through `fesetround`, so host FP
+  instructions are right in every mode as long as nothing else writes FPCR: helpers must not, and Circle's IRQ stub
+  neither saves nor touches it (`exceptionstub64.S:96-122`). NI is never read (`ppc-bitfields.hpp:156`), so never
+  set FPCR.FZ.
+- **FPRF**: every arithmetic form decoded with FPSCR = true classifies its result while VE = 0
+  (`ppc-execute.cpp:523-525`, `:908-937`). Single forms (`fadds`, `fmadds`: `ppc-decode.cpp:373-376`, `:413-414`) and
+  `frsp` (`ppc-execute.cpp:970`) classify in float; `fnmadds`/`fnmsubs` in double (`ppc-decode.cpp:458-470`). Kept
+  lazy: the last result and its precision stay in a host register and are classified at block exits, before handler
+  calls, and at `mffs` and `mcrfs`. `fcmpu`/`fcmpo` write FPCC themselves (`ppc-execute.cpp:804`); Rc forms copy
+  FPSCR[0:3], not FPRF (`ppc-cpu.hpp:125-126`). dyngen drops FPRF (`ppc-translate.cpp:1336-1392`), not an option while
+  the interpreter is the reference.
+- **Single forms**: the D-register operation, then `FCVT S,D`, then `FCVT D,S`; never the S-register instruction on
+  narrowed inputs. `frsp` is `FCVT S,D` and back. `fnmadds`/`fnmsubs` are `-(float)fused`
+  (`ppc-operations.hpp:142-143`):
+  fused op, `FCVT S,D`, `FNEG`, `FCVT D,S`.
+- **Fused**, once the interpreter uses `fma()` (Phase 0): `fmadd` = `FMADD`; `fmsub` = `FNMSUB` (n·m − a);
+  `fnmadd`/`fnmsub` = the fused instruction then `FNEG`, matching `-mathlib_fmadd`/`-mathlib_fmsub`
+  (`ppc-operations.hpp:140-141`) — AArch64's `FNMADD`/`FMSUB` round the negated exact value (an ISA fact), which
+  differs in directed modes; `fmadds` = `FMADD` then the two `FCVT`s.
+- **`fctiw`/`fctiwz`**: NaN gives `0x80000000` where `FCVT` gives 0; in-range results are sign-extended into the FPR,
+  saturated results and NaN zero-extended (`ppc-execute.cpp:851-872`). `fctiwz` is inline: `FCVTZS W`, a NaN fix-up
+  and the two upper-word cases. `fctiw` with RN = 0 is `FCVTNS`, as the interpreter after Phase 0's
+  fix; other RN values read FPSCR.RN at run time or call the handler.
+- **`stfs`** extracts bits (truncating) except for exponents 874–896 (`ppc-execute.hpp:209-225`); `FCVT S,D` then
+  `STR` would round. `lfs` uses `FCVT D,S`, what kpx's `(double)float` compiles to on this host (`:199-206`).
+- **Other forms**: `fsel` = `FCMP #0.0` + `FCSEL GE`, kpx's result for NaN and −0 (`ppc-operations.hpp:145`); `fres`
+  and `frsqrte` compute 1/x and 1/sqrt(x) in float on the float-rounded input, not as estimates (`:155-156`).
+- **Emitter**: `FMADD`, `FNMSUB`, `FCSEL`, `FRINTX`, `FCVTNS` and `FCVTZS W` added to `codegen_arm64.h`.
+- **Teaches**: where PowerPC and AArch64 floating point differ — fused rounding, FPRF, conversions — and what
+  equality with an interpreter costs.
 
-### Phase 5 — AltiVec, if Phase 0 says it matters
+### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
-- NEON has 32 registers of 128 bits too; element order is the difficulty (big-endian lanes, `vperm` through `TBL`
-  with indices corrected).
-- Or report a 750 and leave AltiVec to the interpreter, if Phase 0 shows applications take a faster path for it.
+- **Whether to start**: the pair `cpuppc 750` and `7400` ([Phase 2](#the-guests-processor-cpuppc)), read after
+  Phase 4 on the application named for it, with OkapiaBench and Speedometer for the System's own vector use: whether
+  the scalar path, translated, matches the vector one at the interpreter's cost. If it does, the default may become a
+  750 (a decisions.md entry) and AltiVec stays with the interpreter.
+- **Layout**: kpx keeps vector words in PowerPC order, byte i at host byte i ^ 3 and halfword i at i ^ 1 (`ev_mixed`,
+  `ppc-operands.hpp:150-174`); `lvx` is four big-endian word reads at ea & ~15 (`ppc-execute.cpp:1314-1338`), so
+  `LDR Q` then `REV32` matches the handlers. Lane-wise arithmetic needs no remapping; `vperm` (EOR #3 on indices and
+  result positions), `vsldoi`, merges, packs, byte and halfword splats, `lvsl`/`lvsr` and element loads do.
+- **VSCR**: SAT is set by saturating forms (`ppc-execute.cpp:1393` and others); NEON reports saturation in FPSR.QC,
+  so it is copied. NJ is never read (`get_nj` unused): no FZ for vector FP.
+- **CR6**: vector Rc forms write it (`ppc-cpu.hpp:127-135`). Vector registers stay in `regs` in a first version, and
+  VR and VSCR join every comparison.
+- **OkapiaBench's `vec_` family**, written before this phase starts so that the interpreter's numbers exist first:
+  - **Gated as applications gate**: on Gestalt `ppcf` bit 4 (`gestaltPowerPCHasVectorInstructions`), never on `cput`
+    or the PVR. Without it, each `vec_` test writes `skipped (no AltiVec)`, so `run.py` does not read a missing line
+    as a crash; the header prints `ppcf` beside `cput` (`tools/okapiabench/okapiabench.c:98`). Under `cpuppc 750` the
+    family must read skipped, which checks that the System derives `ppcf` from the PVR. `-DVEC_FORCE` runs it
+    regardless, for the harness and the translator, since kpx executes vector forms whatever the PVR; such a build
+    crashes a real G3.
+  - **A scalar twin per test**, the same computation without vectors: the check is that both hash alike, so the test
+    carries its own verdict without a reference column, on the desktop and on the board; the ratio of their times is
+    what the translator gives, before and after this phase.
+  - **The forms this phase names as traps**: `vperm`, `vsldoi`, merges, packs and byte and halfword splats (the lane
+    renumbering above); the misaligned-load idiom `lvsl` + `lvx` + `vperm`; saturating adds (VSCR[SAT]);
+    `vmaddfp`/`vnmsubfp` and the estimates `vrefp`/`vrsqrtefp`; `vcmp*.` into CR6; `mfvscr`/`mtvscr` and VRSAVE.
+  - **Built in one file, `vec.c`**, with `-mcpu=7400 -maltivec -Wa,-maltivec`, so the scalar code cannot pick up
+    vector instructions. Checked with Retro68's GCC 16.1 (2026-11-28): it emits `vaddshs`, `lvsl`, `vperm` and
+    `vcmpequb.` from `vec_*` calls; its driver does not pass `-maltivec` to the assembler, which rejects the opcodes
+    without `-Wa,-maltivec`, and its install has no `altivec.h`, taken from GCC's sources
+    (`gcc/config/rs6000/altivec.h` in the Retro68 tree). Its leaf functions leave VRSAVE alone; whether Mac OS needs
+    VRSAVE kept (`-mvrsave`) for the vector registers to survive a task switch is checked on the interpreted engine
+    before the family judges any translator.
+  - It says whether the translation is right and fast, not whether real software gains from AltiVec: that stays the
+    application named in [Open questions](#open-questions).
+- **Teaches**: how AltiVec maps onto NEON, and whether Mac software's vector paths matter here.
 
-### Phase 6 — the board
+### Phase 6 — leaving experimental
 
-- Kernel size: the Pi 4 kernel with the 68k translator is 3,455 KB against a 4 MB budget (AGENTS.md); a second
-  translator must fit, or the budget be revisited with its cost cited.
-- No allocation in the emulation loop: block cache, code arena and tables carved at start.
-- The restarts: the arena and the caches of both engines across the fifth restart and an engine switch
-  ([Startup and shutdown](../../topics/startup-and-shutdown.md)).
-- Data safety: `scripts/run-test.sh` with the translator on, sessions ended with Shut Down.
+What the 68k translator still owes, owed here too
+([Decisions](../../project/decisions.md#no-jit-by-default-two-experimental-ones)): Speedometer CPU at least 2× the
+interpreter on the Pi 4; the durability tests green; Shut Down and five restarts in a row on the Pi; `run-test.sh` on
+the Pi card's images (run under QEMU, `scripts/run-test.sh:39`); no allocation while the Macintosh runs. For the
+PowerPC, a proposed addition to decisions.md in the same change: Mac OS 7.6.1 and 8.6, and a New World ROM boot.
+
+### Deliverables
+
+| Milestone | Code | Docs |
+|---|---|---|
+| Phase 0 | `0016` guards, `0017` harness, `0018…` interpreter fixes, each with its test; `testppc` interpreter-only, `check_ppc_core`, `check_ppc_fpu`; the recorder started and dumped (`OKAPIA_PPC_FLIGHT`; `kernel_ppc.cpp`, `main_okapia.cpp`, `sheepshaver/cpu_ticks_okapia.cpp`, `main_desktop.cpp`) and the kernel's `-DPPC_FLIGHT_RECORDER=0`; `testppc --trace` for the interpreter; 0004 rewritten in place; `PPCEXTRA`; `ENGINE_WRAPS` per engine; PowerPC trace build with the FP stream, and the profile | engine-powerpc.md (CPU section, seam counts blocks, `jit68k` disabled, status box); build.md (patch table, 0004's wording, `ENGINE_WRAPS` per engine, the PowerPC trace build); testing-and-debugging.md (`OKAPIA_PPC_FLIGHT`, `ppc-flight.log`); desktop.md (`PPCEXTRA`) |
+| Phase 1 | — | `ppc-jit-designs.md`, `apple-68k-emulators.md` |
+| Phase 2 | the translator patch; `OKAPIA_JIT_PPC=1` in the desktop Makefile (the kernel's lands with `jit_ppc_circle.cpp`, Phase 2b); the harness's translator side (`testppc` interpreter against translator, `--trace` under `PPC_JIT_BLOCK=1`) and `tests/host` running it on arm64 hosts; `jitppc`; `cpuppc` (independent of the translator, may land first) | engine-powerpc.md "The translator", Pitfalls, Development notes; preferences.md; AGENTS.md (settled decisions, Commands) |
+| Before the first V2 | `tools/okapiabench`: `-DFAMILY`, `-DSHUTDOWN`, the `io_` family, the verdict build; `run.py`: PowerPC boot mode, `MISSING`, files without `END` refused, `--compare` on checks, the OkapiaBench binary's hash beside every result, a `jitppc true` column refused without the translator's start line in `okapia-desktop.log` | benchmarks.md (OkapiaBench, `run.py`'s options) |
+| Phase 2b | `ExecMemArena()`; `jit_ppc_circle.cpp`; `run-test.sh` and `screenshot.sh` for the PowerPC; `scripts/bisect-jit-ppc.sh`; the boot signal; `JIT_PPC_SELFTEST` | engine-68k.md (arena moved); architecture.md (arena row, rename rule) and build.md's rename rule; startup-and-shutdown.md (flush at `OP_RESET`, Shut Down from a handler); testing-and-debugging.md (QEMU runs unpublished code, `run-test.sh` for the PowerPC) |
+| Boot menu | `OKAPIA_TRANSLATOR_PPC`; the second box in both languages | boot-menu.md; desktop.md (on by default on arm64 or not) |
+| Each Pi reading | — | benchmarks.md, a section per run; decisions.md, a third experimental translator under the same heading (six pages link its anchor) |
+
+### Verdict points
+
+- **V1** (the first host, harness): the timing kernels, interpreter against translator, median of five. A reading, no
+  Mac.
+- **V2** (the first host, desktop Okapia headless, through `run.py`'s PowerPC boot mode): `--repeat 3`, OkapiaBench 2 on
+  7.6.1
+  and 8.6, the preference off and on in one binary, each reading naming its `cpuppc`; after Phase 4, one pair 750
+  and 7400 with the translator on. Every check equals the interpreted run on the same host. Read:
+  CoreMark, Embench, the `cpu_`/`qd_`/`tb_` medians; for the ROM's 68k emulator, `tb_traps`, `tb_packbits` and the
+  68k-only build on 8.6 (CoreMark 147 on the M4, 2026-11-27).
+- **V3** (Pi 4, one kernel, one card, sessions ended with Shut Down): Speedometer 4 CPU (the 68k decision's metric),
+  three runs each way, each naming its `cpuppc`; an OkapiaBench `-DFAMILY=cpu_` build
+  ([OkapiaBench as the verdict](#okapiabench-as-the-verdict)); the tick count
+  against the clock, compared with the interpreter's on the same board; revision, frequency, temperature and System
+  recorded.
+- QEMU judges correctness only. Kernels and cards are measured from copies outside the tree, since other sessions
+  build in this checkout.
+
+### Acceptance
+
+- **Every commit that adds or changes a form**: `compare.py` on all vector files; `fuzz.py` on fixed seeds, and its
+  family under each POISON mode; `selfmod.txt`; the `check_ppc_core` and `check_ppc_fpu` digests unchanged unless the
+  commit is an interpreter fix, which says so; `testppc --rom "$OKAPIA_PPC_ROM"` with an Old World ROM, outside
+  `tests/host`, which cannot hold a ROM.
+- **Desktop boot**: 7.6.1 and 8.6 to the Finder by screenshot; OkapiaBench through `run.py`, checks equal to the
+  interpreter's with the same `cpuppc`, 750 as well as the default, and a clock lag no worse than the interpreter's on
+  the same host; the stray count no higher; the decline report read; one run each with `PPC_JIT_IRQ`, `PPC_JIT_FLUSH`
+  and a 128 KB arena.
+- **Circle**: a QEMU boot, `JIT_PPC_SELFTEST` PASS, `run-test.sh` with the PowerPC engine and its boot signal, Shut
+  Down; `gStrayCount` zero on a complete 7.6 boot with `jitppc true`, as without.
+- **Pi 4**: `JIT_PPC_SELFTEST` and the FP digest PASS; OkapiaBench and Speedometer; the seam's reported rate at the
+  rate the poll was given; restarts and the engine switch with free heap logged.
+
+## Toolkit and verification
+
+### The tools, in order
+
+Each serves several decisions, and none is a gate. Numbered by kind; they land 1, 2, 3, item 7's build half, 4, 5, 6, 8,
+then the rest of 7 and 9 (the paragraph after the list).
+
+1. `0016`: `#ifndef` guards on the `PPC_*` switches of `SS/Unix/sysdeps.h:115-121`, `:124`, and the decode cache's
+   size as a guarded define. Proof: `-dM -E` on `ppc-cpu.cpp` with `-DPPC_FLIGHT_RECORDER=2 -DPPC_DECODE_CACHE=0`
+   prints 1 and 1 before, 2 and 0 after.
+2. `0017`: `SheepShaver/jit-test/`, the twin of `BasiliskII/jit-test/`, written in `external/macemu` and exported:
+   `testppc` (with `--rom FILE [--pef FILE]`, [Fixed cases](#fixed-cases)),
+   `vectors/{macemu-jit,forms,extra,selfmod,kernels}.txt`, `compare.py`, `fuzz.py`. Interpreter only at first, the
+   decode-cache build against the cache-free one. Two interpreter builds that share a bug agree, so the first red case
+   is `check_ppc_fpu`'s `mtfsb1 31; mffs` (RN reads 0, the architecture gives 1).
+3. `tests/host`: a target that builds `testppc` against the patched `external/macemu` and runs `compare.py` and fixed
+   fuzz seeds, the translator on arm64 hosts and the interpreter elsewhere; `check_ppc_core`, the interpreter's
+   integer stream, pinned; `check_ppc_fpu`, the FP known answers, each added with its fix (4). Today `tests/host`
+   builds no `kpx_cpu` (`tests/host/Makefile:45`). This also gives the
+   tree the regression test the 68k translator still lacks.
+4. The interpreter fixes, `0018…`, each with its test: for an FP fix, a vector in (2) and a known answer in
+   `check_ppc_fpu`; for the decode cache, `selfmod.txt` against the cache-free build; for `spcflags`, the `LDXR`/`STXR`
+   loop read in the kernel's objects (`cortex-a72`, no LSE; the desktop's clang emits `LDSETAL`/`LDCLRAL` for the same
+   calls) ([Risks](#risks)); for `logging`, a `testppc` run with the recorder on
+   and off. The FP stream's digest is pinned after the last FP fix.
+5. Traces of interpreted runs: the flight recorder started and dumped (Phase 0), and `testppc --trace`, on the
+   principle of kpx's `PPC_EXECUTE_DUMP_STATE` (`ppc-config.hpp:112-119`, settable with `-D` today, which prints every
+   register after each instruction but the FPRs as `%02.5f`): FPRs and FPSCR in hex, from the interpreter, and from
+   the translator under `PPC_JIT_BLOCK=1` once the skeleton exists: two traces a failing vector diffs line by line.
+6. In the translator patch, from its first commit: the test modes, the bisect switches with the lockstep,
+   `PPC_JIT_PARANOID`, the counters, `JIT_PPC_REPORT_DECLINES`, and on hosted builds the translator's part of the
+   fault report ([Trace the guest first](#trace-the-guest-first)).
+7. `jit_ppc_circle.cpp` and a PowerPC trace build: modes set by `setenv` from build defines; `JIT_PPC_SELFTEST`, the
+   FP digest on the board, the counters in the seam's five-second line. kpx's own tables (`ppc-cpu.cpp:380-443`:
+   predecode count and time, generic calls, which need `use_jit`, `:409`, and register use), enabled by
+   `PPC_PROFILE_*` once `0016` guards them, print from `~powerpc_cpu`, which runs at Shut Down (`QuitEmulator` calls
+   `exit_emul_ppc`, `src/common/sheepshaver/main_okapia.cpp:364-365`, which deletes the CPU,
+   `sheepshaver_glue.cpp:902`), but through `printf`: to the serial port on Circle, and on the desktop lost unless
+   stdout is a terminal, since `halt()` ends in `_exit(3)` (`src/hosts/desktop/main_desktop.cpp:522-527`) and
+   `run.py` discards stdout. The counters belong in the five-second line; what a hosted build prints at exit goes
+   through `HostLog`. Two build fixes come with it:
+   - `OKAPIA_TRACE=1` passes the 68k's `Sys_read`/`Sys_write` wraps to the PowerPC partial link as well
+     (`src/kernel/Makefile:450-452`, `:672`), which defines no wrapper, and the rename keeps undefined `__wrap_` names
+     as they are (`:674-681`): the PowerPC half's disk calls would bind to the 68k's trace wrapper and its copy of
+     `Sys_read`. Seen in a toy partial link, to confirm with a real trace build. `ENGINE_WRAPS` is split per engine,
+     and the merge fails when `nm -u engine-ppc.o` lists a `__wrap_` symbol the PowerPC half does not define.
+   - The desktop Makefile has no extra-flags hook for the PowerPC objects (`src/hosts/desktop/Makefile:173-180`;
+     `PPCDEFS`, `:221-237`, is set per object): a
+     `PPCEXTRA` variable, so the profile and the recorder's level reach the first host without editing `PPCFLAGS`.
+8. `tools/okapiabench`: `-DFAMILY`, `-DSHUTDOWN`, an `io_` family, a verdict build, `ppcf` in the header, and before
+   Phase 5 the `vec_` family
+   ([Phase 5](#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter)); `run.py` boots
+   desktop Okapia,
+   shows a missing test as `MISSING`, refuses a file without `END`, and compares checks under `--compare`
+   ([OkapiaBench as the verdict](#okapiabench-as-the-verdict)).
+9. `scripts/`: `run-test.sh` and `screenshot.sh` for the PowerPC engine; `bisect-jit-ppc.sh`.
+
+Items 1–5 come before the first translated form, except item 5's translator trace, which lands with the skeleton.
+Item 7's build half (the `ENGINE_WRAPS` split, `PPCEXTRA`, the PowerPC trace build with the FP stream and the
+profile) comes before item 4: the `fmadd` fix is judged by the same digest on the desktop and the board, and the
+profile is Phase 0's measurement. `jit_ppc_circle.cpp`, `JIT_PPC_SELFTEST` and item 9 open Phase 2b, before its first
+QEMU boot; item 8 comes before the first V2.
+
+### Instruments
+
+- **PowerPC profile**, behind a define set through `PPCEXTRA` on the desktop, the first host, and through the trace
+  defines on Circle (a `TRACE_SRCS` twin for the PowerPC half: today `TRACE_SRCS` reaches only the 68k engine,
+  `src/kernel/Makefile:200-205`; the trace defines, `:449-473`, reach both engines' compiles, but no PowerPC-side file
+  reads them), sampled at the 1 kHz seam:
+  - PC class: the ROM's 68k emulator code from `ROMBase+0x460000` and its dispatch table from `+0x480000`
+    (`rom_patches.cpp:748-749`; the table's end, `+0x500000`, inferred from 65,536 entries of 8 bytes); other ROM;
+    RAM;
+  - `XLM_RUN_MODE`, `execute_depth`, and r24 (the 68k PC) while emulating.
+  Counted: decode-cache whole flushes, `invalidate_cache_range` calls and their range sizes, bank hits. It serves:
+  where 8.6 spends its time, the pinned set, the return table's size, the coherence policy, nesting, Phase 5. Host
+  time inside `EmulOp` is invisible to it; upstream's `EMUL_TIME_STATS` counters cover that.
+- **Translator counters**, from its first commit, in static storage, printed in the seam's five-second line when
+  `perfreport` is on (`cpu_ticks_okapia.cpp:146-165`) and at exit on hosted builds:
+  - exits by kind (budget, unlinked, table miss, stale, handler leave) and loop entries by reason (new, stale,
+    evicted), 0012's set (`0012:3255-3270`);
+  - interpreted forms by decoded entry, top 30; SheepShaver opcodes by selector;
+  - instructions at `execute_depth > 1`;
+  - cold memory-path hits by bank; `gStrayCount`; stores into the ROM range after boot;
+  - flushes by origin (`icbi`/`isync` ranges, `MakeExecutable` ranges, whole, for room) and revalidations;
+  - arena bytes in use.
+- **Decline report** in the trace build: each form left to the interpreter, printed once, the twin of
+  `JIT_ARM64_REPORT_DECLINES`.
+
+### The harness, `testppc`
+
+- **The core alone**: `ppc-cpu.cpp`, `ppc-decode.cpp`, `ppc-execute.cpp`, `mathlib/`, `vm_alloc.cpp` and the
+  translator, under a `powerpc_cpu` subclass. Stubs as `test-powerpc.cpp:197-222` names them (`PrefsFindBool`,
+  `GetTicks_usec` fixed so that `mftb` is deterministic, `HandleInterrupt`, `ROMBase`, `PVR`, `TimebaseSpeed`), plus
+  `powerpc_check_ticks`. Its own `config.h`, as the 68k harness has; `SS/Unix/sysdeps.h`'s `PPC_*` switches set with
+  `-D`, which `0016`, landed before it, allows.
+- **Okapia's memory model, not a flat one**: `VM_PORT_PLACES_GUEST`, with the harness's own `gZeroPage`,
+  `gKernelData`, `gStrayPage`, `gGuestLow`/`gGuestSize` and `VMBaseDiff`; guest RAM at `0x10000000` and the ROM after
+  it ([PowerPC engine](../../topics/engine-powerpc.md#memory-layout)). Code at RAM+`0x4000`, r1 at RAM's top −`0x4000`,
+  and an implicit `blr` to a sentinel: `macemu-jit`'s offsets (`sheepshaver_glue.cpp:1699-1720` there), so its
+  vectors run unchanged.
+- **Opcode 6 keeps SheepShaver's encoding**, which the translator must handle: selector 1 returns to the harness;
+  selector 2 runs a harness native op, with and without FN; the `EMUL_OP` range holds the harness's actions (a
+  nested `execute()` in `Execute68k`'s shape, `TriggerInterrupt`, `invalidate_cache_range`, a host call that reads
+  every register); selector 0 has one vector of its own.
+- **Compared after each vector**: every GPR; FPRs as bits; FPSCR with FPRF; the packed CR; XER's four bytes; LR; CTR;
+  PC; VSCR and VRs; `reserve_valid`/`reserve_addr`; a memory window; both banks; `gStrayCount`/`gStrayFirst`; and the
+  instructions retired, translated plus interpreted equal to the interpreter's count.
+- **Safety and reporting**: a watchdog for a vector that runs away, `sigsetjmp` on SIGSEGV/SIGBUS, as the 68k harness
+  does (`harness.cpp:35-36`, `:63-70` on the clone); `compare.py` prints how many vectors ran fully translated, partly,
+  or interpreted only (`compare.py:26-33`).
+- **`test-powerpc.cpp` is a source of cases, not the runner**: it compares only rD, XER and CR (`:990-995`) and writes
+  its results only under `NATIVE_POWERPC` (`:2203-2213`). `0017` gives it a record mode on other hosts
+  ([Upstream form](#upstream-form)) — the interpreter writes, `--jit` reads, `--jit` reaching `enable_jit` only under
+  `PPC_ENABLE_JIT` today
+  (`:2193-2197`).
+
+### What the harness compares against
+
+- **The interpreter after Phase 0's fixes**, which land before the first translated form
+  ([The tools, in order](#the-tools-in-order)). Where kpx still differs between hosts, the architecture is the
+  reference (`check_ppc_fpu`).
+- **Code changes are compared against a cache-free build** (`PPC_DECODE_CACHE 0`, the plain loop of
+  `ppc-cpu.cpp:732-760`), never against the decode cache; the decode-cache fix takes its test from that harness.
+- The integer stream (`check_ppc_core`) is pinned first. Each FP known answer lands with its fix, and the FP
+  stream's digest is pinned after the last FP fix, so no pinned digest records a known bug. A later interpreter fix
+  changes the digests once, in its own commit, and says so.
+
+### Fixed cases
+
+In the 68k harness's format, `name|words|optional GPR0-31 CR|optional memory`, plus an optional expected state (GPRs,
+FPRs as bits, FPSCR, CR, XER, memory) for the cases whose answer is written down rather than taken from the interpreter:
+the straddling accesses of `extra.txt` and the FP edges:
+
+- **`macemu-jit.txt`**: the fork's 298 ordered vectors and 5 regressions, extracted from its `jit-test/run.sh` by a
+  script (bash arrays). Hand-written integer, CR, branch and string sequences, with no register seeding. The fork
+  compared GPR0–31, CR, LR, CTR and XER only (`sheepshaver_glue.cpp:1898-1910` there) and ran each case as a whole
+  SheepShaver under Xvfb (`run.sh:81-131`); here they run in-process, the full state is compared, and their expected
+  values are not used. `mftb_basic` (`run.sh:445-452`) needs the fixed clock. No notice states the file's licence
+  (`run.sh:1-12`); it is settled as for the 68k file (`vectors/macemu-jit.txt:1` on the clone).
+- **`forms.txt`**, generated from `test-powerpc.cpp`'s operand sets (integer, rotate, compare, CR logical, VMX
+  arithmetic and loads: `:1367-1851`) crossed with its XER values (`gen_xer_values`, `:889`).
+- **`extra.txt`**, by hand, for what neither reaches:
+  - every load and store form, with update and indexed, at each bank's two edges: `0x2ffc`–`0x3003`; `0x5fffe000` and
+    `0x60000000` ±4; `0x68ffe000` and `0x69000000` ±4; `gGuestLow`−4 and `gGuestLow + gGuestSize`; the block's last
+    word. An access that straddles an edge is routed by its first byte (`vm.hpp:212-216`), so its expected result is
+    decided and written down, not taken from the interpreter;
+  - `lmw`/`stmw`/`lswi`/`lswx`/`stswx` with `byte_count`; `lwarx`/`stwcx.` with a matching and a mismatched
+    reservation; `bclr`/`bcctr` with LK; `mtcrf`/`mcrf`/`mcrxr`;
+  - `stfs` inside and outside exponents 874–896; `mffs`/`mtfsf`/`mtfsb`; every opcode-6 selector;
+  - integer edges: `divw` by 0 and `INT_MIN`/−1; shift amounts 31, 32 and 63; `rlwinm` with MB > ME and MB = ME + 1;
+    update forms with rA = rD and rA = 0; `lswi` with nb = 0 and register wrap.
+- **Real code, `testppc --rom FILE [--pef FILE]`**: every synthetic file above misses what compilers and Apple's
+  engineers actually wrote. On the model of `macemu-jit`'s `rom-harness` ([Phase 1](#phase-1--readings)): the ROM's
+  PowerPC code, the 68k emulator included (file offset `0x360000` of a 4 MB Old World ROM, which `PatchROM` copies to
+  `ROMBase+0x460000`, `SS/rom_patches.cpp:728-729`, `:749`), and optionally a System's PEF code, cut into
+  blocks; registers seeded, base registers pointed into the filled RAM window; kpx itself as the reference, not a
+  subset interpreter; blocks with memory accesses kept, which the `rom-harness` skips
+  (`external/macemu-jit/SheepShaver/rom-harness/README.md:11`). It needs a ROM, so it runs outside `tests/host`.
+- **`kernels.txt`**, timing loops: the fork's `ss-ppc-register-loop-v1` (`addi`, `add`, `xor`, `rlwinm`, `add`,
+  `bdnz`; `sheepshaver_glue.cpp:1642-1659` there); a load/store loop; a `blr` call/return loop; a `bctr` dispatch
+  through a table of 8-byte entries indexed by a halfword (`Execute68k`'s mechanics); an FP loop. They inform the
+  pinning and return-table choices without a boot.
+
+### Fuzzer
+
+`fuzz.py <seed> <count> [families]`:
+
+- random sequences drawn from kpx's decode table (`ppc-decode.cpp`);
+- base registers inside a RAM window filled with a fixed pattern, one access in eight at a bank edge;
+- integer operands from an edge list (0, 1, `0x7fff`, `0x8000`, `0x7fffffff`, `0x80000000`, `0xffffffff`…), as the
+  68k fuzzer's `EDGE` does (`fuzz.py:15-19` on the clone); CR, XER's SO/OV/CA and FPSCR's RN random;
+- FPRs from classes: ±0, ±∞, quiet and signalling NaN with payloads, double and single denormals, the
+  single-precision edges, the .5 and 2^31 ties for `fctiw`;
+- branches forward, or bounded loops (`bdnz` with a small CTR), so that side exits and lazy CR cross exits;
+- every FP family under each RN value 0–3: kpx is built without `-frounding-math` or `-ffp-contract`, so how the
+  compiler treated `-mathlib_fmadd` in directed modes is not established.
+
+On a difference, the sequence is rerun with one instruction per block (`PPC_JIT_BLOCK=1`), which names the first
+instruction whose state differs; the sequence is then shortened. Each family also runs under each POISON mode. The
+harness runs under ASan and UBSan, as the softfloat did ([68k engine](../../topics/engine-68k.md#development-notes)),
+and is shown to fail: a build switch that miscompiles one form on purpose must turn `compare.py` red. The fork's 68k
+harness once read a failed emulator as 0 ([68k JIT](jit-68k.md#macemu-jit-since-august)).
+
+### Code that changes
+
+`vectors/selfmod.txt`, compared against the cache-free build:
+
+- patched, then `dcbst`/`sync`/`icbi`/`isync`;
+- patched with no announcement: no reference here, both runs must only be repeatable;
+- two instructions swapped, then announced: an order-blind check once accepted stale code
+  ([68k JIT](jit-68k.md#macemu-jit-since-august));
+- `icbi` lines accumulated into one range (`ppc-execute.cpp:1259-1283`), including a line in the middle of a block that
+  starts before it, and a range over 128 KB;
+- `isync` inside the block being invalidated: the block must end there;
+- a block that is a single branch;
+- a harness op calling `invalidate_cache_range` over translated and untranslated ranges;
+- a store into the ROM range, with the expected result the Phase 2 decision gives.
+
+**In the guest**: `cpu_codegen` (`tools/okapiabench/cpu.c:335-363`) rewrites four words and calls
+`MakeDataExecutable` 300,000 times; its sum is the check. Whether `MakeDataExecutable` reaches SheepShaver's native op
+or issues `icbi`/`isync` is not established; the flush counters say.
+
+**Guest or translator?** Two interpreter builds bracket it: one whose decode cache never flushes whole, one that
+flushes every n blocks (both need the guarded size). Today the interpreter forgets everything whenever 32,768 decoded
+instructions fill (`ppc-cpu.cpp:668-674`), which hides an unannounced write that a 16 MB arena would expose. Once the
+invalidation fix has landed, a fault that also appears with the never-flushing interpreter is the guest's.
+
+**`PPC_JIT_PARANOID`**: every block entered from the loop is compared with its source, even when the epoch has not
+moved; the count and the first PCs of code changed without an announcement go to the log.
+
+### Test modes
+
+Environment variables on hosted builds; on Circle, `jit_ppc_circle.cpp` sets them with `setenv` from a build define,
+as `jit_circle.cpp:278-283` does for route A.
+
+- **`PPC_JIT_POISON=flags`**: blocks said to ignore incoming CR0, CR1, XER.CA or FPRF are entered with them garbage
+  (0012's `B2_JIT_POISON`, `0012:3188-3191`, `:3225-3226`); **`=scratch`**: `x0`–`x17` filled with a pattern after
+  every helper return; **`=shadow`**: while translated code runs, the in-memory copies of the pinned GPRs hold a
+  pattern, so a handler reached without a full write-back reads garbage.
+- **`PPC_JIT_IRQ=n`**: `SetInterruptFlag(INTFLAG_VIA)` and `TriggerInterrupt()`, as the tick does, every n returns to
+  the loop, so a fault tied to where an interrupt lands repeats.
+- **`PPC_JIT_FLUSH=n`**: every translation forgotten every n returns.
+- **`PPC_JIT_CODE_SIZE`**: a 128 KB arena that fills (0012's `JIT_ARM64_CODE_SIZE`).
+- **`PPC_JIT_LUT_BITS=0`**: a one-entry return table, so every lookup collides.
+
+Harness cases only these modes reach: a loop spinning on the CR bit `HandleInterrupt` ORs in `MODE_68K`, which must
+end (the budget brings the loop back, CR is in memory at every return); a nested `execute()` whose inner run fills a
+small arena, from which the outer frame must leave, never return into rewritten code; two blocks colliding in the
+return table, one in RAM and one in ROM.
+
+### Bisect switches
+
+Delivered like the test modes; build defines on Circle. Most are branches the translator needs anyway.
+
+- **`PPC_JIT_HELPERS=1`**: every instruction through its handler — the skeleton, kept. A fault that survives it
+  belongs to the frame (exits, chaining, table, epoch, seam, interrupts); one that disappears belongs to a form.
+- **`PPC_JIT_BLOCK=n`**: at most n instructions per block.
+- **`PPC_JIT_CHAIN=0`**, **`PPC_JIT_LUT=0`**, **`PPC_JIT_PIN=0`** (every guest register written back after every
+  instruction), **`PPC_JIT_MEM=0`** (every access through `vm_*`), **`PPC_JIT_FP=0`**.
+- **`PPC_JIT_FORMS=<set>`**: the decoded forms translated, the rest declined (a file hosted, a compiled-in list on
+  Circle); `scripts/bisect-jit-ppc.sh` halves the set until the harness, a boot screenshot or an OkapiaBench check
+  flips. kpx keys its `generic_calls_count` by decoded form too, but only dyngen increments it
+  (`ppc-translate.cpp:1529`), so the counter is ours to write.
+- **`PPC_JIT_RANGE=lo-hi`**: PCs in that range interpreted.
+- **Accounting**, in debug builds: translated plus interpreted instructions equal the interpreter's count on the
+  same vector.
+- **`PPC_JIT_LOCKSTEP=n`** (hosted, from the skeleton on), chaining off: at every nth loop entry, save PC, GPR, FPR, VR,
+  CR, XER, LR, CTR, FPSCR, VSCR, VRSAVE and the reservation field by field, about 1 KB (`ppc-registers.hpp:229-247`),
+  never
+  `spcflags`, and start a store log; run the block translated and save its state; roll registers and memory back, and
+  set the host's rounding mode from the restored FPSCR, as `mtfsb` does (`ppc-execute.cpp:1124`), since a translated
+  `mtfsf`/`mtfsfi`/`mtfsb` leaves FPCR changed;
+  replay with the cache-free interpreter's step, not `execute()`, which would run `powerpc_check_ticks` and
+  `check_spcflags` (`ppc-cpu.cpp:754-760`), to the same exit PC and count; compare registers and stores, and name the
+  first block that differs with its source and its AArch64. During each pair, the lockstep raises a flag that
+  the desktop's tick thread (`src/hosts/desktop/board_desktop.cpp:217-239`) reads before calling its handler
+  (`:232-236`), so no interrupt lands; the flag is lowered after the compare. Stores are logged by the translator's
+  debug store path and a debug hook in `vm.hpp`'s write functions, in the translator patch under `PPC_JIT_LOCKSTEP` and
+  compiled out otherwise. Blocks with opcode 6, `mftb`, `sc`, stray-page accesses or impure helpers are skipped. A
+  checked block
+  costs one translated and one interpreted pass. It turns a differing OkapiaBench check into a block and a register,
+  which the 68k translator never had.
+
+### FP known answers and a pinned stream
+
+The 68881's method ([68k engine](../../topics/engine-68k.md#fpu-the-68881-in-80-bit-softfloat)):
+
+- **`tests/host/check_ppc_fpu`**, known answers written from the PowerPC architecture, not from kpx: `fmadd` with a
+  product whose double rounding differs from the fused result; `fctiw` on ties under each RN; `stfs` inside and outside
+  exponents 874–896; `frsp` under each RN; `fres`/`frsqrte` as kpx computes them; FPRF for every class; `fsel` on NaN;
+  `fcmpu`/`fcmpo` into CR1 and FPCC; `mffs`/`mtfsf` round trips. Then a million random FP instructions through the
+  handlers under every RN, the FPRs, FPSCR and CR1 hashed after each, the hash pinned after the last FP fix
+  ([What the harness compares against](#what-the-harness-compares-against)).
+- **The same stream in the PowerPC trace build**, before the Macintosh starts (today `FPU_SELFTEST` belongs to the
+  68k's trace defines, `src/kernel/Makefile:449-473`). The digest must equal the host's, under QEMU and on the Pi.
+  The known answers run there too: a random stream almost never reaches a binary128 double rounding, so the `fmadd`
+  known answers (one per path, Phase 0), not the digest, are the fix's test; a digest that differs only under RN ≠ 0
+  points first at newlib's `fesetround` ([Risks](#risks)).
+- The translator's FP forms run the same stream (fuzz family `fp`) against the pinned digest.
+
+### OkapiaBench as the verdict
+
+A translated run is accepted when every check equals the interpreted PowerPC's on the same host and System: `cpu_`
+with `codegen`, CoreMark, the 19 Embench programs, the integer `app_` tests, every `tb_` test, `qd_`/`cqd_` at the
+same depth, and `fp_`, `app_raytrace` and `app_jpeg_enc`, which agree only between PowerPC runs
+([Benchmarks](../../contributing/benchmarks.md#okapiabench-2-on-the-macbook-pro-m4-both-engines-2026-11-27)). Limits:
+
+- OkapiaBench's own sources are compiled `-ffp-contract=off` for the PowerPC (`tools/okapiabench/CMakeLists.txt:20-25`,
+  `fp.c:10-13`); whether the C library's `sin`, `cos`, `atan`, `exp`, `log` and `sqrt` that `fp_` calls contain
+  `fmadd` is not established. Fused operations are judged by `check_ppc_fpu` first.
+- An interpreted run on a Pi takes an hour or more, and `-DONLY` names one test (`tools/okapiabench/bench.c:138-139`,
+  `:155-156`): a family switch (`-DFAMILY=cpu_`) serves routine runs.
+- **What the checks miss**: `hashWindow` reads every fourth row (`tools/okapiabench/bench.c:81`); `cpu_sieve`,
+  `tb_memory`, `tb_traps` and `tb_events` check little (`cpu.c:17`, `toolbox.c:34`, `:59`, `:96`); flags nothing reads,
+  rare forms and unannounced code writes change no result. A verdict build (`-DHASH_ALL_ROWS`: every row in
+  `hashWindow`; `cpu_sieve`, `tb_memory`, `tb_traps` and `tb_events` hashing their full state) leaves OkapiaBench 2's
+  default lines as they are and is compared only with another verdict build; the rest is the harness's.
+- **What `run.py` trusts**: a test missing from one column, or (in `report`) a file without `END`, still reads "same
+  work: yes"
+  (the `complete` flag, `run.py:73`, is never read), and `--compare` compares times only. Before the first V2, a missing
+  test reads `MISSING`, a file without `END` is refused, and `--compare` compares checks too.
+- **The reference** is an interpreted run on the host that runs the translated columns, same System, ROM and depth,
+  saved with `--save`; one Mac's times do not transfer to another. The OkapiaBench binary's hash is recorded beside
+  every result, and a column whose translator did not start (an undeclared `jitppc` is dropped with a warning) is
+  refused by `run.py` when the run's `okapia-desktop.log` (`src/hosts/desktop/okapia_host_desktop.cpp:127`; `okapia.log`
+  is the Pi's) lacks the translator's start line, the first line
+  `jit_ppc_okapia.cpp` logs, its text fixed in the skeleton's first commit.
+- The clock is judged by ticks against microseconds, as `run.py`'s clock line does. The translator's lag must be no
+  worse than the interpreter's on the same host and System: 3 to 7 % in the interpreted runs of 2026-11-27 on the
+  MacBook Pro M4, to be measured again on the first host, not yet on the Pi; the 68k
+  translator held 0.2 % ([68k engine](../../topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental)).
+
+### `run.py` for the PowerPC engine
+
+Its boot mode starts a Basilisk II binary with fixed 68k preferences (`tools/okapiabench/run.py:172-176`), and the
+PowerPC runs of 2026-11-27 were read with `report`. A desktop-Okapia mode:
+
+- a card folder per configuration: `Okapia_Prefs` with `romppc`, `disk`, `extfs`, the `engine <volume> powerpc` line
+  (`src/common/prefs_okapia.cpp:103`) and the configuration's lines; OkapiaBench copied in with `hcopy`, as now. Desktop
+  Okapia takes a folder and refuses `--config` (`src/hosts/desktop/main_desktop.cpp:821`). The prepared universal
+  volumes carry MacBench v1 in Startup Items, which would run in the same boot: the harness removes it with `hdel` on
+  its copy;
+- `build/desktop/okapia --headless --work-dir … --seconds …` ([Desktop](../../topics/desktop.md)), the result read
+  from the shared folder at `END`. With a `-DSHUTDOWN` build, `run.py` then waits for the process to exit and refuses
+  the run unless the exit code is 3; without one, it stops the process (`tools/okapiabench/run.py:183-196` kills it
+  today). Each run works on its own copy;
+- the same for a native SheepShaver once one is built.
+
+`--repeat`, `--save`/`--compare` and the same-work column then serve every phase, switch and mode. A `-DSHUTDOWN`
+build of OkapiaBench ends each run with Shut Down (today `okapiabench.c` has only `NO_RECAP`, `:346`); the process
+exits with code 3, and every run exercises the shutdown path under translation.
+
+### Test volumes and ROMs
+
+Supplied by the owner, never in the repository. On an M3 (2026-11-28): a Power Macintosh 9500 ROM (Old World, 4 MB)
+boots 7.6.1 headless; a New World `Mac OS ROM` 10.2.1 is untried; no 8.6 volume. OkapiaBench's PowerPC half needs
+Retro68 built with the PowerPC (`scripts/build-okapiabench.sh:16-19`), so a machine without it takes the fat
+`OkapiaBench.bin` from one that has it, through `OKAPIABENCH_BIN` (`tools/okapiabench/run.py:147`), its hash recorded:
+on the M3, 2026-11-28, one built on the M4. V2, the end of Phase 2 and the desktop acceptance need 8.6 on the first
+host: the owner copies the 8.6 volume of 2026-11-27 onto the first host and points `OKAPIA_PPC_IMAGE` at it before the
+first V2, and until then a reading names 7.6.1 alone. Today
+`qemu/sd-contents` holds `boot755.img` and `okapia.rom` only,
+with `romppc: none on this test card` (`qemu/sd-contents/Okapia_Prefs:19-22`); `systems/prepared` has `sys761.img`
+and `sys81.img`, no 8.6; the 8.6 of 2026-11-27 came from the QEMU card's French Systems and is not in the tree. Scripts
+take the ROM and the volume from the environment (`OKAPIA_PPC_ROM`, `OKAPIA_PPC_IMAGE`). Matrix: the Old World TNT ROM
+with 7.6.1 and 8.6; a New World ROM with 8.6 or 9.0.4, once booting one is recorded
+([PowerPC engine](../../topics/engine-powerpc.md#status)); 7.5.5 on `boot755.img` if this engine boots it (not
+established). The verdict is the screen, since this engine has no idle signal; the PowerPC boot signal
+([Startup and shutdown](../../topics/startup-and-shutdown.md#status)) makes runs unattended, built in Phase 2b.
+
+### Durability
+
+`run-test.sh` cannot judge this engine today: it copies only `okapia.rom` (`scripts/run-test.sh:68`), its boot check
+only warns and greps `Macintosh idle` (`:107-113`), which only the 68k side logs (`src/common/main_okapia.cpp:418`),
+and its verdict rests on fsck and a logged boot volume (`:234-247`). It needs `romppc` and the `engine` line on the
+throwaway card (through `OKAPIA_EXTRA_PREFS`, which writes a fresh preferences file in image mode, `:73-79`), a
+PowerPC volume as argument, and the boot signal counted in the verdict ("A test must name what it judged",
+[Testing](../../contributing/testing-and-debugging.md#pitfalls)). It runs with `jitppc true` and false.
+
+fsck judges structure, not content: a mistranslated File Manager or driver writes wrong bytes into a sound structure,
+the family of the fork's 68k lazy invalidation ([68k JIT](jit-68k.md#the-macemu-jit-backend-2026-08-03)). An `io_`
+family in OkapiaBench, which today writes only its result file to the share (`tools/okapiabench/okapiabench.c:142-166`),
+writes files of a fixed pattern through the File Manager onto the boot volume, reads them back and hashes them as the
+check, and leaves them; after the run the host extracts them with `hcopy` and compares. The same family serves the
+open `Disk` regression ([Benchmarks](../../contributing/benchmarks.md#status)). A clean Shut Down is judged by the log
+line `Shut down cleanly, disk closed` (`src/common/sheepshaver/main_okapia.cpp:402`). The translator adds no
+write-back cache between the guest and the card; a desktop SIGKILL is not a durability test
+([Testing](../../contributing/testing-and-debugging.md#native-test-runs)).
+
+### Restarts, the engine switch and Shut Down
+
+Each a test with its verdict, driven through the QEMU monitor
+([Testing](../../contributing/testing-and-debugging.md#driving-the-mac-through-the-qemu-monitor)), then by hand on the
+Pi:
+
+- **five in-place restarts** with the translator on, then OkapiaBench with the same checks; the harness has a vector
+  that resets with translations live;
+- **the engine switch**: 68k with `jit true` → Restart → a PowerPC volume with `jitppc true`, one arena, free heap
+  logged at each step;
+- **the preference toggled in the restart window**: the board must reset;
+- **Shut Down reached from translated code**, judged by its log line. On the desktop, `exit()` with a translator
+  running crashed once ([Desktop](../../topics/desktop.md#pitfalls)).
+
+### The board's self-test
+
+`JIT_PPC_SELFTEST`, in the PowerPC trace build beside an `EXECMEM_SELFTEST` (`src/kernel/Makefile:470-472`), runs a
+few hundred of the harness's vectors before the Macintosh starts, interpreter against translator, and logs PASS or
+FAIL: patched chained exits, a flush with re-emission at the same addresses, a small arena filling. QEMU runs
+re-emitted code without any cache maintenance ([68k JIT](jit-68k.md#executable-memory-is-reachable)) and the desktop is
+clang with `sys_icache_invalidate`, so only the Pi checks the maintenance after each emission and patched branch. The
+68k translator ran on the Pi without such a test; this one is a regression check that costs one trace boot, its
+compiled-in vectors kept small.
+
+### Who catches what
+
+- **QEMU's raspi3b** is a Cortex-A53, ARMv8.0 too: it should refuse newer encodings (a platform fact, not in the tree),
+  but it runs code never published to the instruction cache and overstates exits
+  ([68k engine](../../topics/engine-68k.md#pitfalls)): correctness only.
+- **The first host** (Apple Silicon) needs the invalidation, but executes v8.1+ encodings the Pi faults on.
+- **The Pi 4** judges both. The small-buffer run, re-emission over freed code, is made on the first host and on the Pi.
+
+### Trace the guest first
+
+The 68k lesson holds ([68k engine](../../topics/engine-68k.md#pitfalls)), with this engine's own confounders:
+QuickDraw checks change with the System and ROM, dithering carries error from one call to the next
+([Benchmarks](../../contributing/benchmarks.md#pitfalls)), and the interpreter's whole-cache flush hides unannounced
+code writes (the never-flushing build settles that one). For interpreted runs on hosted builds (the kernel builds the
+recorder out, Phase 0), kpx's flight recorder keeps PC, opcode,
+r1 and r24 for the last 32,768 instructions (`ppc-cpu.cpp:152-178`, decode-cache path `:651-656`), every GPR, LR, CTR,
+CR and XER at level 2, and `dump_log` writes them (`:193-237`), once Phase 0 initialises `logging` and gives it a
+start and its dumps; FPRs and FPSCR are kept but printed only once Phase 0's patch adds them. For translated runs, a
+ring of the last loop returns (PC, LR, CTR, r1, r24, exit kind), dumped at the stray
+count's first jump or at an illegal-instruction report. A host fault (SIGSEGV, SIGBUS, SIGILL, SIGTRAP) leaves only
+macOS's crash report today, the PowerPC side installing no handler (`src/common/sheepshaver/platform_bits_okapia.cpp`
+only logs `sigsegv_install_handler`, `:230`). Phase 0's `sigaction` handler dumps the flight ring; while the translator
+is
+on, it also writes that ring of loop returns, the current block (PC, source words, AArch64 bytes, the host PC's
+offset in the arena) and the pinned registers from the `ucontext`. Under the translator kpx's recorder holds only
+what the interpreter loops ran (nested runs, declined blocks), since `record_step` is inserted at decode
+(`ppc-cpu.cpp:651-656`, `:740-742`).
 
 ## Risks
 
-- **Self-modifying code**: CFM loads code, the ROM's 68k emulator may generate PowerPC code (`jit68k`, off by
-  default, [PowerPC engine](../../topics/engine-powerpc.md)); every write the guest does not announce with
-  `icbi`/`isync` or `FlushCodeCache` must still be caught (the epoch and comparison of the 68k translator).
-- **Reentrancy**: `EMUL_OP` handlers call back into PowerPC code (`execute_depth > 1`); translated code must be
-  reentrant or step aside, as `PPC_REENTRANT_JIT` decides upstream.
-- **Short blocks**: CFM's glue ends in `bctr` every few instructions; without the return table and chaining the
-  translator spends its time in dispatch — the `macemu-jit` figure.
-- **The time base**: read through `mftb`, it must keep the board's clock, never the instruction count.
+- **Stray stores.** Translated loads and stores that skipped Okapia's routing would reach host memory, the arena
+  included; this engine has no such failure today. The routing is kept and the stray count is an acceptance criterion.
+- **Self-modifying code**: CFM loads code; code changed without an announcement runs stale under the translator as
+  under the decode cache, and the epoch and compare guard against coarse invalidation, not unannounced writes
+  ([68k engine](../../topics/engine-68k.md#pitfalls)). The ROM's DR emulator cannot be turned on (`jit68k && 0`,
+  `SS/emul_op.cpp:298-299`); while it stays off, 68k code is data to the ROM's emulator — SuperMario points the cache
+  flush at an `RTS` when an emulator runs (`reference/supermario/…/OS/TrapDispatcher/Dispatch.a:29-30`, `:671-675`) —
+  and no coherence concern for a PowerPC translator.
+- **Reentrancy**: `EMUL_OP` handlers and interrupts call back into PowerPC code (`execute_depth > 1`). The rule: never
+  reset or reuse arena memory while a translated frame is live; the reset waits for depth 1. `macemu-jit` resets its
+  write pointer at a flush with no depth check (`ppc-jit.cpp:3788-3799`).
+- **Short blocks and indirect branches**: the ROM's emulator dispatches once per 68k instruction, and CFM's glue ends
+  in `bctr` every few instructions. Without the return table and chaining the translator spends its time in dispatch —
+  the `macemu-jit` figure.
+- **The time base**: an inline `mftb` finer than the interpreter's would make the time base step back.
+- **`spcflags` race**: the tick sets `TRIGGER` from an IRQ on Circle and from another thread on the desktop, and an
+  unlocked clear that races it delays the interrupt to the next tick (`InterruptFlags` itself is locked,
+  `src/common/sheepshaver/main_okapia.cpp:276-295`). The atomic fix is checked in the disassembly: an inline
+  `LDXR`/`STXR` loop, not an outline-atomics call.
+- **FPCR under interrupts**: with the guest's RN in FPCR, IRQ handlers' float code runs under it; the tick path's float
+  use is checked. Whether newlib's `fesetround` writes FPCR on AArch64 is checked before relying on kpx's handlers to
+  set it.
+- **Two translators in one session**: after a 68k → PowerPC switch the 68k translator's tables stay claimed, about
+  29 MB with its arena (`0012:774-783`, `:944-950`, `:2702-2703`); the worst case is proved on a 1 GB Pi 4 with 256 MB
+  of Mac RAM, the free-heap line recorded.
+- **QEMU lies**: it runs unpublished code and overstates exits; speed is read on the first host and the Pi.
+
+## Open questions
+
+- How Mac OS 8.6's time divides between native code, the ROM's 68k emulator, SheepShaver's opcodes and nested runs.
+- How a handler of the ROM's emulator reaches the next dispatch entry, and whether `KernelData+0x1074` equals
+  `LA_DispatchTable`; which 68k the emulator emulates.
+- How often PowerPC Mac OS flushes code and over what ranges; whether `MakeDataExecutable` reaches the native op.
+- How hot Low Memory and Kernel Data are under the 68k emulator.
+- Whether the decode cache, or the translator, can serve `execute_depth > 1` safely.
+- Whether desktop clang fuses `mathlib_fmadd`'s expression; whether newlib's `fesetround` writes FPCR.
+- Whether a lost `TRIGGER` matters, and why SheepShaver's ticks lag its microseconds by 3 to 7 %.
+- Whether translations in the ROM area are checked or kept.
+- Whether a native upstream SheepShaver builds on arm64 macOS.
+- What Emu68's PowerPC translator serves (an Amiga PowerPC card, it seems) and what it took from its 68k side.
+- Whether the DR emulator announces its generated code, and what enabling it costs.
+- Whether the PowerPC engine boots 7.5.5.
+- Which application has both a vector and a scalar path and runs here, to time with each model; whether 7.6.1 and
+  8.6 answer Gestalt `ppcf` from the PVR; whether 7.6.1 boots with a 750.
 
 ## References
 
-- `external/macemu/SheepShaver/src/kpx_cpu/src/cpu/ppc/` — `ppc-cpu.cpp`, `ppc-config.hpp`, `ppc-execute.cpp`,
-  `ppc-registers.hpp`, `ppc-translate.cpp` (the dyngen translator, 1,618 lines)
-- `external/macemu/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`
-- `external/macemu-jit/SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/`
-- `patches/macemu/0004`, `patches/macemu/0012`, `src/hosts/circle/execmem_circle.cpp`, `jit_arm64_circle.cpp`
+- `kpx_cpu/src/cpu/ppc/` — `ppc-cpu.{hpp,cpp}`, `ppc-config.hpp`, `ppc-decode.cpp`, `ppc-execute.{hpp,cpp}`,
+  `ppc-operations.hpp`, `ppc-operands.hpp`, `ppc-registers.hpp`, `ppc-blockinfo.hpp`, `ppc-translate.cpp` (the dyngen
+  translator, 1,618 lines); `kpx_cpu/src/cpu/vm.hpp`, `block-cache.hpp`, `spcflags.hpp`;
+  `kpx_cpu/include/block-alloc.hpp`,
+  `nvmemfun.hpp`; `kpx_cpu/src/mathlib/mathlib.hpp`; `kpx_cpu/src/test/test-powerpc.cpp`
+- `kpx_cpu/sheepshaver_glue.cpp`; `SS/rom_patches.cpp`, `SS/emul_op.cpp`, `SS/prefs_items.cpp`, `SS/Unix/sysdeps.h`
+- `external/macemu-jit/SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/`, `external/macemu-jit/SheepShaver/jit-test/run.sh`
+- `patches/macemu/0001`, `0004`, `0012`; `src/hosts/circle/execmem_circle.cpp`, `jit_arm64_circle.cpp`,
+  `jit_circle.cpp`; `src/common/sheepshaver/cpu_ticks_okapia.cpp`, `platform_bits_okapia.cpp`, `main_okapia.cpp`,
+  `mac_layout.cpp`; `src/common/okapia_menu.cpp`; `src/kernel/Makefile`; `src/hosts/desktop/Makefile`
+- `BasiliskII/jit-test/` on the clone's `jit-aarch64` branch; `tools/okapiabench/run.py`; `scripts/run-test.sh`
+- `reference/emu68/src/PPC_*.cpp`, `reference/dolphin/Source/Core/Core/PowerPC/JitArm64/`,
+  `reference/pearpc/src/cpu/cpu_jitc_aarch64/`, `reference/cemu/src/Cafe/HW/Espresso/Recompiler/`,
+  `reference/dingusppc/`
 - [68k JIT](jit-68k.md), [Emu68](emu68.md), [PowerPC engine](../../topics/engine-powerpc.md),
-  [Benchmarks](../../contributing/benchmarks.md)
+  [68k engine](../../topics/engine-68k.md), [Startup and shutdown](../../topics/startup-and-shutdown.md),
+  [Architecture](../../project/architecture.md), [Decisions](../../project/decisions.md),
+  [Benchmarks](../../contributing/benchmarks.md), [Testing and debugging](../../contributing/testing-and-debugging.md)
