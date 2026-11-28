@@ -94,6 +94,19 @@ uint8 gKernelData[0x2000];
 // nowhere for one to be. The first address reached is kept as well: a count
 // says how often the Macintosh went astray, and only the first one says where.
 uint32 gGuestLow, gGuestSize, gStrayCount, gStrayFirst;
+
+// The first stray, at the access itself (vm.hpp, VM_FIRST_STRAY_HOOK): the flight
+// recorder's ring, if one is recording, is frozen here, on the instructions up to
+// this one, and written by the seam (cpu_ticks_okapia.cpp), which may write a
+// file; a memory access may not.
+extern bool ppc_flight_freeze (void);
+bool g_bFlightFrozenAtStray;
+
+void vm_first_stray (uint32 nAddress)
+{
+    (void) nAddress;            // gStrayFirst has it
+    g_bFlightFrozenAtStray = ppc_flight_freeze ();
+}
 uint8  gStrayPage[0x1000];
 
 // SheepShaver's 32-bit addressable scratch, whose statics upstream defines in

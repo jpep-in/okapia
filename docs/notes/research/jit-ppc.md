@@ -358,9 +358,14 @@ the translator's targets: an application's native code first, the emulator's dis
 each class uses (the pinning map) needs `PPC_PROFILE_REGS_USE` per run mode, not written yet. Phase 1's reading is in
 [PowerPC JIT designs](ppc-jit-designs.md).
 
-Still open in this phase: the PowerPC trace build with the FP stream on the board (the digest equal to the
-desktop's), the profile, the recorder's freeze at the first stray (it needs `0001`'s lines in `vm.hpp`) and the
-desktop fault handler, and 0004's rewrite.
+Rewritten in place in the worktree `../okapia-ppc` (branch `ppc-kpx`), then landed here in one step: `0004`'s
+wording (blocks in the decode-cache loop, instructions in the plain one), and the recorder frozen at the first stray
+(`0001`'s `VM_FIRST_STRAY_HOOK` calls the port's `vm_first_stray`, which freezes the ring through `0022`'s
+`ppc_flight_freeze`; the seam writes it). `testppc` checks the freeze: a dump after a stray ends on the access, the
+instructions after it run but are not recorded. A 7.6.1 boot makes no stray at all.
+
+Still open in this phase: the board's FP digest (Phase 2b, decided), the register-use profile for the pinning map,
+and the desktop fault handler.
 
 - **`VM_CAN_ACCESS_UNALIGNED` dropped.** GCC 15 already compiles the byte-wise 32-bit accessor (`vm.hpp:109-123`) to
   `LDR`+`REV` in the `lwz` handler and `REV`+`STR` in the `stw` one (objdump of `ppc-execute.o`; clang's `lwz` the

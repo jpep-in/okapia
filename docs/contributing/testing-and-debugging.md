@@ -193,7 +193,8 @@ before 2026-11-28.
 kpx records the last 32,768 instructions it interprets (`patches/macemu/0022`): PC, opcode, r1 and r24 at level 1,
 every GPR, FPR, LR, CTR, CR, XER and FPSCR at level 2. On the desktop, `OKAPIA_PPC_FLIGHT=1` turns it on from the
 first instruction, and the ring is written to `ppc-flight.log` beside `okapia-desktop.log` at the first illegal
-instruction (kpx does it then by itself), at Shut Down and when the engine stops; a run ended by `--seconds` writes
+instruction (kpx does it then by itself), at the first stray access (frozen there by `vm_first_stray`, written at the
+next visit of the seam), at Shut Down and when the engine stops; a run ended by `--seconds` writes
 nothing. Level 2 is a build: `make -C src/hosts/desktop PPCEXTRA=-DPPC_FLIGHT_RECORDER=2` into a clean `OUT`. In
 `testppc`, `TESTPPC_FLIGHT=PATH` does the same for one vector.
 

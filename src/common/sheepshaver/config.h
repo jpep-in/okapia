@@ -115,6 +115,9 @@ struct hostent *gethostbyname (const char *name);
    addressing in sysdeps.h; its value is never read once VMBaseDiff is a
    variable. */
 #define VM_PORT_PLACES_GUEST 1
+/* And told of the first stray at the access itself (patches/macemu/0001), so
+   that the flight recorder keeps the instructions that led to it. */
+#define VM_FIRST_STRAY_HOOK 1
 #define NATMEM_OFFSET 0
 
 #endif

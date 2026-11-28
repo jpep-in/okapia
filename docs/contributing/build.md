@@ -210,7 +210,7 @@ applied is skipped.
 
 | Patch | What it does |
 |---|---|
-| macemu `0001` vm: let a port place the guest itself | lets a bare-metal port choose where SheepShaver's Mac memory, Low Memory and Kernel Data live ([PowerPC engine](../topics/engine-powerpc.md#memory-layout)) |
+| macemu `0001` vm: let a port place the guest itself | lets a bare-metal port choose where SheepShaver's Mac memory, Low Memory and Kernel Data live ([PowerPC engine](../topics/engine-powerpc.md#memory-layout)); a port defining `VM_FIRST_STRAY_HOOK` is told of the first stray at the access (`vm_first_stray`, 2026-11-28) |
 | macemu `0002` glue: a port that does not trap can still compile | `sigsegv_handler()` no longer `#error`s without `HAVE_SIGSEGV_SKIP_INSTRUCTION` |
 | macemu `0003` video_blit: the 1-bit expanders ignore the palette | 1-bit screens use `ExpandMap` like the other depths |
 | macemu `0004` ppc-cpu: a seam for a port with no thread to spare | `powerpc_check_ticks()` every `ppc_check_ticks_quantum` blocks in the decode-cache loop, instructions in the plain one |
@@ -231,7 +231,7 @@ applied is skipped.
 | macemu `0019` ppc-execute: fctiw rounds ties to even under RN=0 | `round()` took ties away from zero on hosts without `mathlib_lrint`, AArch64 among them |
 | macemu `0020` mathlib: the fused forms round once, through fma() | `fma()`/`fmaf()`; the single forms get ops of their own (the decode table changes, so `ppc-execute-impl.cpp` is made again) |
 | macemu `0021` block-cache: a range flush finds every block it touches | blocks containing the range, starting before it, or in skipped buckets were kept stale |
-| macemu `0022` ppc-cpu: a flight recorder a port can use | `logging` initialised; `ppc_flight_start(path)`/`ppc_flight_dump()`; a dump at the first illegal instruction; level 2 prints the FPRs and FPSCR. Okapia starts it with `OKAPIA_PPC_FLIGHT` |
+| macemu `0022` ppc-cpu: a flight recorder a port can use | `logging` initialised; `ppc_flight_start(path)`/`ppc_flight_dump()`/`ppc_flight_freeze()`; a dump at the first illegal instruction; level 2 prints the FPRs and FPSCR. Okapia starts it with `OKAPIA_PPC_FLIGHT` |
 | macemu `0023` ppc-cpu: start the vector state at zero | VRs, VSCR, VRSAVE and the reservation came uninitialised from `operator new` |
 | macemu `0024` spcflags: set and clear atomically | the spinlock is empty on AArch64; a timer thread's flag could be lost (8,000 of 4,000,000 in jit-test's race) |
 | macemu `0025` ppc-execute: tw and twi trap only when their condition holds | not decoded before: every `twi 4,r3,0` null check went through `execute_illegal` |

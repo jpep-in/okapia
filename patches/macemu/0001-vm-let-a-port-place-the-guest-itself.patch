@@ -30,11 +30,17 @@ Okapia (docs/topics/engine-powerpc.md). Offered upstream as it stands: it
 generalises a case the tree already answers twice.
 
 ---
+
+A port that defines VM_FIRST_STRAY_HOOK is told of the first stray, at
+the access itself, through vm_first_stray(addr): the count says how
+often the Macintosh went astray, and only the first says where; by the
+next time a port looks, millions of instructions may have run. The hook
+is in the cold branch, so an access inside the block pays nothing.
+
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-index e60bc85d..9eeaca55 100755
 --- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-@@ -190,7 +190,7 @@ typedef uintptr vm_addr_t;
+@@ -190,7 +190,7 @@
  #if REAL_ADDRESSING
  const uintptr VMBaseDiff = 0;
  #elif DIRECT_ADDRESSING
@@ -43,7 +49,7 @@ index e60bc85d..9eeaca55 100755
  extern uintptr VMBaseDiff;
  #elif defined(NATMEM_OFFSET)
  const uintptr VMBaseDiff = NATMEM_OFFSET;
-@@ -208,12 +208,25 @@ const uintptr VMBaseDiff = NATMEM_OFFSET;
+@@ -208,13 +208,34 @@
  static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
  {
  	uintptr a = vm_wrap_address(addr);
@@ -54,7 +60,7 @@ index e60bc85d..9eeaca55 100755
  	if (a < 0x3000) return &gZeroPage[a];
  #endif
  	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
-+#endif
+ #endif
 +#ifdef VM_PORT_PLACES_GUEST
 +	// Anything outside the block the port placed: the Macintosh's device space,
 +	// and the strays that "ignoresegv" absorbs on a host that traps — which is
@@ -64,9 +70,18 @@ index e60bc85d..9eeaca55 100755
 +	extern uint32 gGuestLow, gGuestSize, gStrayCount, gStrayFirst;
 +	extern uint8 gStrayPage[0x1000];
 +	if ((uint32)(a - gGuestLow) >= gGuestSize) {
-+		if (gStrayCount++ == 0) gStrayFirst = a;
++		if (gStrayCount++ == 0) {
++			gStrayFirst = a;
++#ifdef VM_FIRST_STRAY_HOOK
++			// The port's, if it wants the first one: by the next time it
++			// looks, millions of instructions may have run since
++			extern void vm_first_stray(uint32 addr);
++			vm_first_stray(a);
++#endif
++		}
 +		return &gStrayPage[a & 0xfff];
 +	}
- #endif
++#endif
  	return (uint8 *)(VMBaseDiff + a);
  }
+ static inline vm_addr_t vm_do_get_virtual_address(uint8 *addr)
