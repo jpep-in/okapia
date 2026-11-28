@@ -58,6 +58,10 @@ most, every other form staying a call to its handler:
   with a divisor of 0 or -1 going the long way to kpx's rA >> 31 for
   0x80000000 / -1 and for a zero divisor); divwo and divwuo stay the
   handler's;
+- slw, srw, sraw (LSLV, LSRV, ASRV in their X forms on the zero- or
+  sign-extended source: the amount is rB's six bits, 32 to 63 giving
+  zero or the sign) and srawi; sraw's and srawi's CA, the sign AND any
+  bit shifted out, computed without flags;
 - cmp, cmpl, cmpi, cmpli: the field they write is kept in NZCV with its
   kind (signed or unsigned) and written into w22, with XER's SO, only
   when something reads it whole: a handler call, an exit, another
@@ -348,7 +352,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2001 @@
+@@ -0,0 +1,2066 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -624,6 +628,10 @@ new file mode 100644
 +inline void SDIV_w(int rd, int rn, int rm) { emit(0x1ac00c00 | (rm << 16) | (rn << 5) | rd); }
 +inline void UDIV_w(int rd, int rn, int rm) { emit(0x1ac00800 | (rm << 16) | (rn << 5) | rd); }
 +inline void ASR_wi(int rd, int rn, int sh) { bitfield(false, 0, rd, rn, sh, 31); }
++// Shifts by a register, X forms: the amount is the register mod 64
++inline void LSLV_x(int rd, int rn, int rm) { emit(0x9ac02000 | (rm << 16) | (rn << 5) | rd); }
++inline void LSRV_x(int rd, int rn, int rm) { emit(0x9ac02400 | (rm << 16) | (rn << 5) | rd); }
++inline void ASRV_x(int rd, int rn, int rm) { emit(0x9ac02800 | (rm << 16) | (rn << 5) | rd); }
 +inline uint32 *B_fwd(void) { emit(0x14000000); return code_ptr - 1; }
 +inline void fix26(uint32 *at, const uint32 *to) { *at |= (uint32)(to - at) & 0x03ffffff; }
 +inline void ADD_x_sxtw(int rd, int rn, int wm) { emit(0x8b20c000 | (wm << 16) | (rn << 5) | rd); }
@@ -1021,7 +1029,7 @@ new file mode 100644
 +	if (ii->opcode == 31 && (ii->xo == 339 || ii->xo == 467))
 +		detail = FORM_SPR | ((opcode >> 16) & 31) | (((opcode >> 11) & 31) << 5);
 +	else
-+		detail = (opcode & 1 && ppc_jit_access::has_rc(ii->format) ? FORM_RC : 0) | (ii->format == ppc_jit_access::XO_FORM && (opcode & 0x400) ? FORM_OE : 0);
++		detail = (opcode & 1 && ppc_jit_access::has_rc(ii->format) && ii->name[strlen(ii->name) - 1] != '.' ? FORM_RC : 0) | (ii->format == ppc_jit_access::XO_FORM && (opcode & 0x400) ? FORM_OE : 0);
 +	const uint32 h = (uint32)((uintptr)ii >> 3) * 0x9e3779b1u ^ detail;
 +	for (unsigned i = h & (FORM_SLOTS - 1), k = 0; k < FORM_SLOTS; i = (i + 1) & (FORM_SLOTS - 1), k++) {
 +		form_slot *f = &forms[i];
@@ -1530,6 +1538,63 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
++// slw, srw, sraw take six bits of rB (andi<0x3f>): 32 to 63 give 0, or every
++// bit the sign for sraw. The X forms of LSLV, LSRV and ASRV take the amount
++// mod 64 from the zero-extended rB and shift the zero- or sign-extended rS,
++// which gives exactly that in the low word. sraw's CA (execute_shift): the
++// sign AND any 1 bit shifted out, the bits lost being the difference between
++// the source and the result shifted back; worked out without flags. srawi is
++// the same with an immediate amount below 32.
++enum { SH_LEFT, SH_RIGHT, SH_ARITH };
++int translate_shift(uint32 op, int kind)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int s_ = rget(rs, 1), b = rget(rb, 2), a = rdst(ra, 0);
++	if (kind == SH_LEFT) {
++		LSLV_x(IP0, s_, b);
++		MOV_ww(a, IP0);
++	} else if (kind == SH_RIGHT)
++		LSRV_x(a, s_, b);				// a zero-extended source: the upper half stays zero
++	else {
++		SXTW_x(IP0, s_);
++		ASRV_x(IP1, IP0, b);
++		LSLV_x(3, IP1, b);
++		logic_reg(true, 2, false, 3, 3, IP0);			// EOR x3, x3, x16: the bits lost, nonzero
++		addsub_reg(true, true, false, 4, XZR, 3);		// NEG x4, x3
++		logic_reg(true, 1, false, 3, 3, 4);				// bit 63: some bit lost
++		logic_reg(true, 0, false, 3, 3, IP0);			// and the source negative
++		LSR_xi(3, 3, 63);
++		STRB_wi(3, X_REGS, OFF_XER_CA);
++		MOV_ww(a, IP1);
++	}
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
++int translate_srawi(uint32 op)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, sh = (op >> 11) & 31;
++	const int s_ = rget(rs, 1), a = rdst(ra, 0);
++	if (sh == 0) {
++		STRB_wi(XZR, X_REGS, OFF_XER_CA);
++		MOV_ww(a, s_);
++	} else {
++		logic_wimm(0, 3, s_, (1u << sh) - 1);			// the bits shifted out
++		addsub_reg(false, true, false, 4, XZR, 3);
++		logic_reg(false, 1, false, 3, 3, 4);			// bit 31: one of them is set
++		logic_reg(false, 0, false, 3, 3, s_);			// and the source negative
++		LSR_wi(3, 3, 31);
++		STRB_wi(3, X_REGS, OFF_XER_CA);
++		ASR_wi(a, s_, sh);
++	}
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
 +// rA = rS op rB: opc 0 AND, 1 ORR, 2 EOR
 +int translate_logic(uint32 op, int opc)
 +{
@@ -1782,6 +1847,10 @@ new file mode 100644
 +		case 40: return translate_addsub(op, true);			// subf
 +		}
 +		switch ((op >> 1) & 0x3ff) {
++		case 24: return translate_shift(op, SH_LEFT);			// slw
++		case 536: return translate_shift(op, SH_RIGHT);		// srw
++		case 792: return translate_shift(op, SH_ARITH);		// sraw
++		case 824: return translate_srawi(op);
 +		case 0: return translate_compare(op, false, false);	// cmp
 +		case 32: return translate_compare(op, true, false);	// cmpl
 +		case 28: return translate_logic(op, 0);				// and
