@@ -225,6 +225,7 @@ applied is skipped.
 | macemu `0013` fpu: the 68K softfloat from Previous and WinUAE | `fpu/softfloat/`, unchanged in its results; include paths, two undefined behaviours, a 128-bit `mul64To128()`, and the fast path of `softfloat_fast.h` in front of add, sub and mul ([Decisions](../project/decisions.md#fpu-the-68881-in-80-bit-softfloat)) |
 | macemu `0014` fpu: a 68881 core on the 68K softfloat | `fpu_softfloat.cpp`, from `fpu_mpfr.cpp`; the default FPU |
 | macemu `0015` configure: offer the softfloat FPU core | `--enable-fpe=softfloat` upstream; Okapia's Makefile does not use it |
+| macemu `0016` kpx: let a build set the PowerPC switches | `#ifndef` around `sysdeps.h`'s `PPC_*` switches, the decode cache's size as `PPC_DECODE_CACHE_ENTRIES`; defaults unchanged, so `-DPPC_DECODE_CACHE=0` or `-DPPC_FLIGHT_RECORDER=2` now take effect ([PowerPC JIT plan](../notes/research/jit-ppc.md#phase-0--the-reference-and-the-instruments)) |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 
