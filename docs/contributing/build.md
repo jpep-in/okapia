@@ -273,8 +273,9 @@ applied is skipped.
   __wrap_` says whether a hook is alive.
 - **`--wrap` does not survive a blanket prefix**: the prefix goes *inside* `__wrap_`, and `__real_<name>` is never
   defined, so it must be caught among the undefined symbols.
-- **A symbol the PowerPC half references cannot be defined in the shared half**: the reference is renamed, the
-  definition is not, and the link fails.
+- **The rename renames what the PowerPC half defines**: a name it only references binds to the shared half's
+  definition (`MacRamClaim`, `ExecMemArena`); a name both engines define, called from the shared half, binds to the
+  68k engine's copy whichever engine runs ([Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice)).
 - **Circle invokes `ld` directly**: `--wrap=<mangled name>`, never `-Wl,--wrap`. Only calls crossing a translation unit
   are wrapped.
 - **Kernel size**: Circle reserves `KERNEL_MAX_SIZE` (`sysconfig.h:38`) between the load address and the stacks

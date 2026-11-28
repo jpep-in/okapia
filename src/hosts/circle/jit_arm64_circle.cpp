@@ -1,6 +1,7 @@
 /*
  * jit_arm64_circle.cpp — what the 68k to AArch64 translator asks of the board
- * (OKAPIA_JIT_ARM64=1, experimental).
+ * (OKAPIA_JIT_ARM64=1, experimental). jit_ppc_circle.cpp is the PowerPC
+ * translator's twin.
  *
  * The translator itself is upstream-shaped code in the 68k core
  * (patches/macemu/0012, uae_cpu_2021/jit_arm64/). It asks its host for two
@@ -8,7 +9,8 @@
  *
  *   memory   jit_arm64_host_alloc_code — a block it can write code into and
  *            run. Circle marks the heap non-executable; execmem_circle.cpp
- *            clears that for the pages of one block, once.
+ *            clears that for the pages of one block, once, and hands the
+ *            same block to both translators.
  *   time     jit_arm64_host_poll — called every time translated code comes
  *            back to the execution loop. The interpreter reaches its seam
  *            (cpu_do_check_ticks) by counting opcodes; translated code retires
@@ -30,8 +32,6 @@
 // wants half the core's headers ahead of it.
 extern void cpu_do_check_ticks (void);
 
-#include <stdlib.h>
-
 static const char FROM[] = "jit";
 
 /*
@@ -39,35 +39,24 @@ static const char FROM[] = "jit";
  *
  *  Claimed once for the life of the board: the translator calls this the first
  *  time a Macintosh starts with "jit true" and keeps the block across restarts
- *  (jit_arm64_init forgets the translations, not the memory). It comes from the
- *  heap after the Mac RAM block, which is claimed first, so a 1 GB board keeps
- *  its budget; and it is not below the Mac RAM, so a stray guest address can
- *  reach it exactly as it can reach anything else here (docs/topics/engine-68k.md).
+ *  (jit_arm64_init forgets the translations, not the memory). It is the arena
+ *  both translators share (ExecMemArena, execmem_circle.h): the PowerPC one
+ *  takes the same block after an engine switch rather than a second one. It
+ *  comes from the heap after the Mac RAM block, which is claimed first, so a
+ *  1 GB board keeps its budget; and it is not below the Mac RAM, so a stray
+ *  guest address can reach it exactly as it can reach anything else here
+ *  (docs/topics/engine-68k.md).
  */
-static const size_t PAGE = 0x10000;
-
 void *jit_arm64_host_alloc_code (size_t size)
 {
-    size = (size + PAGE - 1) & ~(PAGE - 1);
-
-    uint8 *block = (uint8 *) malloc (size + PAGE);
-    if (block == 0)
+    void *pCode = ExecMemArena (size);
+    if (pCode != 0)
     {
-        CLogger::Get ()->Write (FROM, LogError, "No memory for %u MB of translated code",
-                                (unsigned) (size >> 20));
-        return 0;
+        CLogger::Get ()->Write (FROM, LogNotice, "68k translator: %u MB of code at %lx, %u KB free",
+                                (unsigned) (size >> 20), (unsigned long) pCode,
+                                (unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
     }
-    uint8 *code = (uint8 *) (((uintptr) block + PAGE - 1) & ~(uintptr) (PAGE - 1));
-    if (!ExecMemMakeExecutable (code, size))
-    {
-        CLogger::Get ()->Write (FROM, LogError, "The code block could not be made executable");
-        free (block);
-        return 0;
-    }
-
-    CLogger::Get ()->Write (FROM, LogNotice, "68k translator: %u MB of code at %lx, executable",
-                            (unsigned) (size >> 20), (unsigned long) code);
-    return code;
+    return pCode;
 }
 
 /*

@@ -7,6 +7,7 @@
 #include "execmem_circle.h"
 
 #include <circle/alloc.h>
+#include <circle/memory.h>
 #include <stdlib.h>
 #include <circle/logger.h>
 #include <circle/types.h>
@@ -67,6 +68,49 @@ bool ExecMemMakeExecutable (void *pStart, size_t nLength)
     }
     asm volatile ("dsb ish\n\tisb" ::: "memory");
     return true;
+}
+
+void *ExecMemArena (size_t nBytes)
+{
+    static u8 *s_pArena;
+    static size_t s_nArena;
+
+    nBytes = (nBytes + PAGE - 1) & ~(PAGE - 1);
+    if (s_pArena != 0)
+    {
+        if (nBytes <= s_nArena)
+        {
+            return s_pArena;
+        }
+        CLogger::Get ()->Write (FROM, LogError,
+                                "The code arena is %u KB and %u KB are wanted: the first "
+                                "claim must be the largest",
+                                (unsigned) (s_nArena >> 10), (unsigned) (nBytes >> 10));
+        return 0;
+    }
+
+    // Circle's memalign refuses more than its heap block alignment, so one
+    // page more and the alignment inside. Never freed.
+    u8 *pBlock = (u8 *) malloc (nBytes + PAGE);
+    if (pBlock == 0)
+    {
+        CLogger::Get ()->Write (FROM, LogError, "No memory for %u MB of translated code",
+                                (unsigned) (nBytes >> 20));
+        return 0;
+    }
+    u8 *pArena = (u8 *) (((u64) pBlock + PAGE - 1) & ~(PAGE - 1));
+    if (!ExecMemMakeExecutable (pArena, nBytes))
+    {
+        CLogger::Get ()->Write (FROM, LogError, "The code arena could not be made executable");
+        free (pBlock);
+        return 0;
+    }
+    s_pArena = pArena;
+    s_nArena = nBytes;
+    CLogger::Get ()->Write (FROM, LogNotice, "Code arena: %u KB at %lx, executable, %u KB free",
+                            (unsigned) (nBytes >> 10), (u64) pArena,
+                            (unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
+    return pArena;
 }
 
 #ifdef EXECMEM_SELFTEST
