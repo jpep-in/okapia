@@ -184,6 +184,7 @@ setting from `SPVolCtl` — see [Input](input.md).
         block, re-emission in place; `jit_ppc_circle.cpp`); `run-test.sh` on this engine with `jitppc true`; five
         in-place restarts with the free heap unchanged (604,882 KB each) and Shut Down from translated code, clean
         (2026-11-28)
+  - [x] The boot menu's "JIT (PowerPC only)" box (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep

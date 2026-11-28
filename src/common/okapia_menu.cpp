@@ -406,6 +406,14 @@ static void LoadSettings (TSettings *pSettings)
 #else
     pSettings->bJitAvailable = false;
 #endif
+    // Read when the PowerPC engine starts and fixed until the board resets: a
+    // change in the window of an in-place restart resets it (FirmwareStartupSame).
+    pSettings->V.bJitPpc = PrefsFindBool ("jitppc");
+#ifdef OKAPIA_TRANSLATOR_PPC
+    pSettings->bJitPpcAvailable = true;
+#else
+    pSettings->bJitPpcAvailable = false;
+#endif
 
     const char *pShared = PrefsFindString ("extfs");
     pSettings->V.bShared = pShared != 0 && pShared[0] != '\0';
@@ -450,6 +458,7 @@ static void StoreSettings (const TSettings *pSettings)
     PrefsReplaceString ("language", StringsCode ((TLanguage) pSettings->V.nLanguage));
     PrefsReplaceBool ("bootmenu", pSettings->V.bBootMenu);
     PrefsReplaceBool ("jit", pSettings->V.bJit);
+    PrefsReplaceBool ("jitppc", pSettings->V.bJitPpc);
     PrefsReplaceString ("extfs", pSettings->V.bShared
                                  ? (pSettings->V.SharedPath[0] != '\0'
                                     ? pSettings->V.SharedPath : SHARED_PATH)
@@ -458,7 +467,7 @@ static void StoreSettings (const TSettings *pSettings)
 
     HostLog (FROM, HostLogNotice,
                             "Settings: %u MB, sound %s, language %s, %s, %s, "
-                            "jit %s",
+                            "jit %s, jitppc %s",
                             pSettings->V.nMemoryMB,
                             SOUND_NAMES[pSettings->V.nSound],
                             StringsCode ((TLanguage) pSettings->V.nLanguage),
@@ -466,7 +475,8 @@ static void StoreSettings (const TSettings *pSettings)
                                                  : "no shared folder",
                             pSettings->V.bBootMenu ? "boot menu always"
                                                    : "boot menu on Option",
-                            pSettings->V.bJit ? "on" : "off");
+                            pSettings->V.bJit ? "on" : "off",
+                            pSettings->V.bJitPpc ? "on" : "off");
 }
 
 /*

@@ -969,7 +969,7 @@ through `call_macos5` before the Macintosh: `self-test PASS: loop 370 (want 370)
 Finder with `jitppc true`, driven through the monitor on a card without OkapiaBench: 605,151 KB free after the
 arena, 604,882 KB at every one of the five, one arena claim; then Special → Shut Down from translated code, `Shut
 down cleanly, disk closed`, QEMU ended by the halt, the volume `0100` with nothing fsck had not found before but a
-second freed node, and the next boot's repair found it clean. Not done: everything on the Pi 4. The boot menu's second box waits too.
+second freed node, and the next boot's repair found it clean. The boot menu's second box, "JIT (PowerPC only)", is in. Not done: everything on the Pi 4.
 
 - **The arena in the shared half**: `ExecMemArena(size)` in `execmem_circle.cpp` holds one static block
   (`malloc(size + 64 KB)`, aligned to 64 KB, made executable once), returns the same pointer to every caller and

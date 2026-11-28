@@ -35,6 +35,9 @@ void SettingsSample (TSettings *p)
     // the awkward case again.
     p->V.bJit = true;
     p->bJitAvailable = false;
+    // The PowerPC one built in and off: both states on one page.
+    p->V.bJitPpc = false;
+    p->bJitPpcAvailable = true;
     // Everything but USB, which is what a Pi 3 offers — the awkward case, since
     // it is the one where an entry has to be there and unusable.
     p->nSoundAvailable = (1u << SoundOff) | (1u << SoundHDMI) | (1u << SoundJack);

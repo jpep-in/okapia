@@ -60,6 +60,10 @@ struct TSettingsValues
     // a mode that hangs the Macintosh is exactly what has to be undone without
     // taking the card out.
     bool     bJit;
+    // The PowerPC engine's translator (preference jitppc), read when that
+    // engine starts; a change at an in-place restart resets the board
+    // (FirmwareStartupSame). Here for the same reason as bJit.
+    bool     bJitPpc;
     bool     bShared;                   // the shared folder is offered at all
     char     SharedPath[SETTINGS_PATH]; // where it is on the card
     char     SharedName[SETTINGS_NAME]; // what the Mac calls it on the desktop
@@ -83,6 +87,7 @@ struct TSettings
     // fact about the image, like the sound outputs about the board: without it
     // the box is there and grey, and its value is kept as the file had it.
     bool bJitAvailable;
+    bool bJitPpcAvailable;              // the same for the PowerPC one (OKAPIA_JIT_PPC)
     // A desktop's network, on this page rather than a page of its own: the
     // host's, shared (1), or none (0). The caller turns it into the network's
     // kind; a board leaves bNetworkOffered false and has its Network page.

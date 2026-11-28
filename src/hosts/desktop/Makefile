@@ -187,6 +187,8 @@ PPCEXTRA ?=
 # of value needs a clean OUT, as PPCEXTRA's.
 ifeq ($(OKAPIA_JIT_PPC),1)
 PPCFLAGS += -DPPC_ENABLE_JIT_ARM64=1
+# The boot menu's second JIT box, offered rather than grey
+CXXFLAGS += -DOKAPIA_TRANSLATOR_PPC=1
 PPC_JIT_SRCS = $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 endif
 PPC_CORE  = $(filter-out $(SS)/bincue.cpp,$(wildcard $(SS)/*.cpp))
