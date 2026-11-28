@@ -1,0 +1,58 @@
+glue: let a port sample where the CPU is
+
+A port that wants to know where PowerPC Mac OS spends its time (the
+ROM's 68k emulator, its dispatch table, the rest of the ROM, native code
+in RAM, nested execute() calls) can sample the CPU from its periodic
+seam (PPC_CHECK_TICKS, 0004), which runs on the emulation thread between
+two blocks. Nothing outside the glue could read the PC, and nothing at
+all could read the execute() nesting depth.
+
+ppc_sample() returns the PC, r24 (the 68k PC while the ROM's emulator
+runs) and the depth, through a get_execute_depth() accessor; it answers
+false before the CPU exists.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -253,6 +253,9 @@
+ 
+ public:
+ 
++	// How deep execute() is nested now, for a port sampling where time goes
++	int get_execute_depth() const { return execute_depth; }
++
+ 	// Initialization & finalization
+ 	void initialize();
+ #ifdef SHEEPSHAVER
+diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+--- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
++++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+@@ -177,6 +177,11 @@
+ 	// Handle MacOS interrupt
+ 	void interrupt(uint32 entry);
+ 
++	// Where the CPU is, for a port's profiler: PC, r24 (the 68k PC while the
++	// ROM's 68k emulator runs) and the execute() nesting depth
++	void sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
++		{ *p_pc = pc(); *p_r24 = gpr(24); *p_depth = get_execute_depth(); }
++
+ 	// Make sure the SIGSEGV handler can access CPU registers
+ 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+ };
+@@ -899,6 +904,16 @@
+  *  Deinitialize emulation
+  */
+ 
++// A port's profiler samples the CPU from its periodic seam (PPC_CHECK_TICKS),
++// on the emulation thread, between two blocks. False before the CPU exists.
++bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
++{
++	if (ppc_cpu == NULL)
++		return false;
++	ppc_cpu->sample(p_pc, p_r24, p_depth);
++	return true;
++}
++
+ void exit_emul_ppc(void)
+ {
+ #if EMUL_TIME_STATS
