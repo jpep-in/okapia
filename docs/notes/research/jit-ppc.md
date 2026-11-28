@@ -963,8 +963,13 @@ ROM's `SynchIdleTime` patch logs `Macintosh idle` on this engine too, about 22 s
 `jitppc true`), and `run-test.sh` judging a PowerPC card or image (`OKAPIA_ENGINE=powerpc`), its verdict now a full
 `fsck_hfs` against the volume before the run, with drAtrb bit 11 read as in use. 7.6.1 with `jitppc true` killed
 after 150 s: OK, no structural damage, the volume left in use by bit 11 with a stale MDB for Mac OS's own mount
-check, which rebuilt it when measured ([Storage](../../topics/storage.md#status): the repair reads bit 8 only). Not done yet: `JIT_PPC_SELFTEST`, five in-place restarts, Shut Down from translated code, and everything on the
-Pi 4. The boot menu's second box waits too.
+check, which rebuilt it when measured ([Storage](../../topics/storage.md#status): the repair reads bit 8 only). `JIT_PPC_SELFTEST` (`OKAPIA_JIT_PPC_SELFTEST=1` or the trace build) runs the translator once
+through `call_macos5` before the Macintosh: `self-test PASS: loop 370 (want 370), marked 410 (want 410), re-emitted
+1111 2222 3333`, the counters moved (`in_place=2`), the heap unchanged. Five in-place restarts of 7.6.1 from the
+Finder with `jitppc true`, driven through the monitor on a card without OkapiaBench: 605,151 KB free after the
+arena, 604,882 KB at every one of the five, one arena claim; then Special → Shut Down from translated code, `Shut
+down cleanly, disk closed`, QEMU ended by the halt, the volume `0100` with nothing fsck had not found before but a
+second freed node, and the next boot's repair found it clean. Not done: everything on the Pi 4. The boot menu's second box waits too.
 
 - **The arena in the shared half**: `ExecMemArena(size)` in `execmem_circle.cpp` holds one static block
   (`malloc(size + 64 KB)`, aligned to 64 KB, made executable once), returns the same pointer to every caller and
@@ -1587,6 +1592,15 @@ re-emitted code without any cache maintenance ([68k JIT](jit-68k.md#executable-m
 clang with `sys_icache_invalidate`, so only the Pi checks the maintenance after each emission and patched branch. The
 68k translator ran on the Pi without such a test; this one is a regression check that costs one trace boot, its
 compiled-in vectors kept small.
+
+What exists (2026-11-28) is the smallest form of it, no harness vectors: `JitPpcSelfTest()` in
+`jit_ppc_circle.cpp`, built with `OKAPIA_JIT_PPC_SELFTEST=1` or `OKAPIA_TRACE=1` and called by `kernel_ppc.cpp`
+between `init_emul_ppc` and `emul_ppc`. Through `call_macos5`, so through the CPU the Macintosh will use and at the
+first level, it runs code it writes halfway up Mac RAM (and puts back): a `bdnz` loop with a store and a load (fresh
+emission, a chained exit patched, the fast memory path: 0x370), the same block after one of its words is rewritten
+and invalidated (a marked block's entry rewritten: 0x410, not the stale 0x370), and `li r3`; `blr` rewritten twice
+(re-emission in place over code already run). Each result comes out wrong, or never comes back, on a core whose
+caches miss the maintenance, which QEMU never shows; the counters line must move and the heap stay put.
 
 ### Who catches what
 
