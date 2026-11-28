@@ -997,6 +997,17 @@ second freed node, and the next boot's repair found it clean. The boot menu's se
 One commit per family, each with its vectors and fuzz family, in the order the interpreted-forms counter gives on the
 desktop and the Pi.
 
+**Phase 3 progress (2026-11-28).** Written in the worktree `../okapia-ppc` (branch `ppc-phase3`), still in `0027` and
+`0028`. First the counter: every handler call counts, as it runs, in a slot of its decoded entry (by Rc and OE, and
+by register for `mfspr`/`mtspr`); `PPC_JIT_STATS=n` prints the thirty most frequent after the counters,
+`PPC_JIT_FORMS=0` drops the count. A whole OkapiaBench run on the desktop (M3) before any Phase 3 form, in handler
+calls: 7.6.1 `addic` 3.5 G, `mullw` 1.9 G, `rlwimi` 1.1 G, `lwzx` 1.1 G, `extsh` 1.0 G, `slw` 0.90 G, `addc` 0.88 G,
+`srawi` 0.80 G, `srw` 0.78 G, `subfc` 0.62 G, `extsh.` 0.50 G, `lbzx` 0.40 G, `addic.` 0.38 G, `mtcrf` 0.30 G,
+`addco` 0.27 G; 8.6 `mullw` 2.2 G, `lwzx` 1.8 G, `subfc` 1.8 G, `extsh` 1.7 G, `slw` 1.1 G, `addic` 1.0 G, `srawi`
+1.0 G, `srw` 0.87 G, `lbzx` 0.66 G, `rlwimi` 0.65 G, `addc` 0.50 G, `extsh.` 0.48 G, `stmw` and `lmw` 0.42 G each.
+The 68k emulator's dispatch is not there: its `bctr` is already the inline lookup's, and the whole 7.6.1 run leaves
+for the loop on a table miss 0.67 M times (8.6: 1.7 M), against 2.7 M (3.4 M) budget exits.
+
 #### Integer forms where AArch64 and kpx disagree
 
 - **`divw`/`divwu`**: for a zero divisor and for `0x80000000 / −1`, kpx gives rA >> 31 (signed) and 0 (unsigned), and

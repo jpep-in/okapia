@@ -82,7 +82,11 @@ bisection PPC_JIT_CHAIN_KINDS (which exits link) and
 PPC_JIT_CHAIN_RANGE=lo-hi (which targets). ppc_jit_report() gives the
 counters as one line (blocks, handler sites, entries, links, flushes,
 marks, blocks kept and translated again, exits by kind) for a port's
-periodic report.
+periodic report. Every handler call counts in a slot of its decoded
+entry (by Rc and OE, and by register for mfspr and mtspr) as it runs:
+PPC_JIT_STATS prints the thirty most frequent after the counters, the
+order in which the forms left to handlers are worth translating;
+PPC_JIT_FORMS=0 drops the count.
 
 Test modes: PPC_JIT_PARANOID=1 compares every block the loop enters
 with its source, marked or not, and logs code changed with no
@@ -330,7 +334,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1638 @@
+@@ -0,0 +1,1742 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -413,6 +417,13 @@ new file mode 100644
 +struct ppc_jit_access {
 +	typedef powerpc_cpu::instr_info_t instr_info_t;
 +	enum { CFLOW_END_BLOCK = powerpc_cpu::CFLOW_END_BLOCK };
++	enum { XO_FORM = powerpc_cpu::XO_form };
++	// Whether bit 0 is Rc in this format
++	static bool has_rc(int format)
++	{
++		return format == powerpc_cpu::X_form || format == powerpc_cpu::XO_form || format == powerpc_cpu::XS_form
++			|| format == powerpc_cpu::A_form || format == powerpc_cpu::M_form || format == powerpc_cpu::XFL_form;
++	}
 +	static powerpc_registers *regs(powerpc_cpu *cpu) { return &cpu->regs(); }
 +	static const instr_info_t *decode(powerpc_cpu *cpu, uint32 opcode) { return cpu->decode(opcode); }
 +	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
@@ -441,6 +452,7 @@ new file mode 100644
 +	bool lut;				// PPC_JIT_LUT=0: no inline lookup at bclr, bcctr and handler branches
 +	unsigned lut_bits;		// PPC_JIT_LUT_BITS: the lookup table's size, 0 to 16 (one entry: every lookup collides)
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
++	bool forms;				// PPC_JIT_FORMS=0: no count of the forms run through their handler
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
 +	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
 +	// Test modes
@@ -942,6 +954,7 @@ new file mode 100644
 +
 +powerpc_cpu *jit_cpu;			// the CPU the thunks were built for
 +unsigned long test_count[3];	// returns to the loop since the last PPC_JIT_IRQ, FLUSH, MARK
++unsigned long stats_count;		// and since the last PPC_JIT_STATS line
 +bool flush_pending;
 +unsigned long flush_generation;	// raised by every flush: a site from before is gone
 +
@@ -950,6 +963,91 @@ new file mode 100644
 +	unsigned long entries, flushes, invalidations, inval_hits, links;
 +	unsigned long inval_all, marks, kept, retranslated, in_place, unannounced;
 +} stats;
++
++/*
++ *  The interpreted-forms counter: how often each decoded entry ran through
++ *  its handler from translated code, by Rc and OE, and by register for
++ *  mfspr and mtspr. A slot is found when the form is translated; the block
++ *  counts in it each time the call runs.
++ */
++
++struct form_slot {
++	const instr_info_t *ii;	// the key only: a CPU made again has another table
++	uint32 detail;			// FORM_RC, FORM_OE, or the SPR number | FORM_SPR
++	char name[12];
++	uint64 count;
++};
++enum { FORM_RC = 1, FORM_OE = 2, FORM_SPR = 0x10000 };
++const unsigned FORM_SLOTS = 4096;
++form_slot *forms;
++unsigned n_forms;
++
++form_slot *form_find(const instr_info_t *ii, uint32 opcode)
++{
++	uint32 detail;
++	if (ii->opcode == 31 && (ii->xo == 339 || ii->xo == 467))
++		detail = FORM_SPR | ((opcode >> 16) & 31) | (((opcode >> 11) & 31) << 5);
++	else
++		detail = (opcode & 1 && ppc_jit_access::has_rc(ii->format) ? FORM_RC : 0) | (ii->format == ppc_jit_access::XO_FORM && (opcode & 0x400) ? FORM_OE : 0);
++	const uint32 h = (uint32)((uintptr)ii >> 3) * 0x9e3779b1u ^ detail;
++	for (unsigned i = h & (FORM_SLOTS - 1), k = 0; k < FORM_SLOTS; i = (i + 1) & (FORM_SLOTS - 1), k++) {
++		form_slot *f = &forms[i];
++		if (f->ii == ii && f->detail == detail)
++			return f;
++		if (f->ii == NULL) {
++			if (n_forms >= FORM_SLOTS / 2)
++				return NULL;			// full enough: the rest is not counted
++			n_forms++;
++			f->ii = ii;
++			f->detail = detail;
++			memcpy(f->name, ii->name, sizeof f->name);
++			f->name[sizeof f->name - 1] = 0;
++			return f;
++		}
++	}
++	return NULL;
++}
++
++// The top forms by count, as "name=count" words, into buf
++int forms_report(char *buf, size_t size, unsigned top)
++{
++	size_t len = 0;
++	if (size)
++		buf[0] = 0;
++	if (!forms)
++		return 0;
++	uint64 floor = ~(uint64)0;			// the next one is the largest count below this
++	const form_slot *last = NULL;
++	for (unsigned n = 0; n < top; n++) {
++		const form_slot *best = NULL;
++		for (unsigned i = 0; i < FORM_SLOTS; i++) {
++			const form_slot *f = &forms[i];
++			if (!f->ii || !f->count)
++				continue;
++			// strictly below the previous one, or equal and after it in the table
++			if (f->count > floor || (f->count == floor && f <= last))
++				continue;
++			if (!best || f->count > best->count)
++				best = f;
++		}
++		if (!best)
++			break;
++		floor = best->count;
++		last = best;
++		char name[32];
++		if (best->detail & FORM_SPR)
++			snprintf(name, sizeof name, "%s(%u)", best->name, best->detail & 0x3ff);
++		else
++			snprintf(name, sizeof name, "%s%s%s", best->name, best->detail & FORM_OE ? "o" : "",
++				best->detail & FORM_RC ? "." : "");
++		const int w = snprintf(buf + len, size > len ? size - len : 0, "%s%s=%llu", n ? " " : "", name,
++			(unsigned long long)best->count);
++		if (w < 0 || len + w >= size)
++			break;
++		len += w;
++	}
++	return (int)len;
++}
 +
 +void flush_all(powerpc_cpu *cpu)
 +{
@@ -1080,6 +1178,13 @@ new file mode 100644
 +void emit_handler(uint32 opcode, const instr_info_t *ii)
 +{
 +	materialise();
++	if (sw.forms)
++		if (form_slot *f = form_find(ii, opcode)) {
++			MOV_ximm(2, (uintptr)&f->count);
++			LDR_xi(3, 2, 0);
++			ADD_xi(3, 3, 1);
++			STR_xi(3, 2, 0);
++		}
 +	MOV_wimm(0, cx.pc);
 +	MOV_wimm(1, opcode);
 +	MOV_ximm(2, (uintptr)ii->execute.ptr());
@@ -1704,9 +1809,11 @@ new file mode 100644
 +
 +void print_stats(void)
 +{
-+	char line[512];
++	char line[1024];
 +	ppc_jit_arm64_report(line, sizeof line);
 +	fprintf(stderr, "ppc-jit: %s\n", line);
++	if (forms_report(line, sizeof line, 30))
++		fprintf(stderr, "ppc-jit: interpreted %s\n", line);
 +}
 +
 +} // namespace
@@ -1782,6 +1889,7 @@ new file mode 100644
 +	if (sw.lut_bits > 16)
 +		sw.lut_bits = 16;
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
++	sw.forms = env_ulong("PPC_JIT_FORMS", 1) != 0;
 +	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
 +	if (sw.code_size < 256 * 1024)
 +		sw.code_size = 256 * 1024;
@@ -1812,10 +1920,11 @@ new file mode 100644
 +	src_words = (uint32 *)calloc(SRC_MAX, sizeof(uint32));
 +	code_bits = (uint8 *)calloc(1, CODE_BITS_SIZE);
 +	lut = (lut_entry *)calloc(1u << 16, sizeof(lut_entry));
-+	void *p = block_table && made && src_words && code_bits && lut ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
++	forms = (form_slot *)calloc(FORM_SLOTS, sizeof(form_slot));
++	void *p = block_table && made && src_words && code_bits && lut && forms ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
 +	if (!p) {
-+		free(block_table); free(made); free(src_words); free(code_bits); free(lut);
-+		block_table = NULL; made = NULL; src_words = NULL; code_bits = NULL; lut = NULL;
++		free(block_table); free(made); free(src_words); free(code_bits); free(lut); free(forms);
++		block_table = NULL; made = NULL; src_words = NULL; code_bits = NULL; lut = NULL; forms = NULL;
 +		fprintf(stderr, "ppc-jit: no memory for the translator, the interpreter runs\n");
 +		return false;
 +	}
@@ -1899,7 +2008,6 @@ new file mode 100644
 +	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
 +	powerpc_spcflags &spcflags = ppc_jit_access::spcflags(cpu);
 +	bool invalidated = false;
-+	unsigned long stats_count = 0;
 +
 +	uint32 *site = NULL;				// the exit translated code just left by, to link
 +	unsigned long site_generation = 0;
