@@ -235,6 +235,7 @@ applied is skipped.
 | macemu `0023` ppc-cpu: start the vector state at zero | VRs, VSCR, VRSAVE and the reservation came uninitialised from `operator new` |
 | macemu `0024` spcflags: set and clear atomically | the spinlock is empty on AArch64; a timer thread's flag could be lost (8,000 of 4,000,000 in jit-test's race) |
 | macemu `0025` ppc-execute: tw and twi trap only when their condition holds | not decoded before: every `twi 4,r3,0` null check went through `execute_illegal` |
+| macemu `0026` glue: let a port sample where the CPU is | `ppc_sample()`: PC, r24, `execute()` depth; read by the PowerPC profile (`OKAPIA_PPC_PROFILE`) |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 
