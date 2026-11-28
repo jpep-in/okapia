@@ -561,11 +561,26 @@ compare marked per block: a range invalidation looks up the blocks that can touc
 before it) and costs nothing elsewhere, and no instruction is added at a block's head. `selfmod.txt` (`0017`) gains
 five cases: a linked call into a rewritten body, a return into rewritten code, a range 168 bytes into its block,
 `cpu_codegen`'s pattern 5,000 times and two blocks rewritten in turn. OkapiaBench, every check equal on 7.6.1
-and 8.6: `cpu_codegen` 0.49× and 0.76× the interpreter (0.07× and 0.09× before), 300,000 rewrites of which 299,998
+and 8.6: `cpu_codegen` 0.49× and 0.69–0.76× the interpreter (0.07× and 0.09× before), 300,000 rewrites of which 299,998
 retranslated in place. What is left there is the host's: each rewrite costs two instruction-cache syncs (the mark,
 the new code), about 90 ns each on the M3 whatever their size (`sys_icache_invalidate` or `DC CVAU`/`IC IVAU` and
 barriers by hand), against 210 ns for the interpreter's whole iteration; a head check in data instead of a patched
 word would save one sync and cost every block entry two instructions, which the measured workloads do not justify.
+Then the test modes (`0027`, beside the bisect switches; listed in `jit-test/README.md`): `PPC_JIT_PARANOID=1`
+compares every block the loop enters with its source, marked or not, and logs code changed with no invalidation;
+`PPC_JIT_POISON=flags,scratch,shadow` fills NZCV, `x1`–`x4`, `x16`, `x17` (and `x0` after a handler), or the register
+file's copies of the pinned GPRs with `0xdeadbeef` at every block entry and handler return (no block ignores
+incoming flags here, CR being whole at every entry, so `flags` poisons them everywhere they are dead);
+`PPC_JIT_IRQ=n` triggers an interrupt every n returns to the loop, SheepShaver's glue raising `INTFLAG_VIA` first
+(`ppc_jit_arm64_irq_hook`), as the tick does; `PPC_JIT_FLUSH=n` forgets every translation and `PPC_JIT_MARK=n`
+marks them all every n returns. The harness is equal under each (and under `BLOCK=1`, `PIN=0`, `CHAIN=0`,
+`LUT_BITS=0`, a 256 KB arena, `BUDGET=1`, `HELPERS=1`, `MEM=0`). OkapiaBench, every check equal: 7.6.1 with
+`IRQ=500`, with `FLUSH=20000` (282 flushes), with `PARANOID=1` (no unannounced change in the whole run: the decode
+cache's contract holds for 7.6.1 as far as the loop sees), with `MARK=5000` and every poison at once (2.4 M marks,
+2.1 M kept); 8.6 with `IRQ=500` and `FLUSH=20000` together. Under `IRQ` the guest's clock runs fast, so its times
+are not speeds. A quiet run of both afterwards, every check equal: by geometric mean over the 95 timed tests 2.85×
+the interpreter on 7.6.1 and 3.62× on 8.6 (2.81× and 3.51× before coherence), processor 2.9× and 3.0×, Embench
+4.6× (by `gsf`), `cpu_codegen` 0.49× and 0.69×.
 
 Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
 (`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite

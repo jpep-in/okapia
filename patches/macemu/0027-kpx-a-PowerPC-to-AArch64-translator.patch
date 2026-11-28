@@ -84,6 +84,15 @@ counters as one line (blocks, handler sites, entries, links, flushes,
 marks, blocks kept and translated again, exits by kind) for a port's
 periodic report.
 
+Test modes: PPC_JIT_PARANOID=1 compares every block the loop enters
+with its source, marked or not, and logs code changed with no
+invalidation; PPC_JIT_POISON=flags,scratch,shadow fills NZCV, the
+scratch registers, or the register file's copies of the pinned GPRs
+with garbage at every block entry and handler return; PPC_JIT_IRQ=n
+triggers an interrupt every n returns to the loop (SheepShaver's glue
+raises INTFLAG_VIA first, as a tick does); PPC_JIT_FLUSH=n forgets
+every translation and PPC_JIT_MARK=n marks them all every n returns.
+
 jit-test (0017) builds a third testppc on AArch64 hosts, testppc-jit,
 and compare.py compares it with the plain loop on every vector and on
 the two random streams, whose digests must be the interpreter's.
@@ -210,18 +219,35 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -193,6 +193,10 @@
- #if PPC_ENABLE_JIT
+@@ -185,6 +185,15 @@
+ 	// Make sure the SIGSEGV handler can access CPU registers
+ 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+ };
++
++#if PPC_ENABLE_JIT_ARM64
++// PPC_JIT_IRQ, a test mode of the translator: the flag a port's tick raises
++// before it triggers the interrupt
++static void jit_test_irq(void)
++{
++	SetInterruptFlag(INTFLAG_VIA);
++}
++#endif
+ 
+ sheepshaver_cpu::sheepshaver_cpu()
+ {
+@@ -194,6 +203,11 @@
  	if (PrefsFindBool("jit"))
  		enable_jit();
-+#endif
+ #endif
 +#if PPC_ENABLE_JIT_ARM64
 +	if (PrefsFindBool("jit"))
 +		enable_jit_arm64();
- #endif
++	ppc_jit_arm64_irq_hook = jit_test_irq;
++#endif
  }
  
-@@ -736,6 +740,29 @@
+ void sheepshaver_cpu::init_decoder()
+@@ -736,6 +750,29 @@
  	ppc_cpu->invalidate_cache_range(start, end);
  }
  
@@ -255,7 +281,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.hpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.hpp
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,44 @@
 +/*
 + *  ppc-jit-arm64.hpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -287,6 +313,10 @@ new file mode 100644
 +// Counters, as one line, for a port's periodic report
 +extern int ppc_jit_arm64_report(char *buf, size_t size);
 +
++// PPC_JIT_IRQ=n (a test mode) triggers an interrupt every n returns to the
++// loop; a port sets this to raise the flag its tick raises first
++extern void (*ppc_jit_arm64_irq_hook)(void);
++
 +// What the host provides. A hosted build takes the translator's own; a port
 +// with no mmap defines JIT_PPC_OWN_MEMORY and supplies jit_ppc_host_alloc_code,
 +// and JIT_PPC_OWN_POLL for jit_ppc_host_poll, called each time translated code
@@ -300,7 +330,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1566 @@
+@@ -0,0 +1,1638 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -348,6 +378,8 @@ new file mode 100644
 +
 +#if PPC_ENABLE_JIT_ARM64
 +
++void (*ppc_jit_arm64_irq_hook)(void);
++
 +#include <cstddef>
 +#include <cstdio>
 +#include <cstdlib>
@@ -385,6 +417,7 @@ new file mode 100644
 +	static const instr_info_t *decode(powerpc_cpu *cpu, uint32 opcode) { return cpu->decode(opcode); }
 +	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
 +	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
++	static void trigger_interrupt(powerpc_cpu *cpu) { cpu->trigger_interrupt(); }
 +};
 +typedef ppc_jit_access::instr_info_t instr_info_t;
 +typedef void (*handler_fn)(powerpc_cpu *, uint32);
@@ -410,7 +443,15 @@ new file mode 100644
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
 +	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
++	// Test modes
++	bool paranoid;			// PPC_JIT_PARANOID=1: every block entered from the loop compared with its source
++	unsigned poison;		// PPC_JIT_POISON=flags,scratch,shadow (POISON_*)
++	unsigned long irq;		// PPC_JIT_IRQ=n: an interrupt triggered every n returns to the loop
++	unsigned long flush;	// PPC_JIT_FLUSH=n: every translation forgotten every n returns
++	unsigned long mark;		// PPC_JIT_MARK=n: every translation marked, to be compared, every n returns
 +};
++enum { POISON_FLAGS = 1, POISON_SCRATCH = 2, POISON_SHADOW = 4 };
++const uint32 POISON_WORD = 0xdeadbeef;
 +switches_t sw;
 +
 +unsigned long env_ulong(const char *name, unsigned long dflt)
@@ -686,6 +727,30 @@ new file mode 100644
 +typedef uint64 (*enter_fn)(void *code);
 +enter_fn jit_enter;
 +
++// Test modes: what translated code must not rely on, made garbage where it
++// gets control (a block's entry, a handler's return)
++void emit_poison(void)
++{
++	if (sw.poison & POISON_SHADOW) {
++		// The register file's copies of pinned GPRs: a path that reads one
++		// without having stored it reads this
++		MOV_wimm(IP0, POISON_WORD);
++		for (int r = 0; r < 32; r++)
++			if (host_of[r] >= 0)
++				STR_wi(IP0, X_REGS, gpr_off(r));
++	}
++	if (sw.poison & POISON_SCRATCH) {
++		MOV_ximm(IP0, ((uint64)POISON_WORD << 32) | POISON_WORD);
++		for (int r = 1; r <= 4; r++)
++			MOV_xx(r, IP0);
++		MOV_xx(IP1, IP0);
++	}
++	if (sw.poison & POISON_FLAGS) {
++		// N Z C V all set: no compare gives that, LT and EQ together
++		MOV_ximm(IP0, 0xf0000000);
++		emit(0xd51b4200 | IP0);			// MSR NZCV, x16
++	}
++}
 +
 +void build_thunks(powerpc_cpu *cpu)
 +{
@@ -709,6 +774,7 @@ new file mode 100644
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
 +	MOV_wimm(W_BUDGET, sw.budget);
++	emit_poison();
 +	BR(0);
 +
 +	// w0 = the next PC, x1 = the site
@@ -752,6 +818,9 @@ new file mode 100644
 +	uint32 *leave = CBNZ_w_fwd(0);
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
++	emit_poison();
++	if (sw.poison & POISON_SCRATCH)
++		MOV_xx(0, IP0);
 +	LDR_x_post(30, SP, 16);
 +	RET();
 +	fix19(leave, code_ptr);
@@ -872,13 +941,14 @@ new file mode 100644
 + */
 +
 +powerpc_cpu *jit_cpu;			// the CPU the thunks were built for
++unsigned long test_count[3];	// returns to the loop since the last PPC_JIT_IRQ, FLUSH, MARK
 +bool flush_pending;
 +unsigned long flush_generation;	// raised by every flush: a site from before is gone
 +
 +struct stats_t {
 +	unsigned long blocks, guest_insns, host_words, handlers;
 +	unsigned long entries, flushes, invalidations, inval_hits, links;
-+	unsigned long inval_all, marks, kept, retranslated, in_place;
++	unsigned long inval_all, marks, kept, retranslated, in_place, unannounced;
 +} stats;
 +
 +void flush_all(powerpc_cpu *cpu)
@@ -1561,8 +1631,8 @@ new file mode 100644
 +// grows longer
 +const uint32 MAX_VERSIONS = 256;
 +
-+// The loop is about to enter the block: if it is marked, its source is
-+// compared first. Equal, its entry gets its own first
++// The loop is about to enter the block: if it is marked (with PPC_JIT_PARANOID,
++// always), its source is compared first. Equal, its entry gets its own first
 +// word back; different, it is translated again: where it was if it is the
 +// last code emitted (code that is rewritten and run in turn, as a JIT's or
 +// cpu_codegen's), after the rest otherwise, its old entry then branching to
@@ -1571,16 +1641,20 @@ new file mode 100644
 +// to enter.
 +uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
 +{
-+	if (!e->marked)
++	if (!e->marked && !sw.paranoid)
 +		return e->code;
 +	if (source_equal(e)) {
-+		write_begin();
-+		patch_word(e->code, e->head);
-+		write_done();
-+		e->marked = false;
-+		stats.kept++;
++		if (e->marked) {
++			write_begin();
++			patch_word(e->code, e->head);
++			write_done();
++			e->marked = false;
++			stats.kept++;
++		}
 +		return e->code;
 +	}
++	if (!e->marked && ++stats.unannounced <= 16)
++		fprintf(stderr, "ppc-jit: code at %08x changed with no invalidation\n", e->pc);
 +	uint32 * const old = e->code;
 +	stats.retranslated++;
 +	if (e->end == code_ptr) {
@@ -1672,11 +1746,11 @@ new file mode 100644
 +{
 +	return snprintf(buf, size,
 +		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
-+		"marks=%lu kept=%lu again=%lu in_place=%lu "
++		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
 +		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu",
 +		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.links, stats.flushes,
 +		stats.invalidations, stats.inval_all, stats.inval_hits,
-+		stats.marks, stats.kept, stats.retranslated, stats.in_place,
++		stats.marks, stats.kept, stats.retranslated, stats.in_place, stats.unannounced,
 +		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
 +		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
 +		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED]);
@@ -1713,6 +1787,19 @@ new file mode 100644
 +		sw.code_size = 256 * 1024;
 +	if (const char *d = getenv("PPC_JIT_DUMP"))
 +		sw.dump = fopen(d, "w");
++	sw.paranoid = env_ulong("PPC_JIT_PARANOID", 0) != 0;
++	sw.poison = 0;
++	if (const char *p = getenv("PPC_JIT_POISON")) {
++		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
++		if (strstr(p, "scratch")) sw.poison |= POISON_SCRATCH;
++		if (strstr(p, "shadow")) sw.poison |= POISON_SHADOW;
++	}
++	sw.irq = env_ulong("PPC_JIT_IRQ", 0);
++	sw.flush = env_ulong("PPC_JIT_FLUSH", 0);
++	sw.mark = env_ulong("PPC_JIT_MARK", 0);
++	if (sw.paranoid || sw.poison || sw.irq || sw.flush || sw.mark)
++		fprintf(stderr, "ppc-jit: test modes paranoid=%d poison=%u irq=%lu flush=%lu mark=%lu\n",
++			sw.paranoid, sw.poison, sw.irq, sw.flush, sw.mark);
 +
 +	for (int r = 0; r < 32; r++)
 +		host_of[r] = -1;
@@ -1840,6 +1927,21 @@ new file mode 100644
 +		site = (uint32 *)(uintptr)jit_enter(code);
 +		stats.entries++;
 +		jit_ppc_host_poll();
++		if (sw.irq && ++test_count[0] >= sw.irq) {
++			// As a port's tick does: its flag, then the trigger
++			test_count[0] = 0;
++			if (ppc_jit_arm64_irq_hook)
++				ppc_jit_arm64_irq_hook();
++			ppc_jit_access::trigger_interrupt(cpu);
++		}
++		if (sw.flush && ++test_count[1] >= sw.flush) {
++			test_count[1] = 0;
++			flush_pending = true;
++		}
++		if (sw.mark && ++test_count[2] >= sw.mark) {
++			test_count[2] = 0;
++			mark_all();
++		}
 +		if (!spcflags.empty()) {
 +			if (!ppc_jit_access::check_spcflags(cpu))
 +				break;
