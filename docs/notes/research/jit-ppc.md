@@ -1222,7 +1222,7 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   sixteen million `fadd`/`fmul` iterations take 2.74 s instead of 0.23 s in the interpreter. Folding the host's
   accumulated FPSR flags instead, never cleared, would count the host's own FP work on the CPU thread. Mac OS barely
   reads them (below). The 22 `known_` vectors expect them, and the OE/UE scaled results, and stay `KNOWN`. On the
-  others kpx gave 2,805 wrong answers at first, the bugs fixed below.
+  others kpx gave 2,807 wrong answers at first, the bugs fixed below.
 - **Who reads FPSCR.** A whole OkapiaBench run after Phase 3, handler calls: 7.6.1 `mffs` 2.36 M, `mtfsf` 2.75 M,
   `fcmpu` 4.56 M, `mcrfs`, `fcmpo` and every FP record form 0; 8.6 `mffs` 7.27 M, `mtfsf` 10.3 M, `fcmpu` 8.12 M,
   `fcmpo` 4. Against 102 M (7.6.1) and 117 M (8.6) forms that set FPRF: one read of FPRF for 43 and for 16 writes,
@@ -1232,10 +1232,14 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   (AArch64 propagates a signalling NaN before a quiet one wherever it stands, and `-x` and `fma(x, y, -z)` negate
   the NaN they pass) where a PowerPC takes frA, frB, frC in that order and keeps the sign; VE=1 and an invalid
   operation, or ZE=1 and a zero divide, wrote FRT and FPRF, which must stay; and under VE=1 FPRF was never set.
-  1,617 answers; FP stream digest `16cb683647906475`. `0031`: `fnmadd` was `-mathlib_fmadd()`, which clang and GCC
+  1,639 answers; FP stream digest `16cb683647906475`. `0031`: `fnmadd` was `-mathlib_fmadd()`, which clang and GCC
   compile into AArch64's `FNMADD` (`FMSUB` for `fnmsub`), rounding the negated exact value: another result in RP and
   RM, +0 for −0; the negation now goes through a volatile. `fnmadds`, `fnmsubs` and `fres` classified their result
-  as a double (a single denormal read as normal). 876 answers; digest `6fa67e712ed4b001`.
+  as a double (a single denormal read as normal). 876 answers; digest `6fa67e712ed4b001`. `0032`: `mtfsfi` put its
+  immediate unshifted under the field's mask, so only field 7 (RN) ever got it and any other field was cleared, and
+  `mtfsfi 0` could not write FX; VX and FEX, summaries, were made again after the FPSCR moves only in builds with
+  FPU exceptions; `mtfsb1` set no FX. 292 answers; digest `1ad8afdacf860dab`. Every vector but the 22 `known_` now
+  gets the architecture's answer.
 
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 

@@ -15,7 +15,7 @@ fctiwz (a NaN, or a value outside a word once rounded). FPRF was never
 set while VE=1; it is set whenever the result is written.
 
 The common path costs one test of the result and of FPSCR, which was
-read anyway. jit-test's vectors/fpu.txt (0029) holds the cases: 1,617
+read anyway. jit-test's vectors/fpu.txt (0029) holds the cases: 1,639
 answers kpx did not give before. The FP stream's digest changes:
 16cb683647906475.
 
