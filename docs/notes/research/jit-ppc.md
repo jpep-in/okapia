@@ -1227,6 +1227,11 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   `fcmpo` 4. Against 102 M (7.6.1) and 117 M (8.6) forms that set FPRF: one read of FPRF for 43 and for 16 writes,
   and `mffs` comes with `mtfsf` (a save and restore). FPRF is classified lazily (Phase 4's design), CR1 never
   matters.
+- **kpx's FPU bugs**, each a patch after `0029` with its vectors there. `0030`: a NaN result took the host's rules
+  (AArch64 propagates a signalling NaN before a quiet one wherever it stands, and `-x` and `fma(x, y, -z)` negate
+  the NaN they pass) where a PowerPC takes frA, frB, frC in that order and keeps the sign; VE=1 and an invalid
+  operation, or ZE=1 and a zero divide, wrote FRT and FPRF, which must stay; and under VE=1 FPRF was never set.
+  1,617 answers; FP stream digest `16cb683647906475`.
 
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 

@@ -314,14 +314,14 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # submodule, with the decode cache and without. Every vector must agree between
 # the two builds, and the integer stream's digest is pinned: 2,000 blocks of 64
 # random integer, CR, XER, load and store instructions; the FP stream's, pinned
-# after the interpreter's FP fixes (patches/macemu/0018-0020), the same with FP
+# after the interpreter's FP fixes (patches/macemu/0018-0020, 0030-0032), the same with FP
 # and FPSCR instructions. A change of digest is an interpreter change, made on
 # purpose in its own commit. Last, two threads race on one spcflags word (0024).
 # On an AArch64 host a third build runs the PowerPC translator (0027): compare.py
 # holds it to the plain loop on every vector and to testppc's two digests.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
 PPC_INT_DIGEST := a9d5c9fb92f6f474
-PPC_FP_DIGEST := d85a9beb6a5bdff1
+PPC_FP_DIGEST := 16cb683647906475
 check-ppc:
 	@$(MAKE) --no-print-directory -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test
 	cd $(PPC_JIT_TEST) && python3 -I compare.py --bin $(CURDIR)/ppc-jit-test
