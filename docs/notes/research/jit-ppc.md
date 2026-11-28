@@ -239,6 +239,31 @@ the first board step (Phase 2b).
   5. Circle glue, `JIT_PPC_SELFTEST`, QEMU, `run-test.sh`.
   6. The Pi 4; then forms again, in the order the counters give.
 
+### Decisions of 2026-11-28
+
+Taken by the owner after Phase 0 landed; each overrides what this page says elsewhere until it is rewritten.
+
+- **One commit per coherent change**, the patch with its `build.md` row: a regression is then found by bisecting
+  commits, as `0021`'s was found by bisecting patches.
+- **kpx changes that alter behaviour are developed in a worktree of their own** (`../okapia-ppc`, its submodules
+  bootstrapped), exported, then applied here: other sessions compile this checkout's `external/macemu`.
+- **`0001` and `0004` are rewritten in place**, in that worktree, in one step each: the recorder's freeze at the
+  first stray needs a line among `0001`'s, and 0004's wording counts blocks.
+- **The translator is ours, after reading emu68's and PearPC's** (and Cemu's allocator): route G's conventions, the
+  banked memory, the seam, the harness. Code is borrowed where its licence allows it (GPL-2.0-or-later, GPL-3.0,
+  MPL-2.0 per file), named in the file's header and in the patch; ideas freely. A memory management unit is not in
+  kpx or SheepShaver; Mac OS 9.1 and later and Mac OS X need one, and PearPC's MMU path is the reference for that
+  later step, which this translator does not preclude (its memory path stays one function).
+- **Phase 1 is a targeted reading**, the skeleton's four or five decisions first (pinning, CR, chaining, memory),
+  the references reopened whenever a form or a mechanism could be reused rather than written again.
+- **The pinning map comes from the profile of Mac OS 8.6** (`OKAPIA_PPC_PROFILE`), not from a fixed list.
+- **The M3 is the reference host** for every compared desktop reading; the M4's figures stay dated references.
+- **OkapiaBench's canonical binary is built here** (Retro68 with GCC 16.1, `-DFAMILY`, `-DSHUTDOWN`, `ppcf`), its
+  sha256 recorded in [Benchmarks](../../contributing/benchmarks.md); the interpreted reference is made with it.
+- **The kernel keeps the flight recorder at level 1**: it costs nothing until started (the test is at decode).
+- **The board's FP digest waits for Phase 2b**; **`cpuppc` stays 7400**; **the series goes upstream with the
+  translator**, not before.
+
 ### Where it is written
 
 1. **Sources** in `external/macemu`'s working tree, `SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/`, behind
@@ -377,8 +402,8 @@ desktop fault handler, and 0004's rewrite.
     (`ppc-execute.cpp:59-66`; `ignoreillegal` defaults to true, `SS/prefs_items.cpp:100`, so `abort()` is not reached on
     Okapia).
   - `spcflags`' `set()`/`clear()` with `__atomic_fetch_or`/`__atomic_fetch_and` ([Risks](#risks)).
-- **Okapia's side of the recorder**, an Okapia commit after the `logging` patch. The kernel's `ENGINE_DEFINES` take
-  `-DPPC_FLIGHT_RECORDER=0` once `0016` allows it (`src/kernel/Makefile:135`; 512 KB of heap saved,
+- **Okapia's side of the recorder**, an Okapia commit after the `logging` patch. The kernel keeps level 1 (decided
+  2026-11-28: the test is at decode, so the recorder costs nothing until started; level 0 would save 512 KB of heap,
   `ppc-cpu.hpp:145-159`); the desktop keeps level 1 and takes level 2 through `PPCEXTRA` (about 13 MB for 32,768
   steps). Hosted, `OKAPIA_PPC_FLIGHT=1` starts it in `src/kernel/kernel_ppc.cpp` between `init_emul_ppc ()` and
   `emul_ppc ()` (`:191-192`; the desktop compiles that file), so the boot is covered (`start_log()` flushes the decode
