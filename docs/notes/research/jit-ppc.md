@@ -1027,8 +1027,13 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   product differs from its own low word sign-extended (`CMP x, w, SXTW`, flags free once the field is whole).
   `divwu` is `UDIV`, whose zero divisor gives kpx's 0; `divw` is `SDIV` with divisors 0 and −1 (`(b + 1) >> 1 = 0`,
   no flag) branching to kpx's answers: rA >> 31 for 0, −rA for −1 but −1 for `0x80000000`. A mutant without that
-  last case fails 8 vectors. `divwo`/`divwuo` stay the handler's. 19,890 vectors. All 3.97× and 4.23×; Toolbox
+  last case fails 8 vectors. `divwo`/`divwuo` stay the handler's. 19,887 vectors. All 3.97× and 4.23×; Toolbox
   5.68× and 5.49×, Embench 6.19× and 6.23×, processor 3.13× and 3.30×.
+- **Shifts** (`slw`, `srw`, `sraw`, `srawi`): the X forms of `LSLV`, `LSRV`, `ASRV` on the zero- or sign-extended
+  source take rB mod 64, which is kpx's six bits, so 32–63 give 0 or the sign with no test. CA for `sraw`: the
+  bits lost are the source XOR the result shifted back, made one bit by `NEG`/`ORR` and ANDed with the sign;
+  `srawi` the same on a logical-immediate mask. 23,398 vectors. All 4.53× and 4.88×; Color QuickDraw 4.50× and
+  5.42×, applications 4.74× and 4.64×, processor 3.48× and 3.59×.
 
 #### Integer forms where AArch64 and kpx disagree
 
