@@ -226,7 +226,7 @@ applied is skipped.
 | macemu `0014` fpu: a 68881 core on the 68K softfloat | `fpu_softfloat.cpp`, from `fpu_mpfr.cpp`; the default FPU |
 | macemu `0015` configure: offer the softfloat FPU core | `--enable-fpe=softfloat` upstream; Okapia's Makefile does not use it |
 | macemu `0016` kpx: let a build set the PowerPC switches | `#ifndef` around `sysdeps.h`'s `PPC_*` switches, the decode cache's size as `PPC_DECODE_CACHE_ENTRIES`; defaults unchanged, so `-DPPC_DECODE_CACHE=0` or `-DPPC_FLIGHT_RECORDER=2` now take effect ([PowerPC JIT plan](../notes/research/jit-ppc.md#phase-0--the-reference-and-the-instruments)) |
-| macemu `0017` jit-test: the PowerPC core alone, with no ROM | `SheepShaver/jit-test/`: `testppc` on the banked memory model, with and without the decode cache; `compare.py`; macemu-jit's 298 vectors and known answers (`vectors/extra.txt`); run by `make -C tests/host check-ppc` |
+| macemu `0017` jit-test: the PowerPC core alone, with no ROM | `SheepShaver/jit-test/`: `testppc` on the banked memory model, with and without the decode cache, and translated (`testppc-jit`, AArch64, once `0027` is in); `compare.py`; macemu-jit's 298 vectors and known answers (`vectors/extra.txt`); run by `make -C tests/host check-ppc` |
 | macemu `0018` ppc-execute: mtfsb1 sets its bit | the bit was left to `record_fpscr()`, compiled out: `mtfsb1 30/31` could not select a rounding mode |
 | macemu `0019` ppc-execute: fctiw rounds ties to even under RN=0 | `round()` took ties away from zero on hosts without `mathlib_lrint`, AArch64 among them |
 | macemu `0020` mathlib: the fused forms round once, through fma() | `fma()`/`fmaf()`; the single forms get ops of their own (the decode table changes, so `ppc-execute-impl.cpp` is made again) |
@@ -236,6 +236,7 @@ applied is skipped.
 | macemu `0024` spcflags: set and clear atomically | the spinlock is empty on AArch64; a timer thread's flag could be lost (8,000 of 4,000,000 in jit-test's race) |
 | macemu `0025` ppc-execute: tw and twi trap only when their condition holds | not decoded before: every `twi 4,r3,0` null check went through `execute_illegal` |
 | macemu `0026` glue: let a port sample where the CPU is | `ppc_sample()`: PC, r24, `execute()` depth; read by the PowerPC profile (`OKAPIA_PPC_PROFILE`) |
+| macemu `0027` kpx: a PowerPC to AArch64 translator, the skeleton | `PPC_ENABLE_JIT_ARM64`, `cpu/jit_arm64/ppc-jit-arm64.cpp`: every form through its kpx handler from inside translated blocks, sixteen GPRs pinned, CR in a register; desktop `OKAPIA_JIT_PPC=1` and the card's `jitppc` ([PowerPC JIT](../notes/research/jit-ppc.md#phase-2--the-skeleton-in-its-final-shape)) |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 

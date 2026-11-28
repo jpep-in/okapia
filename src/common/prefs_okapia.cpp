@@ -114,6 +114,10 @@ prefs_desc platform_prefs_items[] = {
 	// both engines' lists: the firmware reads and saves the 68k's, and an
 	// undeclared key would be dropped there and never compared at a restart.
 	{"cpuppc", TYPE_INT32, false, "the processor the PowerPC Macintosh reports: 750 (G3) or 7400 (G4)"},
+	// The PowerPC translator (patches/macemu/0027), experimental. Declared in
+	// both engines' lists, as cpuppc: the PowerPC engine copies it onto
+	// SheepShaver's own "jit", which the card's 68k "jit" would otherwise set.
+	{"jitppc", TYPE_BOOLEAN, false, "translate the PowerPC Macintosh's code (experimental; builds with OKAPIA_JIT_PPC=1)"},
 	{"perfreport", TYPE_BOOLEAN, false, "print engine, video, input and clock counters every 5 s"},
 	{"serial", TYPE_BOOLEAN, false, "send the log's lines to the serial port as well as to the card"},
 	{"macmode", TYPE_STRING, true, "custom Macintosh mode: slot WIDTHxHEIGHT"},
@@ -322,6 +326,9 @@ void AddPlatformPrefsDefaults(void)
 	// card has them all whatever this says, and the boot menu's Journal page
 	// reads it. SerialLogWanted() above.
 	PrefsReplaceBool("serial", false);
+
+	// False: the PowerPC translator is experimental (docs/topics/engine-powerpc.md)
+	PrefsReplaceBool("jitppc", false);
 }
 
 /*

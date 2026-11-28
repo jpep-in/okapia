@@ -66,6 +66,7 @@ CKernelPPC::~CKernelPPC (void)
 #ifdef OKAPIA_HOSTED
 extern const char *DesktopRoot (void);     // src/hosts/desktop
 #endif
+extern bool ppc_jit_running (void);       // patches/macemu/0027
 extern bool ppc_flight_start (const char *pDumpPath);
 extern bool ppc_flight_dump (void);
 
@@ -108,6 +109,9 @@ bool CKernelPPC::Initialize (void)
     int argc = 0;
     char **argv = 0;
     PrefsInit (0, argc, argv);
+    // SheepShaver's own "jit" turns kpx's translator on; on this card it says
+    // what the 68k engine does, and "jitppc" speaks for this one
+    PrefsReplaceBool ("jit", PrefsFindBool ("jitppc"));
 
     uint32 nRAMSize = (uint32) PrefsFindInt32 ("ramsize");
     if (nRAMSize < MIN_MAC_RAM)
@@ -241,6 +245,17 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     CLogger::Get ()->Write (FROM, LogNotice, "Entering PowerPC execution");
     BoardLogFlush ();       // everything up to here, before anything can crash
     init_emul_ppc ();
+    if (PrefsFindBool ("jitppc"))
+    {
+        if (ppc_jit_running ())
+        {
+            CLogger::Get ()->Write (FROM, LogNotice, "PowerPC translator running");
+        }
+        else
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "jitppc: no PowerPC translator in this build, or no memory for it");
+        }
+    }
     FlightStart ();
     emul_ppc (ROMBase + 0x310000);  // does not return until the Macintosh stops
     TickStop ();

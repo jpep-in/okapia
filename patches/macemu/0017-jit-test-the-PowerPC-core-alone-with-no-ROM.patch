@@ -25,17 +25,25 @@ OUT, so a test runner can build outside the tree.
 It is the reference a PowerPC translator will be compared against, the
 way BasiliskII's jit-test serves the 68k one.
 
+Where the PowerPC translator exists (cpu/jit_arm64, 0027) and the host is
+AArch64, a third build, testppc-jit, runs the same core translated, and
+compare.py compares it with the plain loop on every vector and on both
+random streams, whose digests must be the interpreter's.
+
 diff --git a/SheepShaver/jit-test/Makefile b/SheepShaver/jit-test/Makefile
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/Makefile
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,72 @@
 +# testppc: the kpx_cpu PowerPC core alone, no ROM and no Macintosh, on the
 +# banked memory model a port selects with VM_PORT_PLACES_GUEST.
 +#
 +# Two builds of the same interpreter: testppc with the decode cache, and
 +# testppc-nocache with the plain loop. Code that changes is judged against the
 +# second (vectors/selfmod.txt); every other vector must agree between them.
++# On an AArch64 host, once the PowerPC translator exists (cpu/jit_arm64,
++# patches/macemu 0027), a third: testppc-jit, the same core with it on, which
++# must agree with both.
 +#
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -53,37 +61,52 @@ new file mode 100644
 +            $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/utils/utils-cpuinfo.cpp \
 +            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp
 +NAMES    := $(notdir $(CORE:.cpp=.o))
++JIT_SRC  := $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++JIT_NAMES := $(NAMES) $(notdir $(JIT_SRC:.cpp=.o))
++JIT_DEFS := -DPPC_ENABLE_JIT_ARM64=1
 +
 +# OUT: where objects and binaries go (a test runner builds outside the tree)
 +OUT      ?= .
 +
-+all: $(OUT)/testppc $(OUT)/testppc-nocache
++BINS     := $(OUT)/testppc $(OUT)/testppc-nocache
++ifneq ($(filter arm64 aarch64,$(shell uname -m)),)
++ifneq ($(wildcard $(JIT_SRC)),)
++BINS     += $(OUT)/testppc-jit
++endif
++endif
++all: $(BINS)
 +
 +# The handler table, generated from the decoder as SheepShaver's Makefile does
 +$(OUT)/obj/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl | $(OUT)/obj
 +	$(CXX) -E -DGENEXEC $(DEFS) $(INCS) -std=gnu++14 -w $< | perl $(KPX)/src/cpu/ppc/genexec.pl > $@
-+$(OUT)/obj/ppc-execute.o $(OUT)/obj-nocache/ppc-execute.o: $(OUT)/obj/ppc-execute-impl.cpp
++$(OUT)/obj/ppc-execute.o $(OUT)/obj-nocache/ppc-execute.o $(OUT)/obj-jit/ppc-execute.o: $(OUT)/obj/ppc-execute-impl.cpp
 +
 +$(OUT)/testppc: $(addprefix $(OUT)/obj/,$(NAMES))
 +	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
 +$(OUT)/testppc-nocache: $(addprefix $(OUT)/obj-nocache/,$(NAMES))
 +	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
++$(OUT)/testppc-jit: $(addprefix $(OUT)/obj-jit/,$(JIT_NAMES))
++	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
 +
-+vpath %.cpp $(sort $(dir $(CORE)))
++vpath %.cpp $(sort $(dir $(CORE) $(JIT_SRC)))
 +
 +$(OUT)/obj/%.o: %.cpp | $(OUT)/obj
 +	$(CXX) $(CXXFLAGS) -c $< -o $@
 +$(OUT)/obj-nocache/%.o: %.cpp | $(OUT)/obj-nocache
 +	$(CXX) $(CXXFLAGS) -DPPC_DECODE_CACHE=0 -c $< -o $@
++# The translator's own file with warnings on: it compiles under GCC and clang
++$(OUT)/obj-jit/ppc-jit-arm64.o: CXXFLAGS := $(filter-out -w,$(CXXFLAGS)) -Wall -Wno-unused-function -Wno-deprecated-declarations -Wno-mismatched-tags
++$(OUT)/obj-jit/%.o: %.cpp | $(OUT)/obj-jit
++	$(CXX) $(CXXFLAGS) $(JIT_DEFS) -c $< -o $@
 +
-+$(OUT)/obj $(OUT)/obj-nocache:
++$(OUT)/obj $(OUT)/obj-nocache $(OUT)/obj-jit:
 +	mkdir -p $@
 +
 +clean:
-+	rm -rf $(OUT)/obj $(OUT)/obj-nocache $(OUT)/testppc $(OUT)/testppc-nocache
++	rm -rf $(OUT)/obj $(OUT)/obj-nocache $(OUT)/obj-jit $(OUT)/testppc $(OUT)/testppc-nocache $(OUT)/testppc-jit
 +
 +.PHONY: all clean
-+-include $(OUT)/obj/*.d $(OUT)/obj-nocache/*.d
++-include $(OUT)/obj/*.d $(OUT)/obj-nocache/*.d $(OUT)/obj-jit/*.d
 diff --git a/SheepShaver/jit-test/config.h b/SheepShaver/jit-test/config.h
 new file mode 100644
 --- /dev/null
@@ -146,7 +169,7 @@ diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/testppc.cpp
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,555 @@
 +/*
 + *  testppc.cpp - run PowerPC code through the kpx_cpu core, no ROM, no Macintosh
 + *
@@ -232,7 +255,15 @@ new file mode 100644
 +
 +struct test_cpu : public powerpc_cpu
 +{
-+	test_cpu() { init_decoder(); }
++	test_cpu()
++	{
++		init_decoder();
++#if PPC_ENABLE_JIT_ARM64
++		// testppc-jit: translated unless PPC_JIT=0
++		const char *e = getenv("PPC_JIT");
++		enable_jit_arm64(!e || atoi(e) != 0);
++#endif
++	}
 +
 +	void init_decoder()
 +	{
@@ -698,7 +729,7 @@ diff --git a/SheepShaver/jit-test/compare.py b/SheepShaver/jit-test/compare.py
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/compare.py
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,97 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -707,16 +738,26 @@ new file mode 100644
 +where its file gives them, are reported apart: they say where kpx and the
 +architecture disagree, which both builds share.
 +
-+  compare.py [--bin DIR] [vectors/FILE.txt ...]   default: every file in vectors/
-+DIR holds the two binaries (default: here).
-+exits 1 if the builds differ, a run stops short, or a vector crashes."""
-+import glob, subprocess, sys
++Where testppc-jit was built (an AArch64 host), it is compared with the plain
++loop too, vector by vector, and on the random streams: their digests must be
++the interpreter's.
++
++  compare.py [--bin DIR] [--no-jit] [vectors/FILE.txt ...]   default: every file in vectors/
++DIR holds the binaries (default: here).
++exits 1 if two builds differ, a run stops short, or a vector crashes."""
++import glob, os, subprocess, sys
 +
 +args = sys.argv[1:]
 +bindir = "."
-+if args[:1] == ["--bin"]:
-+    bindir, args = args[1], args[2:]
++use_jit = True
++while args[:1] in (["--bin"], ["--no-jit"]):
++    if args[0] == "--bin":
++        bindir, args = args[1], args[2:]
++    else:
++        use_jit, args = False, args[1:]
 +files = args or sorted(glob.glob("vectors/*.txt"))
++jit = f"{bindir}/testppc-jit"
++use_jit = use_jit and os.path.exists(jit)
 +
 +def run(binary, path):
 +    p = subprocess.run([binary, "--file", path], capture_output=True, text=True)
@@ -736,11 +777,7 @@ new file mode 100644
 +            names.append(line.split("|")[0])
 +    return names
 +
-+bad = False
-+for path in files:
-+    names = expected_names(path)
-+    a, ra = run(f"{bindir}/testppc", path)
-+    b, rb = run(f"{bindir}/testppc-nocache", path)
++def compare(path, names, a, b, la, lb):
 +    same = diff = missing = crash = 0
 +    fails, diffs = [], []
 +    for n in names:
@@ -751,7 +788,7 @@ new file mode 100644
 +            crash += 1; diffs.append((n, x[x.find("CRASH") if "CRASH" in x else x.find("TIMEOUT"):]))
 +        if x.split(" EXPECT-FAIL")[0] != y.split(" EXPECT-FAIL")[0]:
 +            diff += 1
-+            d = [f"{kx} cache={vx} nocache={vy}" for (kx, vx), (_, vy) in
++            d = [f"{kx} {la}={vx} {lb}={vy}" for (kx, vx), (_, vy) in
 +                 zip((t.split("=", 1) for t in x.split() if "=" in t), (t.split("=", 1) for t in y.split() if "=" in t))
 +                 if vx != vy]
 +            diffs.append((n, "; ".join(d[:4])))
@@ -759,13 +796,36 @@ new file mode 100644
 +            same += 1
 +        if " EXPECT-FAIL" in x:
 +            fails.append((n, x[x.find(" EXPECT-FAIL") + 1:]))
-+    print(f"{path}: vectors={len(names)} same={same} different={diff} missing={missing} crashed={crash}"
-+          f" expect-fail={len(fails)}")
++    print(f"{path} [{la}/{lb}]: vectors={len(names)} same={same} different={diff} missing={missing}"
++          f" crashed={crash} expect-fail={len(fails)}")
 +    for n, why in diffs[:20]:
 +        print(f"  DIFF {n}: {why}")
 +    for n, why in fails[:20]:
 +        print(f"  KNOWN {n}: {why}")
-+    bad |= bool(diff or missing or crash)
++    return bool(diff or missing or crash)
++
++bad = False
++for path in files:
++    names = expected_names(path)
++    ref, _ = run(f"{bindir}/testppc-nocache", path)
++    cache, _ = run(f"{bindir}/testppc", path)
++    bad |= compare(path, names, cache, ref, "cache", "nocache")
++    if use_jit:
++        tr, _ = run(jit, path)
++        bad |= compare(path, names, tr, ref, "jit", "nocache")
++
++# The random streams: one CPU over 2,000 blocks of 64 instructions, every
++# block new code at the same address, the state hashed after each
++if use_jit:
++    for kind in ("int", "fp"):
++        def digest(binary):
++            p = subprocess.run([binary, "--stream", kind, "1", "2000"], capture_output=True, text=True)
++            lines = [l for l in p.stdout.splitlines() if l.startswith("STREAM")]
++            return lines[-1] if lines else f"no result (exit {p.returncode})"
++        x, y = digest(f"{bindir}/testppc"), digest(jit)
++        ok = x == y
++        print(f"stream {kind}: {'same' if ok else 'DIFFERENT'}: interpreter {x.split()[-1]}, jit {y.split()[-1]}")
++        bad |= not ok
 +sys.exit(1 if bad else 0)
 diff --git a/SheepShaver/jit-test/extract-macemu-jit.py b/SheepShaver/jit-test/extract-macemu-jit.py
 new file mode 100644
@@ -799,7 +859,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,56 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -847,6 +907,15 @@ new file mode 100644
 +`./testppc --spcflags-race N`: two threads set and clear bits of their own in
 +one `spcflags` word, as a port's timer thread and the CPU do, and count the
 +updates one thread's store undid; it must print `lost=0`.
++
++On an AArch64 host `make` also builds `testppc-jit`: the same core with the
++PowerPC translator (`src/kpx_cpu/src/cpu/jit_arm64`) running every vector.
++`compare.py` then compares it with the plain loop on every vector, and its
++`--stream int 1 2000` and `--stream fp 1 2000` digests with the interpreter's.
++`PPC_JIT=0` runs it interpreted; the translator's switches (`PPC_JIT_BLOCK=n`,
++`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`)
++are read from the environment, so `PPC_JIT_BLOCK=1 ./compare.py` reruns
++everything one instruction per block.
 diff --git a/SheepShaver/jit-test/vectors/macemu-jit.txt b/SheepShaver/jit-test/vectors/macemu-jit.txt
 new file mode 100644
 --- /dev/null
