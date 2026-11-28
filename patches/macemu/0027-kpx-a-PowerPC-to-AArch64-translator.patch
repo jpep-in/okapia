@@ -52,7 +52,9 @@ It emits its own code for the forms Mac OS code runs
 most, every other form staying a call to its handler:
 
 - addi, addis, add, subf, and, or, xor, ori, oris, xori, xoris, andi.,
-  andis., rlwinm (shifts, extracts, rotate and mask);
+  andis., rlwinm (shifts, extracts, rotate and mask); andc, orc, eqv
+  (BIC, ORN, EON), nand, nor (and MVN), extsb, extsh, cntlzw (SXTB,
+  SXTH, CLZ);
 - the forms that write CA: addc, adde, addze, addme, subfc, subfe,
   subfze, subfme, addic, addic., subfic; and neg. Each is one 64-bit
   addition of the operands, zero-extended as every guest register is in
@@ -363,7 +365,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2192 @@
+@@ -0,0 +1,2218 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -1470,6 +1472,21 @@ new file mode 100644
 +	STRB_wi(IP1, X_REGS, OFF_XER_SO);
 +}
 +
++// extsb, extsh, cntlzw: rA = f(rS), one instruction each
++enum { UN_EXTSB, UN_EXTSH, UN_CNTLZW };
++int translate_unary(uint32 op, int kind)
++{
++	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31;
++	const int s = rget(rs, 1), a = rdst(ra, 0);
++	if (kind == UN_EXTSB) bitfield(false, 0, a, s, 0, 7);
++	else if (kind == UN_EXTSH) SXTH_w(a, s);
++	else emit(0x5ac01000 | (s << 5) | a);			// CLZ: 32 for zero, as op_cntlzw
++	rput(ra, a);
++	if (op & 1)
++		emit_record(a);
++	return T_NEXT;
++}
++
 +// rD = rA + rB, or rB - rA (subf): ~rA + rB + 1 for OE
 +int translate_addsub(uint32 op, bool sub)
 +{
@@ -1696,12 +1713,15 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
-+// rA = rS op rB: opc 0 AND, 1 ORR, 2 EOR
-+int translate_logic(uint32 op, int opc)
++// rA = rS op rB: opc 0 AND, 1 ORR, 2 EOR; inv_b: rB complemented (andc,
++// orc, eqv); inv_d: the result complemented (nand, nor)
++int translate_logic(uint32 op, int opc, bool inv_b = false, bool inv_d = false)
 +{
 +	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
 +	const int s = rget(rs, 1), b = rget(rb, 2), a = rdst(ra, 0);
-+	logic_reg(false, opc, false, a, s, b);
++	logic_reg(false, opc, inv_b, a, s, b);
++	if (inv_d)
++		MVN_w(a, a);
 +	rput(ra, a);
 +	if (op & 1)
 +		emit_record(a);
@@ -1984,6 +2004,14 @@ new file mode 100644
 +		case 28: return translate_logic(op, 0);				// and
 +		case 444: return translate_logic(op, 1);				// or
 +		case 316: return translate_logic(op, 2);				// xor
++		case 60: return translate_logic(op, 0, true);			// andc
++		case 412: return translate_logic(op, 1, true);			// orc
++		case 284: return translate_logic(op, 2, true);			// eqv
++		case 476: return translate_logic(op, 0, false, true);	// nand
++		case 124: return translate_logic(op, 1, false, true);	// nor
++		case 954: return translate_unary(op, UN_EXTSB);
++		case 922: return translate_unary(op, UN_EXTSH);
++		case 26: return translate_unary(op, UN_CNTLZW);
 +		case 339: return translate_spr(op, false);				// mfspr
 +		case 467: return translate_spr(op, true);				// mtspr
 +		}
