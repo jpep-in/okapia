@@ -24,6 +24,8 @@
  *  2026-11-27: was MacBench (tools/macbench/macbench.c); renamed, split into
  *  one file a family, and extended to the PowerPC, CoreMark, Embench and the
  *  tests of real work (docs/contributing/benchmarks.md#okapiabench).
+ *  2026-11-28: the `ppcf` header line, -DFAMILY and -DSHUTDOWN, for judging
+ *  a PowerPC engine with run.py (docs/notes/research/jit-ppc.md).
  */
 
 #include <Quickdraw.h>
@@ -96,6 +98,9 @@ static void header(unsigned long now)
 	if (Gestalt(gestaltMachineType, &v) == noErr) { putKey("machine"); putNum(v); put("\r"); }
 	putKey("cpu"); putNum(g_cpu); put("\r");
 	if (Gestalt(gestaltNativeCPUtype, &v) == noErr) { putKey("cput"); putHex(v); put("\r"); }
+	/* gestaltPowerPCProcessorFeatures: what the PowerPC offers (bit 4,
+	   0x10, the graphics instructions fres, frsqrte, fsel, stfiwx) */
+	putKey("ppcf"); if (Gestalt('ppcf', &v) == noErr) putHex(v); else put("none"); put("\r");
 	putKey("fpu"); putNum(g_fpu); put("\r");
 	putKey("system"); putHex(g_sysVersion & 0xffff); put("\r");
 	if (Gestalt(gestaltPhysicalRAMSize, &v) == noErr) { putKey("ram"); putNum(v); put("\r"); }
@@ -254,6 +259,7 @@ static void floatFamily(void)
 
 static void appFamily(void)
 {
+	if (!benchWantsFamily("app_")) return;	/* -DFAMILY: no preparation for nothing */
 	if (!appsPrepare()) { skip("app_deflate", "nomem"); return; }
 	run("app_deflate", tDeflate);
 	run("app_unzip", tUnzip);
@@ -275,7 +281,7 @@ static void depthSweep(void)
 	static const short depths[] = { 1, 8, 16, 32 };
 	GDHandle screen = GetMainDevice();
 	short original = (**(**screen).gdPMap).pixelSize, k;
-	if (!g_colorQD) return;
+	if (!g_colorQD || (!benchWantsFamily("qd_") && !benchWantsFamily("cqd_"))) return;
 	for (k = 0; k < 4; k++) {
 		short d = depths[k];
 		if (!HasDepth(screen, d, 0, 0) || SetDepth(screen, d, 0, 0) != noErr) continue;
@@ -291,6 +297,17 @@ static void depthSweep(void)
 		g_suffix[0] = 0;
 	}
 	if ((**(**screen).gdPMap).pixelSize != original) { SetDepth(screen, original, 0, 0); makeWindow(); }
+}
+
+/* The end of a run. -DSHUTDOWN: the file is closed, the Macintosh is shut
+   down, for a harness that waits for the emulator to exit (run.py; desktop
+   Okapia exits with code 3 on Shut Down). */
+static void finish(void)
+{
+#ifdef SHUTDOWN
+	ShutDwnPower();
+#endif
+	ExitToShell();
 }
 
 int main(void)
@@ -313,7 +330,7 @@ int main(void)
 		header(now);
 		put("needs a 68020 or later\rEND\r");
 		closeResults();
-		ExitToShell();
+		finish();
 	}
 #endif
 
@@ -343,9 +360,9 @@ int main(void)
 	put("END\r");
 	closeResults();
 	ShowCursor();
-#ifndef NO_RECAP
+#if !defined(NO_RECAP) && !defined(SHUTDOWN)
 	recap(fileName);
 #endif
-	ExitToShell();
+	finish();
 	return 0;
 }

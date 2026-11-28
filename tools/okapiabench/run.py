@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Run OkapiaBench, or read its result files, and compare.
 
-Two ways in:
+Three ways in:
 
   run.py [options] <BasiliskII binary> <rom> <boot image> <workdir> [config ...]
       Boot a desktop Basilisk II once per config with OkapiaBench in Startup
@@ -11,15 +11,39 @@ Two ways in:
       A config is  name=prefs  or  name=binary|prefs : a name for the column,
       the binary to run when it is not the default one, and preference lines
       separated by ';'. Without configs: interp="jit false" and jit="jit true".
-      Each run boots a fresh copy of the image; the emulator is killed once
-      the results file is complete.
+      Each run boots a fresh copy of the image (cp -c), with any old MacBench
+      removed from Startup Items.
+
+  run.py okapia [options] <okapia binary> <boot image> <workdir> [config ...]
+      The same with desktop Okapia (make -C src/hosts/desktop): one card
+      folder per run, its Okapia_Prefs holding disk, romppc (--romppc or
+      OKAPIA_PPC_ROM, linked into the card), rom (--rom), the engine line
+      (--engine, powerpc by default), extfs /shared, extfsname Okapia,
+      nosound true and the config's lines; okapia --headless --quiet
+      --work-dir runs it on its own copy, and the result is read from the
+      copy's shared/. Without configs: interp="jitppc false" and
+      jit="jitppc true". With an OkapiaBench built -DSHUTDOWN, say --shutdown:
+      the run then waits for the Mac to shut down and refuses it unless okapia
+      exits with code 3 (Shut Down); without, okapia is killed at END.
 
   run.py report [options] <result file or saved JSON> ...
       No boot: the files a Pi, SheepShaver or a period Macintosh wrote
       ("OkapiaBench 2026-11-27 1432"), one column each.
 
+Booting, the emulator is killed once the results file is complete (with
+--shutdown, okapia ends by itself), or after OKAPIABENCH_TIMEOUT seconds
+(1800). OkapiaBench comes from OKAPIABENCH_BIN (build/okapiabench/
+OkapiaBench.bin) and Retro68's hfsutils from RETRO68_BIN (~/github-
+repositories/Retro68-build/toolchain/bin); the binary's sha256 is printed and
+saved with every column.
+
 options:
   --repeat N         run every config N times and keep each test's median (boot only)
+  --romppc FILE      okapia: the PowerMac ROM (default $OKAPIA_PPC_ROM)
+  --rom FILE         okapia: a 68k ROM as well, for --engine 68k
+  --engine E         okapia: powerpc (default) or 68k, the engine line for the volume
+  --shutdown         okapia: OkapiaBench was built -DSHUTDOWN; exit code 3 or refused
+  --allow-incomplete read a result file without END (a run that died) instead of refusing it
   --only PREFIX      show only the tests whose name starts with PREFIX (fpu_, qd_...)
   --save FILE        write the results as JSON
   --compare FILE     add a column per config: its time against the same config in FILE
@@ -34,14 +58,21 @@ Example, three native builds of the same Basilisk II, the FPU tests alone:
          mpfr="jit true" "softfloat=build/native/softfloat/BasiliskII|jit true" \\
          "interp=build/native/softfloat/BasiliskII|jit false"
 
+A PowerPC engine, the 9500 ROM and 7.6.1, the processor tests alone, twice:
+  scripts/build-okapiabench.sh -- -DFAMILY=cpu_ -DSHUTDOWN
+  run.py okapia --shutdown --romppc 9500.rom build/desktop/okapia sys761.img /tmp/ob \\
+         a="perfreport false" b="perfreport true"
+
 Times are the Time Manager's microseconds. The column "same work" says
 whether every column computed the same thing (the check: a hash, or
-Embench's and CoreMark's own verdict). Embench's score is Embench's own
+Embench's and CoreMark's own verdict; with --compare, the saved columns'
+checks too): "yes", "NO" with the checks, or "MISSING" with the columns that
+lack the test (one ran it, another did not). Embench's score is Embench's own
 definition, reference time / time * gsf, geometric mean, against
 external/embench-iot/baseline-data/speed.json (16 for its reference, a
 Cortex-M4 at 16 MHz).
 """
-import argparse, json, math, os, shutil, statistics, subprocess, sys, time
+import argparse, hashlib, json, math, os, shutil, statistics, subprocess, sys, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "..", "..")
@@ -76,20 +107,23 @@ def parse_file(text):
 def merge(runs):
     """Several runs of one config: each test's median, its checks."""
     out = {"header": runs[0]["header"], "tests": {}}
-    for test in runs[0]["tests"]:
+    for test in dict.fromkeys(t for r in runs for t in r["tests"]):
         rows = [r["tests"][test] for r in runs if test in r["tests"]]
         if "skip" in rows[0]:
             out["tests"][test] = rows[0]; continue
         rows = [r for r in rows if "usec" in r]
         checks = sorted({r["check"] for r in rows})
+        if len(rows) < len(runs):	# not the same work in every run: never "yes"
+            checks = [f"missing-in-{len(runs) - len(rows)}-of-{len(runs)}-runs"]
         out["tests"][test] = {"usec": statistics.median(r["usec"] for r in rows), "all": [r["usec"] for r in rows],
                               "ticks": statistics.median(r["ticks"] for r in rows), "extra": rows[-1]["extra"],
                               "check": checks[0] if len(checks) == 1 else "unstable:" + ",".join(checks)}
     return out
 
 
-def load(path):
-    """A result file, or a JSON saved by --save (its first config)."""
+def load(path, allow_incomplete=False):
+    """A result file, or a JSON saved by --save (its first config). A file
+    without END, a run that died or was cut, is refused unless allowed."""
     data = open(path, "rb").read()
     if data[:1] == b"{":
         j = json.loads(data)
@@ -97,7 +131,18 @@ def load(path):
             name = next(iter(j["results"]))
             return j["results"][name]
         return j
-    return parse_file(data.decode("mac_roman"))
+    res = parse_file(data.decode("mac_roman"))
+    if not res["complete"] and not allow_incomplete:
+        sys.exit(f"{path}: no END, the run did not finish (--allow-incomplete reads it anyway)")
+    return res
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def extra(t, key):
@@ -138,37 +183,57 @@ def ap_common(ap):
     ap.add_argument("--reference")
     ap.add_argument("--emit-header")
     ap.add_argument("--mhz", type=float)
+    ap.add_argument("--allow-incomplete", action="store_true")
 
 
-# ---- booting a desktop Basilisk II ----
+# ---- booting: a desktop Basilisk II, or desktop Okapia ----
 
-def boot_all(args):
+def boot_all(args, okapia=False):
     tools = os.environ.get("RETRO68_BIN", os.path.expanduser("~/github-repositories/Retro68-build/toolchain/bin"))
-    app = os.environ.get("OKAPIABENCH_BIN", os.path.join(root, "build", "okapiabench", "OkapiaBench.bin"))
+    app = os.path.abspath(os.environ.get("OKAPIABENCH_BIN", os.path.join(root, "build", "okapiabench", "OkapiaBench.bin")))
+    app_sha = sha256(app)
+    print(f"OkapiaBench {app} sha256 {app_sha}", flush=True)
+    defaults = ["interp=jitppc false", "jit=jitppc true"] if okapia else ["interp=jit false", "jit=jit true"]
     configs = []
-    for a in args.configs or ["interp=jit false", "jit=jit true"]:
+    for a in args.configs or defaults:
         name, rest = a.split("=", 1)
         binary, prefs = rest.split("|", 1) if "|" in rest else (args.binary, rest)
         configs.append((name, os.path.abspath(binary), prefs))
+    args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
+    timeout = float(os.environ.get("OKAPIABENCH_TIMEOUT", "1800"))
+    # Retro68's hfsutils keep their current volume in $HOME/.hcwd
+    hfs_env = dict(os.environ, HOME=args.work)
+    if okapia:
+        romppc = args.romppc or os.environ.get("OKAPIA_PPC_ROM")
+        if not romppc and args.engine == "powerpc":
+            sys.exit("okapia: no PowerPC ROM (--romppc or OKAPIA_PPC_ROM)")
 
-    def sh(*cmd):
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    def hfs(*cmd):
+        return subprocess.run([os.path.join(tools, cmd[0]).encode()] + [c if isinstance(c, bytes) else c.encode() for c in cmd[1:]],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=hfs_env).returncode
 
-    def boot(tag, binary, extra_prefs):
-        disk = os.path.join(args.work, tag + ".dsk")
-        share = os.path.join(args.work, tag + ".share")
-        shutil.copyfile(args.image, disk)
-        shutil.rmtree(share, ignore_errors=True); os.makedirs(share)
-        sh(os.path.join(tools, "hmount"), disk)
+    def prepare(disk):
+        """The run's own copy of the image, OkapiaBench alone in its Startup Items."""
+        if subprocess.run(["cp", "-c", args.image, disk], stderr=subprocess.DEVNULL).returncode != 0:
+            shutil.copyfile(args.image, disk)	# not APFS: a plain copy
+        if hfs("hmount", disk) != 0:
+            sys.exit("hmount failed on a copy of " + args.image)
         # Startup Items, as an English or a French System names it
         for folder in (b":System Folder:Startup Items:", ":Dossier Système:Ouverture au démarrage:".encode("mac_roman")):
-            if subprocess.run([os.path.join(tools, "hcopy").encode(), b"-m", app.encode(), folder],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            for old in (b"MacBench", b"OkapiaBench"):	# prepared volumes carry MacBench v1
+                hfs("hdel", folder + old)
+            if hfs("hcopy", "-m", app, folder) == 0:
                 break
         else:
-            sh(os.path.join(tools, "humount")); sys.exit("no Startup Items folder on " + args.image)
-        sh(os.path.join(tools, "humount"))
+            hfs("humount"); sys.exit("no Startup Items folder on " + args.image)
+        hfs("humount")
+
+    def basilisk_start(tag, binary, extra_prefs):
+        disk = os.path.join(args.work, tag + ".dsk")
+        share = os.path.join(args.work, tag + ".share")
+        prepare(disk)
+        shutil.rmtree(share, ignore_errors=True); os.makedirs(share)
         prefs = os.path.join(args.work, tag + ".prefs")
         with open(prefs, "w") as f:
             f.write(f"rom {os.path.abspath(args.rom)}\ndisk {disk}\nextfs {share}\nramsize 67108864\nscreen win/640/480\n"
@@ -176,37 +241,81 @@ def boot_all(args):
                     + extra_prefs.replace(";", "\n") + "\n")
         env = dict(os.environ, SDL_AUDIODRIVER="dummy", HOME=args.work)
         log = open(os.path.join(args.work, tag + ".log"), "w")
-        p = subprocess.Popen([binary, "--config", prefs], env=env, stdout=subprocess.DEVNULL, stderr=log)
-        t0 = time.time(); text = None
+        return subprocess.Popen([binary, "--config", prefs], env=env, stdout=subprocess.DEVNULL, stderr=log), share
+
+    def okapia_start(tag, binary, extra_prefs):
+        """A card folder, which okapia copies to <tag>.run and runs there."""
+        card = os.path.join(args.work, tag + ".card")
+        run_dir = os.path.join(args.work, tag + ".run")
+        shutil.rmtree(card, ignore_errors=True); shutil.rmtree(run_dir, ignore_errors=True)
+        os.makedirs(os.path.join(card, "shared"))
+        img = os.path.basename(args.image)
+        prepare(os.path.join(card, img))
+        lines = [f"disk /{img}"]
+        if romppc:
+            os.symlink(os.path.abspath(romppc), os.path.join(card, "ppc.rom"))
+            lines.append("romppc /ppc.rom")
+        if args.rom:
+            os.symlink(os.path.abspath(args.rom), os.path.join(card, "68k.rom"))
+            lines.append("rom /68k.rom")
+        lines += [f"engine /{img} {args.engine}", "extfs /shared", "extfsname Okapia", "nosound true"]
+        lines += [l.strip() for l in extra_prefs.split(";") if l.strip()]
+        with open(os.path.join(card, "Okapia_Prefs"), "w") as f:
+            f.write("# written by tools/okapiabench/run.py\n" + "\n".join(lines) + "\n")
+        env = dict(os.environ, SDL_AUDIODRIVER="dummy")
+        log = open(os.path.join(args.work, tag + ".log"), "w")
+        # --seconds: a deadline past ours, so that the harness, not okapia, calls time
+        p = subprocess.Popen([binary, "--headless", "--quiet", "--work-dir", run_dir, "--seconds", str(int(timeout) + 60), card],
+                             env=env, stdout=log, stderr=subprocess.STDOUT)
+        return p, os.path.join(run_dir, "shared")
+
+    def boot(tag, binary, extra_prefs):
+        p, share = (okapia_start if okapia else basilisk_start)(tag, binary, extra_prefs)
+        t0 = time.time(); text = None; refused = None
         try:
-            while time.time() - t0 < float(os.environ.get("OKAPIABENCH_TIMEOUT", "1800")):
+            while time.time() - t0 < timeout:
                 time.sleep(0.5)
-                if p.poll() is not None:
-                    break
-                for n in os.listdir(share):
+                exited = p.poll() is not None	# then the file once more: Shut Down follows END closely
+                for n in os.listdir(share) if os.path.isdir(share) else []:
                     if n.startswith("OkapiaBench "):
                         data = open(os.path.join(share, n), "rb").read().decode("mac_roman")
                         if "\rEND\r" in data or data.endswith("END\r"):
                             text = data
-                if text:
+                if text or exited:
                     break
+            if okapia and args.shutdown:
+                # the file is closed before Shut Down: let the Mac go down
+                try:
+                    code = p.wait(timeout=max(60.0, timeout - (time.time() - t0))) if text else p.poll()
+                except subprocess.TimeoutExpired:
+                    code = None
+                if text and code != 3:
+                    refused = f"okapia {'still running' if code is None else 'exited with code ' + str(code)} after END, not 3 (Shut Down)"
+            if not text and p.poll() is not None:
+                refused = f"exited with code {p.returncode} before END"
         finally:
-            p.kill(); p.wait()
-        return text, time.time() - t0
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        return (None if refused else text), time.time() - t0, refused
 
     results = {}
     for name, binary, extra_prefs in configs:
         runs = []
         for r in range(args.repeat):
-            text, wall = boot(f"{name}.{r}", binary, extra_prefs)
+            text, wall, refused = boot(f"{name}.{r}", binary, extra_prefs)
             if text is None:
-                print(f"{name} run {r + 1}: no result after {wall:.0f} s", flush=True); continue
+                print(f"{name} run {r + 1}: {refused or 'no result'} after {wall:.0f} s", flush=True); continue
             runs.append(parse_file(text))
             total = sum(t.get("usec", 0) for t in runs[-1]["tests"].values()) / 1e6
-            print(f"{name} run {r + 1}: {len(runs[-1]['tests'])} tests, {total:.1f} s of tests, {wall:.1f} s wall", flush=True)
+            print(f"{name} run {r + 1}: {len(runs[-1]['tests'])} tests, {total:.1f} s of tests, {wall:.1f} s wall"
+                  + (", shut down (code 3)" if okapia and args.shutdown else ""), flush=True)
         if runs:
             results[name] = merge(runs)
-    return results, [{"name": n, "binary": b, "prefs": p} for n, b, p in configs]
+            results[name]["okapiabench_sha256"] = app_sha
+            results[name]["runs"] = len(runs)
+    return results, [{"name": n, "binary": b, "prefs": p, "okapiabench": app, "okapiabench_sha256": app_sha}
+                     for n, b, p in configs]
 
 
 # ---- the table ----
@@ -218,15 +327,19 @@ def table(results, args):
     baseline = {}
     if args.compare:
         baseline = json.load(open(args.compare))["results"]
-    reference = load(args.reference) if args.reference else None
+    reference = load(args.reference, args.allow_incomplete) if args.reference else None
     speed = os.path.join(root, "external", "embench-iot", "baseline-data", "speed.json")
     emb_baseline = json.load(open(speed)) if os.path.exists(speed) else {}
 
     for n in names:
         h = results[n]["header"]
+        ppc = h.get("sysarch") == "ppc"
         print(f"{n}: code {h.get('code', '?')} on {h.get('sysarch', '?')}, machine {h.get('machine', '?')}, "
-              f"cpu {h.get('cpu', '?')}{' cput ' + h['cput'] if 'cput' in h and h.get('sysarch') == 'ppc' else ''}, "
-              f"System {h.get('system', '?')[-4:]}, screen {h.get('screen', '?')}, {h.get('date', '?')}")
+              f"cpu {h.get('cpu', '?')}{' cput ' + h['cput'] if 'cput' in h and ppc else ''}"
+              f"{' ppcf ' + h['ppcf'] if 'ppcf' in h and ppc else ''}, "
+              f"System {h.get('system', '?')[-4:]}, screen {h.get('screen', '?')}, {h.get('date', '?')}, "
+              f"OkapiaBench sha256 {results[n].get('okapiabench_sha256', '?')[:16]}"
+              f"{'' if results[n].get('complete', True) else ', INCOMPLETE (no END)'}")
 
     tests = []
     for n in names:
@@ -251,8 +364,18 @@ def table(results, args):
         if reference:
             ref = reference["tests"].get(test, {}).get("usec", 0) / 1000
             line += "".join(f"{ref / m:13.2f}" if m and ref else f"{'-':>13s}" for m in ms)
-        checks = {r.get("check", "?") for r in row if "usec" in r}
-        print(line + ("  yes" if len(checks) <= 1 else "  NO  " + " ".join(f"{n}:{r.get('check', '?')}" for n, r in zip(names, row))))
+        # the work: every column's check, and with --compare the saved columns' too
+        cols_rows = list(zip(names, row))
+        cols_rows += [(f"saved {n}", baseline[n].get("tests", baseline[n]).get(test, {})) for n in names if n in baseline]
+        missing = [n for n, r in cols_rows if not r]
+        checks = {r.get("check", "?") for n, r in cols_rows if "usec" in r}
+        if missing:
+            line += "  MISSING " + " ".join(missing)
+        elif len(checks) <= 1:
+            line += "  yes"
+        else:
+            line += "  NO  " + " ".join(f"{n}:{r.get('check', '?')}" for n, r in cols_rows if "usec" in r)
+        print(line)
         for n, r in zip(names, row):
             # 2 %, beyond the tick and a half either clock may lose to quantisation
             if r.get("ticks", 0) > 30 and abs(r["usec"] - r["ticks"] * TICK_USEC) > 0.02 * r["usec"] + 1.5 * TICK_USEC:
@@ -315,7 +438,23 @@ def main():
         for p in args.files:
             name = os.path.basename(p)
             name = name[len("OkapiaBench "):] if name.startswith("OkapiaBench ") else name
-            results[name] = load(p)
+            with open(p, "rb") as f:
+                if f.read(1) == b"{":	# a saved JSON: its first config's name, which --compare matches
+                    f.seek(0); saved = json.load(f).get("results", {})
+                    if saved and next(iter(saved)) not in results:
+                        name = next(iter(saved))
+            results[name] = load(p, args.allow_incomplete)
+    elif len(sys.argv) > 1 and sys.argv[1] == "okapia":
+        ap = argparse.ArgumentParser(prog="run.py okapia", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        ap.add_argument("binary"); ap.add_argument("image"); ap.add_argument("work")
+        ap.add_argument("configs", nargs="*")
+        ap.add_argument("--repeat", type=int, default=1)
+        ap.add_argument("--romppc"); ap.add_argument("--rom")
+        ap.add_argument("--engine", choices=["powerpc", "68k"], default="powerpc")
+        ap.add_argument("--shutdown", action="store_true")
+        ap_common(ap)
+        args = ap.parse_args(sys.argv[2:])
+        results, configs = boot_all(args, okapia=True)
     else:
         ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
         ap.add_argument("binary"); ap.add_argument("rom"); ap.add_argument("image"); ap.add_argument("work")
@@ -329,7 +468,7 @@ def main():
             json.dump({"configs": configs, "results": results}, f, indent=1)
     table(results, args)
     if args.emit_header:
-        emit_header(args.emit_header, load(args.reference) if args.reference else results[next(iter(results))])
+        emit_header(args.emit_header, load(args.reference, args.allow_incomplete) if args.reference else results[next(iter(results))])
 
 
 if __name__ == "__main__":

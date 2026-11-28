@@ -72,9 +72,7 @@ void embRunAll(void)
 		unsigned long t = 0;
 		current = &programs[i];
 		strcpy(name, "emb_"); strcat(name, current->name);
-#ifdef ONLY
-		if (strcmp(name, ONLY_NAME) != 0) continue;
-#endif
+		if (!benchWants(name)) continue;
 		current->initialise();
 		current->warm(1);
 		/* size the run to about 0.6 s: measure short runs, ten times longer
