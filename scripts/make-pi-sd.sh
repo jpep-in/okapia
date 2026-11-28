@@ -4,12 +4,13 @@
 # Stage the boot files for a real Raspberry Pi 4 card in rpi4-sd-contents/.
 #   usage: make-pi-sd.sh [jit-kernel]
 #
-# With a second argument — the path of a kernel8.img built with OKAPIA_JIT=1, which
-# you have set aside because the next build overwrites it — the card carries both:
-# kernel8-rpi4.img (the one in src/kernel, the interpreter) and kernel8-jit.img.
-# config.txt starts the first; `kernel=kernel8-jit.img` under [all] starts the
-# other, and the preferences get `jit true` for it. See
-# docs/notes/research/jit-68k.md, "The Pi 4 run".
+# With a second argument — the path of a kernel8.img built with both translators,
+# OKAPIA_JIT_ARM64=1 OKAPIA_JIT_PPC=1, which you have set aside because the next
+# build overwrites it — the card carries both: kernel8-rpi4.img (the one in
+# src/kernel, the interpreters) and kernel8-jit.img. config.txt starts the first;
+# `kernel=kernel8-jit.img` under [all] starts the other, and the preferences get
+# `jit true` and `jitppc true` for it. See docs/topics/engine-68k.md and
+# docs/notes/research/jit-ppc.md, "Phase 2b".
 #
 # QEMU takes the kernel on its command line and needs nothing else; a real board
 # takes everything from the card, so this directory holds what QEMU never had:
@@ -42,9 +43,12 @@ okapia_require_target "$REPO_ROOT" pi4 "$(basename "$0")" || exit 1
 [ -f "$KERNEL" ] || { echo "No kernel at ${KERNEL} — make -C src/kernel" >&2; exit 1; }
 if [ -n "$JIT_KERNEL" ]; then
     [ -f "$JIT_KERNEL" ] || { echo "No JIT kernel at ${JIT_KERNEL}" >&2; exit 1; }
-    # Only the JIT build carries the arena's log line.
-    grep -q 'Arena: ' "$JIT_KERNEL" 2>/dev/null \
-        || echo "Warning: ${JIT_KERNEL} does not look like an OKAPIA_JIT=1 build." >&2
+    # Only a translator build carries its log line (jit_arm64_circle.cpp,
+    # jit_ppc_circle.cpp).
+    grep -q '68k translator: ' "$JIT_KERNEL" 2>/dev/null \
+        || echo "Warning: ${JIT_KERNEL} does not carry the 68k translator (OKAPIA_JIT_ARM64=1)." >&2
+    grep -q 'PowerPC translator: ' "$JIT_KERNEL" 2>/dev/null \
+        || echo "Warning: ${JIT_KERNEL} does not carry the PowerPC translator (OKAPIA_JIT_PPC=1)." >&2
 fi
 
 # Downloaded, not built, and not in the repository. Ask rather than fetch: this
@@ -123,8 +127,8 @@ EOF
     if [ -n "$JIT_KERNEL" ]; then
         cat <<'EOF'
 #
-# The 68k JIT kernel (OKAPIA_JIT=1) instead of the interpreter: uncomment, and
-# the preferences below already say "jit true". A kernel= under [all] comes after
+# The translator kernel instead of the interpreters: uncomment, and the
+# preferences below already say "jit true" and "jitppc true". A kernel= under [all] comes after
 # the [pi4] section's and wins.
 #kernel=kernel8-jit.img
 EOF
@@ -146,13 +150,12 @@ if [ -d "$CONTENTS" ]; then
     done < <(find "$CONTENTS" -mindepth 1 -maxdepth 1)
 fi
 
-# The JIT kernel reads these and the interpreter kernel ignores them, so one set
-# of preferences serves both and the choice is config.txt's alone.
+# The translator kernel reads these and the interpreter kernel ignores them, so
+# one set of preferences serves both and the choice is config.txt's alone.
 if [ -n "$JIT_KERNEL" ] && [ -f "${OUT}/Okapia_Prefs" ]; then
     {
-        printf '\n# The 68k JIT (kernel8-jit.img only; ignored by the interpreter kernel).\n'
-        printf '# Lazy invalidation stays off whatever is written here.\n'
-        printf 'jit true\njitcachesize 16384\n'
+        printf '\n# The translators (kernel8-jit.img only; ignored by the interpreter kernel).\n'
+        printf 'jit true\njitppc true\n'
     } >> "${OUT}/Okapia_Prefs"
 fi
 
