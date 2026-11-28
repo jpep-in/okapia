@@ -1,0 +1,28 @@
+ppc-execute: mtfsb1 sets its bit
+
+execute_mtfsb cleared the FPSCR bit and left setting it to
+record_fpscr(), whose whole body is under PPC_ENABLE_FPU_EXCEPTIONS,
+which defaults to 0. So mtfsb1 set nothing: mtfsb1 30 or 31 could not
+select a directed rounding mode, and mtfsb1 on a status bit was lost.
+
+The bit is now set in execute_mtfsb itself; record_fpscr() still runs
+for builds with FPU exceptions. jit-test's vectors/extra.txt has the
+two cases (mtfsb1 31 then mffs reads RN 1; mtfsb1 30 reads RN 2).
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -1113,8 +1113,12 @@
+ 	uint32 m = 1 << (31 - crbD_field::extract(opcode));
+ 	m &= ~(FPSCR_FEX_field::mask() | FPSCR_VX_field::mask());
+ 
+-	// Bit crbD of the FPSCR is set or clear
++	// Bit crbD of the FPSCR is set or clear. Set here and not by record_fpscr(),
++	// whose body is compiled out unless PPC_ENABLE_FPU_EXCEPTIONS: without this,
++	// mtfsb1 set nothing, and mtfsb1 30/31 could not select a rounding mode.
+ 	fpscr() &= ~m;
++	if (set_bit)
++		fpscr() |= m;
+ 
+ 	// Update FPSCR exception bits
+ 	record_fpscr(set_bit ? m : 0);
