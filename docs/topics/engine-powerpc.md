@@ -180,9 +180,12 @@ setting from `SPVolCtl` — see [Input](input.md).
         the Finder with `jitppc true` and runs OkapiaBench further in the same time than the interpreter; in one
         image with `OKAPIA_JIT_ARM64=1`, a 68k Macintosh with `jit true` restarted into 7.6.1 with `jitppc true`
         hands its arena over, claimed once (2026-11-28)
+  - [x] Under QEMU (Phase 2b): `JIT_PPC_SELFTEST` PASS (fresh emission with a chained loop and memory, a marked
+        block, re-emission in place; `jit_ppc_circle.cpp`); `run-test.sh` on this engine with `jitppc true`; five
+        in-place restarts with the free heap unchanged (604,882 KB each) and Shut Down from translated code, clean
+        (2026-11-28)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
-        maintenance on real caches, free heap through restarts and the engine switch; `JIT_PPC_SELFTEST` and five
-        in-place restarts under QEMU (`run-test.sh` judges this engine since 2026-11-28)
+        maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400

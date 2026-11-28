@@ -148,6 +148,12 @@ else ifeq ($(ENGINE),sheepshaver)
     ifneq ($(OKAPIA_JIT_PPC_ENV),)
       ENGINE_DEFINES += -DJIT_PPC_ENV='"$(OKAPIA_JIT_PPC_ENV)"'
     endif
+    # The translator run once before the Macintosh, PASS or FAIL in the log:
+    # fresh emission, a marked block, re-emission in place (jit_ppc_circle.cpp).
+    # In the trace build, or alone with OKAPIA_JIT_PPC_SELFTEST=1.
+    ifneq ($(filter 1,$(OKAPIA_TRACE) $(OKAPIA_JIT_PPC_SELFTEST)),)
+      ENGINE_DEFINES += -DJIT_PPC_SELFTEST=1
+    endif
   endif
   UAE            = $(MACEMU)/uae_cpu_2021
   CPUGEN         = $(GEN)

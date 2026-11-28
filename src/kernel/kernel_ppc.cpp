@@ -258,6 +258,10 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         if (ppc_jit_running ())
         {
             CLogger::Get ()->Write (FROM, LogNotice, "PowerPC translator running");
+#ifdef JIT_PPC_SELFTEST
+            extern void JitPpcSelfTest (void);      // jit_ppc_circle.cpp
+            JitPpcSelfTest ();      // before the Macintosh's first instruction
+#endif
         }
         else
         {
