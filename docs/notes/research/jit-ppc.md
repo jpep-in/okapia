@@ -539,6 +539,18 @@ C, saving `x0`–`x15` and NZCV, rather than routing in assembly. `vectors/jit-f
 `gen-jit-forms.py`) covers these forms and conventions; a translator reading an unsigned compare as signed fails 134.
 7.6.1: every OkapiaBench check of a 90 s run equal, `cpu_recurse` 3.4×, `cpu_calls` 2.7×, `cpu_sort` 2.1×, the
 Toolbox tests 1.0–1.9×, `cpu_chase_*` 1.0×, `cpu_codegen` still 0.07×.
+Then chaining: a static exit is a `B` to the next word until the loop patches it into a direct branch to the target's
+translation (no waiting lists: the exit hands its site to the loop, which links it if no flush came between); `bclr`,
+`bcctr` and handler branches look up a 65,536-entry table inline (`EOR`, `UBFX`, `ADD`, `LDR`, `EOR`, `CBNZ`, `LDR`,
+`BR`); the budget (4,096, `w23`) is spent by backward transfers and lookups, which also read `spcflags` and leave
+when one is set. Harness: `testppc-jit` equal on all 4,350 vectors and both streams under every switch
+(`PPC_JIT_BLOCK=1`, `PIN=0`, `CHAIN=0`, `LUT=0`, `LUT_BITS=0`, a 256 KB arena, `BUDGET=1`, `HELPERS=1`, `MEM=0`);
+its three timing loops (register, load/store, `bl`/`blr`) run 13×, 9× and 7.5× faster than `testppc`. A finding on the
+way, not the translator's: OkapiaBench's header read `2040-02-06 06:28:15` in some translated runs. The Time global
+(`0x20c`) holds `0xffffffff` for a while early in 7.6.1's boot until the host's next one-second write
+(`board_desktop.cpp:288`), and a fast enough Macintosh starts OkapiaBench inside that window; bisecting chaining by
+kind, range and budget pointed at the 68k emulator's backward links, which only make it faster, and a run with the
+same switches came out right the next time. The checks are unaffected.
 
 Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
 (`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite
