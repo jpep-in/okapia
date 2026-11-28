@@ -188,6 +188,15 @@ Only calls crossing a translation unit are wrapped, and the wraps must be on the
 refuses a half that calls a wrapper it does not define, as the PowerPC half did with `Sys_read` and `Sys_write`
 before 2026-11-28.
 
+### The PowerPC flight recorder
+
+kpx records the last 32,768 instructions it interprets (`patches/macemu/0022`): PC, opcode, r1 and r24 at level 1,
+every GPR, FPR, LR, CTR, CR, XER and FPSCR at level 2. On the desktop, `OKAPIA_PPC_FLIGHT=1` turns it on from the
+first instruction, and the ring is written to `ppc-flight.log` beside `okapia-desktop.log` at the first illegal
+instruction (kpx does it then by itself), at Shut Down and when the engine stops; a run ended by `--seconds` writes
+nothing. Level 2 is a build: `make -C src/hosts/desktop PPCEXTRA=-DPPC_FLIGHT_RECORDER=2` into a clean `OUT`. In
+`testppc`, `TESTPPC_FLIGHT=PATH` does the same for one vector.
+
 ### GDB and hardware debugging
 
 `run-qemu.sh [kernel] -s -S` waits for GDB on `:1234`: breakpoints, stepping, memory inspection. On hardware: UART
