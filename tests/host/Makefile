@@ -292,7 +292,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_rom check_card \
        check_install check_blit \
-       check_encoding check_net check_clock check_fpu check_fpu_core
+       check_encoding check_net check_clock check_fpu check_fpu_core check-ppc
 	./check_geometry
 	./check_screen
 	./check_chooser
@@ -308,6 +308,32 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_clock
 	./check_fpu
 	./check_fpu_core
+	@$(MAKE) --no-print-directory check-ppc
+
+# The PowerPC core alone (patches/macemu/0017): testppc built here, outside the
+# submodule, with the decode cache and without. Every vector must agree between
+# the two builds, and the integer stream's digest is pinned: 2,000 blocks of 64
+# random integer, CR, XER, load and store instructions; the FP stream's, pinned
+# after the interpreter's FP fixes (patches/macemu/0018-0020), the same with FP
+# and FPSCR instructions. A change of digest is an interpreter change, made on
+# purpose in its own commit. Last, two threads race on one spcflags word (0024).
+PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
+PPC_INT_DIGEST := a9d5c9fb92f6f474
+PPC_FP_DIGEST := d85a9beb6a5bdff1
+check-ppc:
+	@$(MAKE) --no-print-directory -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test
+	cd $(PPC_JIT_TEST) && python3 -I compare.py --bin $(CURDIR)/ppc-jit-test
+	@a=$$(ppc-jit-test/testppc --stream int 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
+	 b=$$(ppc-jit-test/testppc-nocache --stream int 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
+	 echo "check-ppc: integer stream $$a (pinned $(PPC_INT_DIGEST)), plain loop $$b"; \
+	 [ "$$a" = "digest=$(PPC_INT_DIGEST)" ] && [ "$$a" = "$$b" ]
+	@a=$$(ppc-jit-test/testppc --stream fp 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
+	 b=$$(ppc-jit-test/testppc-nocache --stream fp 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
+	 echo "check-ppc: FP stream $$a (pinned $(PPC_FP_DIGEST)), plain loop $$b"; \
+	 [ "$$a" = "digest=$(PPC_FP_DIGEST)" ] && [ "$$a" = "$$b" ]
+	ppc-jit-test/testppc --spcflags-race 1000000
+
+.PHONY: check-ppc
 
 # Every page, the count being the flow's to decide: naming them here again is
 # how the second page went stale the day a third appeared.
@@ -321,6 +347,7 @@ view: render_specimen
 	@command -v open >/dev/null && open specimen-2x.ppm || echo "wrote specimen-2x.ppm"
 
 clean:
+	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_rom check_card check_install check_blit \
 	      check_encoding check_fpu check_fpu_core make_large_volume \
