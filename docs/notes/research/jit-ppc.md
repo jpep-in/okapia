@@ -1060,6 +1060,10 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   `AND`, `AND` with the complement and `ORR`; `rlwnm` is `NEG`, `RORV` (its amount mod 32 is kpx's five bits),
   `AND`. A mutant rotating the other way fails 600 vectors. 31,591 vectors. All 7.47× and 7.94×; Toolbox 8.46× and
   7.91×, Color QuickDraw 8.36× and 8.72×, Embench 13.2× and 13.3×.
+- **The condition register, and kpx's nops** (`mfcr`, `mtcrf`, `mcrf`, `crand`… `creqv`; `sync`, `eieio`, `dcbt`,
+  `dcbtst`, `dcbst`, `dcbf`, `dcbi`): `mfcr`, `mcrf` and the CR logic make CR whole first; `mtcrf` writes under its
+  field mask and forgets a lazy field it replaces, keeping any other in NZCV (a mutant forgetting it always fails 136
+  vectors); the nops emit nothing (`sync` was 0.24 G calls on 8.6). 32,516 vectors. All 7.71× and 8.03×; Toolbox 9.10× and 8.62×, QuickDraw 8.73× and 9.11×.
 
 #### Integer forms where AArch64 and kpx disagree
 
