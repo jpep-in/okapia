@@ -226,6 +226,7 @@ applied is skipped.
 | macemu `0014` fpu: a 68881 core on the 68K softfloat | `fpu_softfloat.cpp`, from `fpu_mpfr.cpp`; the default FPU |
 | macemu `0015` configure: offer the softfloat FPU core | `--enable-fpe=softfloat` upstream; Okapia's Makefile does not use it |
 | macemu `0016` kpx: let a build set the PowerPC switches | `#ifndef` around `sysdeps.h`'s `PPC_*` switches, the decode cache's size as `PPC_DECODE_CACHE_ENTRIES`; defaults unchanged, so `-DPPC_DECODE_CACHE=0` or `-DPPC_FLIGHT_RECORDER=2` now take effect ([PowerPC JIT plan](../notes/research/jit-ppc.md#phase-0--the-reference-and-the-instruments)) |
+| macemu `0017` jit-test: the PowerPC core alone, with no ROM | `SheepShaver/jit-test/`: `testppc` on the banked memory model, with and without the decode cache; `compare.py`; macemu-jit's 298 vectors and known answers (`vectors/extra.txt`); run by `make -C tests/host check-ppc` |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 
