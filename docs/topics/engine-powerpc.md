@@ -82,19 +82,22 @@ compile the glue, which otherwise stops on `#error "you don't have the capabilit
   ppc-decode.cpp | perl genexec.pl`), preprocessed by the *target* compiler so the list matches the build.
 - **Per instruction, faster than `uae_cpu`**, measured on the same host: 895–953 M instructions/s on registers
   and 682 M with memory access, against 486 and 457 M for the 68k core — the decode cache, flattered by a short
-  loop. Memory costs the PowerPC 24% against 6% for the 68k: `vm.hpp:27` does not declare
-  `VM_CAN_ACCESS_UNALIGNED` for AArch64 (true for Normal memory, not for Device memory), so every 32-bit read is
-  four byte reads.
+  loop. Memory costs the PowerPC 24% against 6% for the 68k. It is not byte reads: `vm.hpp:27` does not declare
+  `VM_CAN_ACCESS_UNALIGNED` for AArch64, but GCC 15 and clang already compile the byte-wise accessor
+  (`vm.hpp:109-123`) to `LDR`+`REV` and `REV`+`STR` (2026-11-28). The bank checks (`vm.hpp:207-232`) are the
+  candidate, to be measured ([PowerPC JIT](../notes/research/jit-ppc.md#phase-0--the-reference-and-the-instruments)).
 - **How much 68k Mac OS 8.6 really runs**: its System file carries 5.1 MB of data fork in 70 PEF containers —
   native — against about 1.5 MB of 68k code in the resource fork (`gpch` 627 KB the largest). The ROM also has a
-  68k dynamic recompiler, which SheepShaver exposes as `jit68k` — **off by default** (`prefs_items.cpp:108`), its
-  cache allocation under `#if 0` (`main_unix.cpp:1022-1043`).
+  68k dynamic recompiler, which SheepShaver exposes as `jit68k` — **disabled outright**: the preference is read as
+  `PrefsFindBool("jit68k") && 0` (`emul_op.cpp:298-299`), defaults to false (`prefs_items.cpp:108`), and its cache
+  allocation is under `#if 0` (`main_unix.cpp:1022-1043`).
 
 ### Periodic seam
 
 kpx_cpu never returns while the Mac runs, and upstream always had a thread beside it. `patches/macemu/0004`
-adds `powerpc_check_ticks()`, called every `ppc_check_ticks_quantum` instructions (starting at
-`PPC_CHECK_TICKS = 50000`); `sheepshaver/cpu_ticks_okapia.cpp` recalibrates the quantum to 1 kHz (~950/s
+adds `powerpc_check_ticks()`, called every `ppc_check_ticks_quantum` decoded *blocks* in the decode-cache loop
+(`ppc-cpu.cpp:704-709`) and every quantum of instructions only in the plain interpreter path (`:754-758`), starting at
+`PPC_CHECK_TICKS = 50000`; `sheepshaver/cpu_ticks_okapia.cpp` recalibrates the quantum to 1 kHz (~950/s
 measured), drains input, polls the PRAM every 64 visits (SheepShaver's ROM has no parameter-RAM opcode to hook),
 and every five seconds watches the clock, reports and flushes the log.
 
@@ -136,19 +139,35 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [x] Sound through the shared audio layer; heard on a Pi 4 (2026-09-13)
 - [x] Same resolution list as the 68k engine, 16 MB frame buffer (2026-09-14)
 - [x] Restart in place (2026-09-14)
-- [ ] Measure and apply `VM_CAN_ACCESS_UNALIGNED` for AArch64 Normal memory (an upstream candidate)
+- [x] `VM_CAN_ACCESS_UNALIGNED` for AArch64: not needed, the compiler already merges the byte accesses (2026-11-28)
+- [x] `testppc`, the core alone with no ROM, in `patches/macemu/0017`: the decode cache against the plain loop on
+      every vector, known answers from the architecture, random integer and FP streams whose digests
+      `make -C tests/host check-ppc` pins (2026-11-28)
+- [x] Interpreter fixes, upstream candidates, each red in `testppc` before it (`patches/macemu/0018`–`0025`): `mtfsb1`
+      that never set its bit; `fctiw` rounding ties away from zero; `fmadd` rounded twice through software binary128,
+      and the single fused forms through double; range invalidation that kept blocks stale; an uninitialised
+      flight recorder and vector state; `spcflags` updates lost between threads; `tw`/`twi` not decoded (2026-11-28)
+- [ ] The FP stream's digest equal on the board and the desktop (a PowerPC trace build running it before the
+      Macintosh starts)
 - [ ] Verify QuickDraw acceleration engages (`gfxaccel.cpp` is linked)
 - [ ] **Milestone: Mac OS 8.6 installs from its CD onto an empty volume** (`scripts/run-cd.sh`), then the Mac OS 9 Finder
 - [ ] A bottleneck study for `kpx_cpu` on the Pi 4, as done for the 68k engine; `Graf` is at 63% of a
       Power Mac 6100/60, and `Disk` fell from 4.72 to 3.08 between two runs (to reproduce first)
 - [ ] Evaluate `jit68k`, the ROM's own 68k recompiler
-- [ ] A PowerPC translator: `macemu-jit`'s measured first, then our own if it does not pay
-      ([plan](../notes/research/jit-ppc.md), 2026-11-28)
+- [ ] A PowerPC translator of our own, shaped like the 68k one, its harness and instruments first; `macemu-jit`'s
+      read, not built ([plan](../notes/research/jit-ppc.md), 2026-11-28)
+- [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
+      OkapiaBench reads `cput 00000108`, its checks those of the 7400
+      ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)
 - [ ] Boot-finished signal; a boot from a New World ROM file recorded
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
 
 ## Pitfalls
 
+- **In kpx's decode loop, `entry` is `execute()`'s argument, not the block's start** (`bi->pc` is). Taking one for
+  the other made every block after a run's entry inverted for range invalidation, and 7.6.1 ran stale code at once
+  (`patches/macemu/0021`, 2026-11-28). A change to the decode cache is judged by `testppc` and by a desktop boot
+  running OkapiaBench, never by `testppc` alone.
 - **`SheepMem::Init()` before loading the ROM and before `InitAll()`.** `ThunksInit()` inside `InitAll()` allocates
   in that area; with `base` left at zero the native thunks the ROM calls went into Low Memory silently, and the
   nanokernel lost itself three instructions later. Upstream calls it three lines before loading the ROM
