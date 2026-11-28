@@ -1029,12 +1029,14 @@ void FirmwareStartupRead (TFirmwareStartup *pOut)
     snprintf (pOut->Sound, sizeof pOut->Sound, "%s", pSound != 0 ? pSound : "");
     pOut->bNoSound    = PrefsFindBool ("nosound");
     pOut->nBootDriver = (int) PrefsFindInt32 ("bootdriver");
+    pOut->nCpuPpc     = (int) PrefsFindInt32 ("cpuppc");
 }
 
 bool FirmwareStartupSame (const TFirmwareStartup &A, const TFirmwareStartup &B)
 {
     return A.nVolumes == B.nVolumes && strcmp (A.Sound, B.Sound) == 0
-        && A.bNoSound == B.bNoSound && A.nBootDriver == B.nBootDriver;
+        && A.bNoSound == B.bNoSound && A.nBootDriver == B.nBootDriver
+        && A.nCpuPpc == B.nCpuPpc;
 }
 
 TFirmwareEngine FirmwareWantedEngine (void)

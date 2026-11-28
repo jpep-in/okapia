@@ -203,6 +203,25 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         return OkapiaHalt;
     }
 
+    // The processor the Macintosh is told it has, before InitAll: PatchROM,
+    // the nanokernel's data, Gestalt and the Name Registry all read PVR. The
+    // decoder does not, so a 750 still executes vector forms if code asks.
+    const int nCpuPpc = (int) PrefsFindInt32 ("cpuppc");
+    if (nCpuPpc == 750)
+    {
+        PVR = 0x00080000;           // upstream's 750 (BeOS/main_beos.cpp)
+    }
+    else
+    {
+        if (nCpuPpc != 7400)
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "cpuppc %d is neither 750 nor 7400: a 7400", nCpuPpc);
+        }
+        PVR = 0x000c0000;
+    }
+    CLogger::Get ()->Write (FROM, LogNotice, "Processor: PowerPC %s (PVR %08X)",
+                            nCpuPpc == 750 ? "750" : "7400", (unsigned) PVR);
+
     CLogger::Get ()->Write (FROM, LogNotice, "Initialising the emulator");
     if (!InitAll (0))
     {

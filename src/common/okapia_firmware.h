@@ -46,6 +46,7 @@ struct TFirmwareStartup
     char Sound[16];                 // the device is chosen as the engine starts
     bool bNoSound;
     int  nBootDriver;
+    int  nCpuPpc;                   // the PowerPC engine's processor: InitAll reads it
 };
 void FirmwareStartupRead (TFirmwareStartup *pOut);
 bool FirmwareStartupSame (const TFirmwareStartup &A, const TFirmwareStartup &B);
