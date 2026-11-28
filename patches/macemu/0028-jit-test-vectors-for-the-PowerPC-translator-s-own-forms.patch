@@ -1,6 +1,6 @@
 jit-test: vectors for the PowerPC translator's own forms
 
-gen-jit-forms.py writes vectors/jit-forms.txt, 33,030 vectors on the
+gen-jit-forms.py writes vectors/jit-forms.txt, 33,071 vectors on the
 forms the translator (0027) emits itself and on its conventions: every
 compare kind, field and bit with the branch wanted either way, a handler
 or a second compare between compare and branch, record forms then a
@@ -49,12 +49,14 @@ and to an unpinned register:
   bank's last word, where kpx itself runs past its arrays), update and
   indexed forms, lfs on every class of single, signalling NaNs
   included, stfs on the exponents around 874 and 896 under each
-  rounding mode.
+  rounding mode;
+- mfxer and mtxer on every flag and byte count, reserved bits written,
+  SO changed under a compare's lazy field and a record's.
 diff --git a/SheepShaver/jit-test/gen-jit-forms.py b/SheepShaver/jit-test/gen-jit-forms.py
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/gen-jit-forms.py
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,444 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -482,6 +484,18 @@ new file mode 100644
 +vec("memf_between_cmp_bc", [addis(8, 0, 0x1010), cmp_(0, 3, 4), D(52, 3, 8, 0), D(48, 4, 8, 0), D(54, 3, 8, 8),
 +                            bc(12, 0, 8), addi(5, 5, 1)], "GPR3=1 GPR4=2 FPR3=380fffffe0000000")
 +
++# mfxer, mtxer: every flag and byte counts, the reserved bits written; SO
++# changed under a lazy field (a record form's CR0, a compare's field)
++for v in (0, 0xffffffff, 0x80000000, 0x40000000, 0x20000000, 0xe000007f, 0x0000007f, 0x1fffff80, 0xa0000055):
++    for rs in (3, 20):
++        vec(f"mtxer_mfxer_{v:x}_r{rs}", [mtspr(1, rs), mfspr(5, 1), mfspr(21, 1), XO(10, 6, rs, rs)], f"GPR{rs}={v:x}")
++    vec(f"mtxer_lazy_{v:x}", [cmp_(0, 3, 4), mtspr(1, 7), bc(12, 0, 8), addi(5, 5, 1), X(19, 9, 0, 0)],
++        f"GPR3=1 GPR4=2 GPR7={v:x} XER=80000000")
++    vec(f"mtxer_record_{v:x}", [X(28, 3, 5, 4, 1), mtspr(1, 7), X(19, 9, 0, 0), mfspr(10, 1)],
++        f"GPR3=5 GPR4=3 GPR7={v:x} XER=80000000")
++for x in (0, 0x80000000, 0x20000000, 0xe000007f, 0x60000011):
++    vec(f"mfxer_{x:x}", [mfspr(5, 1), mfspr(20, 1)], f"XER={x:x}")
++
 +print("# The translator's own forms and conventions (gen-jit-forms.py writes this file).")
 +print("# Copyright (C) 2026  Jonathan Pepin")
 +print("# SPDX-License-Identifier: GPL-2.0-or-later")
@@ -491,7 +505,7 @@ diff --git a/SheepShaver/jit-test/vectors/jit-forms.txt b/SheepShaver/jit-test/v
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/jit-forms.txt
-@@ -0,0 +1,33033 @@
+@@ -0,0 +1,33074 @@
 +# The translator's own forms and conventions (gen-jit-forms.py writes this file).
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -33525,3 +33539,44 @@ new file mode 100644
 +stfs_7ff123456789abcd_rn2|3d001010 d0680000 80880000 7c68052e|FPR3=7ff123456789abcd FPSCR=2
 +stfs_7ff123456789abcd_rn3|3d001010 d0680000 80880000 7c68052e|FPR3=7ff123456789abcd FPSCR=3
 +memf_between_cmp_bc|3d001010 7c032000 d0680000 c0880000 d8680008 41800008 38a50001|GPR3=1 GPR4=2 FPR3=380fffffe0000000
++mtxer_mfxer_0_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=0
++mtxer_mfxer_0_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=0
++mtxer_lazy_0|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=0 XER=80000000
++mtxer_record_0|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=0 XER=80000000
++mtxer_mfxer_ffffffff_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=ffffffff
++mtxer_mfxer_ffffffff_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=ffffffff
++mtxer_lazy_ffffffff|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=ffffffff XER=80000000
++mtxer_record_ffffffff|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=ffffffff XER=80000000
++mtxer_mfxer_80000000_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=80000000
++mtxer_mfxer_80000000_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=80000000
++mtxer_lazy_80000000|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=80000000 XER=80000000
++mtxer_record_80000000|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=80000000 XER=80000000
++mtxer_mfxer_40000000_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=40000000
++mtxer_mfxer_40000000_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=40000000
++mtxer_lazy_40000000|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=40000000 XER=80000000
++mtxer_record_40000000|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=40000000 XER=80000000
++mtxer_mfxer_20000000_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=20000000
++mtxer_mfxer_20000000_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=20000000
++mtxer_lazy_20000000|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=20000000 XER=80000000
++mtxer_record_20000000|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=20000000 XER=80000000
++mtxer_mfxer_e000007f_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=e000007f
++mtxer_mfxer_e000007f_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=e000007f
++mtxer_lazy_e000007f|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=e000007f XER=80000000
++mtxer_record_e000007f|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=e000007f XER=80000000
++mtxer_mfxer_7f_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=7f
++mtxer_mfxer_7f_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=7f
++mtxer_lazy_7f|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=7f XER=80000000
++mtxer_record_7f|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=7f XER=80000000
++mtxer_mfxer_1fffff80_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=1fffff80
++mtxer_mfxer_1fffff80_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=1fffff80
++mtxer_lazy_1fffff80|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=1fffff80 XER=80000000
++mtxer_record_1fffff80|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=1fffff80 XER=80000000
++mtxer_mfxer_a0000055_r3|7c6103a6 7ca102a6 7ea102a6 7cc31814|GPR3=a0000055
++mtxer_mfxer_a0000055_r20|7e8103a6 7ca102a6 7ea102a6 7cd4a014|GPR20=a0000055
++mtxer_lazy_a0000055|7c032000 7ce103a6 41800008 38a50001 7d200026|GPR3=1 GPR4=2 GPR7=a0000055 XER=80000000
++mtxer_record_a0000055|7c652039 7ce103a6 7d200026 7d4102a6|GPR3=5 GPR4=3 GPR7=a0000055 XER=80000000
++mfxer_0|7ca102a6 7e8102a6|XER=0
++mfxer_80000000|7ca102a6 7e8102a6|XER=80000000
++mfxer_20000000|7ca102a6 7e8102a6|XER=20000000
++mfxer_e000007f|7ca102a6 7e8102a6|XER=e000007f
++mfxer_60000011|7ca102a6 7e8102a6|XER=60000011
