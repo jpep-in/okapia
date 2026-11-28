@@ -1240,6 +1240,27 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   `mtfsfi 0` could not write FX; VX and FEX, summaries, were made again after the FPSCR moves only in builds with
   FPU exceptions; `mtfsb1` set no FX. 292 answers; digest `1ad8afdacf860dab`. Every vector but the 22 `known_` now
   gets the architecture's answer.
+- **The FP forms** (`0027`): `fadd`, `fsub`, `fmul`, `fdiv`, `fmadd`, `fmsub`, `fnmadd`, `fnmsub` and the single
+  forms, `frsp`, `fctiw`, `fctiwz`, `fcmpu`, `fcmpo`, `fmr`, `fneg`, `fabs`, `fnabs`, `mffs`, `mtfsf`, record forms
+  too (CR1 from FPSCR, which they leave but for FPRF). FPRs unpinned (`d0`–`d3` for one form). A result whose
+  exponent is all ones (`FMOV`, `UBFX`, `ADD`, `TBNZ`: no flag) goes to `STUB_FP`, the handler, which has the NaN
+  rules and VE/ZE; with VE or ZE set the stub leaves, since the handler may have kept FRT and FPRF. Arithmetic forms
+  `materialise()` first (the stub calls a handler). FPRF lazy: `cx.fprf` names the FPR of the last result, classified
+  by a thunk (x16/x17, no flag, keeps w0 for a dynamic exit) at every exit, before a handler of opcode 59/63 or a
+  full one, before `mffs`, `mtfsf`, `fcmpu`, and before a load, a move or `fctiw` overwrites that FPR; stubs carry it
+  as they carry the lazy CR field. `fctiw` is `FRINTX` (FPCR is RN), `FCVTZS W`, `SXTW` inside kpx's range, judged
+  before rounding; outside or NaN, the handler (saturated, zero-extended, or under VE untouched). `mtfsf` writes FPCR's
+  rounding mode only when RN changes (`MRS`/`MSR FPCR`, RN 0–3 → RMode 0, 3, 1, 2). `PPC_JIT_FP=0` leaves them all to
+  handlers. Seventeen mutants, one per piece, each fail `fpu.txt` (from 3 vectors for `mtfsf` without FPCR to 2,970
+  for `fsub` with its operands swapped; the FPRF ones 5 to 117, which the FP stream alone misses: its blocks end at a
+  `blr` that classifies first). Every vector and both streams (seeds 1–6) equal, also under `POISON` (which caught a
+  first leave path from `STUB_FP` relying on the register file after the handler), `MARK=7`, `LIGHT=0`, `BLOCK=1`,
+  `IRQ=3`. Handler calls left in a whole run: no FP form; 7.6.1 SheepShaver's opcode 5.4 M, `stswi`/`lswi` 5.1 M
+  each, `isync` 2.2 M; 8.6 SheepShaver's opcode 5.2 M, `isync` 2.6 M, `stswx`/`lswx` 0.6 M. FP 2.0× → 4.65× (7.6.1)
+  and 1.9× → 4.54× (8.6) the interpreter, 2.37× and 2.38× Phase 3's end: `fp_fft` 8.95× and 8.70× (4.4× Phase 3),
+  `fp_matrix` 4.10× and 3.83× (2.6×, 2.5×), `fp_whet` 2.74× and 2.82× (1.14×, 1.21×), `app_raytrace` 9.15× and
+  9.35× (1.58×, 1.66×), `app_jpeg_enc` 5.0× and 5.2× (2.4×); applications 9.6× and 9.3×, all 8.84× and 9.49×; the
+  integer families unchanged within the noise.
 
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 

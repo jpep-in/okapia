@@ -187,7 +187,8 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] The boot menu's "JIT (PowerPC only)" box (2026-11-28)
   - [ ] Phase 3, coverage, in the order the interpreted-forms counter gives (`PPC_JIT_STATS`): every integer,
         CR, XER and load/store form Mac OS runs often is emitted, handler calls down from over 16 G to 0.12 G over a
-        7.6.1 OkapiaBench run, mostly FP arithmetic now (Phase 4); the 68k emulator's side table not done
+        7.6.1 OkapiaBench run, FP arithmetic for the most part, translated since (Phase 4); the 68k emulator's side
+        table not done
         ([progress](../notes/research/jit-ppc.md#phase-3--coverage)):
     - [x] The carry forms and every OE form of the add family: 7.6.1 3.71×, 8.6 3.98× the interpreter over
           OkapiaBench (2.78× and 3.57× before) (2026-11-28)
@@ -201,6 +202,12 @@ setting from `SPVolCtl` — see [Input](input.md).
     - [x] `lmw`, `stmw`, `dcbz`, `lwarx`, `stwcx.`: 8.34× and 8.99× (2026-11-28)
     - [x] FP loads and stores, `lfs`/`stfs` conversions as kpx's: 8.43× and 9.10× (2026-11-28)
     - [x] `mfxer`, `mtxer`: 8.48× and 9.21× (2026-11-28)
+  - [ ] Phase 4, the FPU ([progress](../notes/research/jit-ppc.md#phase-4--the-fpu)):
+    - [x] FP vectors with the architecture's answers (`vectors/fpu.txt`, 28,102), and kpx's FPU bugs they showed
+          fixed: NaN propagation and enabled exceptions (`0030`), `fnmadd`/`fnmsub` rounding (`0031`), the FPSCR moves
+          (`0032`); the exception bits, FI and FR stay out by choice (2026-11-29)
+    - [x] The arithmetic, `frsp`, `fctiw(z)`, `fcmpu`/`fcmpo`, the moves, `mffs`, `mtfsf`, FPRF lazy: FP 4.65× and
+          4.54× the interpreter (2.0× and 1.9× before), all 8.84× and 9.49× (2026-11-29)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
