@@ -1077,6 +1077,8 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   On the way: an eight-byte access at a bank's last word (`0x2ffc`, `0x5ffffffc`, a stray page's `0xffc`) runs past
   kpx's own arrays (`gZeroPage`, `gKernelData`, `gStrayPage`) in the interpreter as well, and a vector doing it
   corrupted the harness for the vectors after it; the FP vectors keep off them. 33,030 vectors. All 8.43× and 9.10×; FP 1.19× → 1.82× and 1.21× → 1.81× (`fp_fft`, `fp_matrix` still mostly FP arithmetic through handlers), applications 8.05× and 7.94×.
+- **`mfxer`, `mtxer`**: XER packed from and unpacked to its four bytes; `mtxer` makes the lazy field whole first.
+  33,071 vectors. All 8.48× and 9.21× (a run without the counter).
 
 #### Integer forms where AArch64 and kpx disagree
 

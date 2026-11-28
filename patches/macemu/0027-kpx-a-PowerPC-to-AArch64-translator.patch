@@ -81,7 +81,9 @@ most, every other form staying a call to its handler:
   Nothing else the translator emits sets the flags;
 - b, bl, bc (a side exit to a stub after the block; CTR decremented in
   the register file, LR written before the test), bclr and bcctr;
-- mfspr and mtspr of LR and CTR;
+- mfspr and mtspr of LR, CTR and XER (XER packed from and unpacked to
+  its four bytes; mtxer makes the lazy field whole first, since it
+  changes SO);
 - mfcr (CR made whole, then copied), mtcrf (under the field mask; a lazy
   field it replaces is forgotten, any other stays in NZCV), mcrf and the
   eight CR logic forms (CR made whole, UBFX, the operation, BFI); sync,
@@ -383,7 +385,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2549 @@
+@@ -0,0 +1,2582 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -1996,11 +1998,44 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
++// mfxer, mtxer: XER is four bytes in regs (SO, OV, CA, the byte count), as
++// powerpc_xer_register::get and set pack and unpack them. mtxer changes SO,
++// which a lazy field takes when it is made whole: it is made whole first.
++int translate_xer(uint32 op, bool to)
++{
++	const int rd = (op >> 21) & 31;
++	if (to) {
++		materialise();
++		const int s_ = rget(rd, 1);
++		LSR_wi(IP0, s_, 31);
++		STRB_wi(IP0, X_REGS, OFF_XER_SO);
++		UBFX_w(IP0, s_, 30, 1);
++		STRB_wi(IP0, X_REGS, OFF_XER_OV);
++		UBFX_w(IP0, s_, 29, 1);
++		STRB_wi(IP0, X_REGS, OFF_XER_CA);
++		logic_wimm(0, IP0, s_, 0x7f);
++		STRB_wi(IP0, X_REGS, OFF_XER_SO + 3);
++	} else {
++		const int d = rdst(rd, 0);
++		LDR_wi(IP0, X_REGS, OFF_XER_SO);
++		LSR_wi(d, IP0, 24);								// the count
++		BFI_w(d, IP0, 31, 1);							// SO
++		LSR_wi(IP1, IP0, 8);
++		BFI_w(d, IP1, 30, 1);							// OV
++		LSR_wi(IP1, IP0, 16);
++		BFI_w(d, IP1, 29, 1);							// CA
++		rput(rd, d);
++	}
++	return T_NEXT;
++}
++
 +// mfspr/mtspr LR and CTR
 +int translate_spr(uint32 op, bool to)
 +{
 +	const int rd = (op >> 21) & 31;
 +	const int spr = ((op >> 16) & 31) | (((op >> 11) & 31) << 5);
++	if (spr == 1)
++		return translate_xer(op, to);
 +	if (spr != 8 && spr != 9)
 +		return T_NONE;
 +	const uint32 off = spr == 8 ? OFF_LR : OFF_CTR;
