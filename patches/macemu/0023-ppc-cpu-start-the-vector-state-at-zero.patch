@@ -1,0 +1,41 @@
+ppc-cpu: start the vector state at zero
+
+init_registers() cleared the GPRs, FPRs, CR, XER, FPSCR, LR, CTR and PC,
+but not the vector registers, VSCR, VRSAVE or the reservation. The CPU
+comes from operator new, which does not zero it, so a vector register
+read before it was written held whatever the allocation held: two runs
+of the same code could differ. jit-test caught it on macemu-jit's
+vec_* vectors, which store vector registers kpx never wrote (their
+vspltisw words are not decoded) and read them back through memory.
+
+They now start at zero with the rest.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "sysdeps.h"
+ #include <stdlib.h>
++#include <string.h>
+ #include <assert.h>
+ #include "vm_alloc.h"
+ #include "cpu/vm.hpp"
+@@ -132,8 +133,17 @@
+ 	for (int i = 0; i < 32; i++) {
+ 		gpr(i) = 0;
+ 		fpr(i) = 0;
++		// The CPU comes from operator new, which does not zero it: a vector
++		// register read before it is written must read the same on every run
++		memset(&vr(i), 0, sizeof(vr(i)));
+ 	}
+ 	cr().set(0);
++	vscr().set(0);
++	vrsave() = 0;
++#if KPX_MAX_CPUS == 1
++	regs().reserve_valid = 0;
++	regs().reserve_addr = 0;
++#endif
+ 	fpscr() = 0;
+ 	xer().set(0);
+ 	lr() = 0;
