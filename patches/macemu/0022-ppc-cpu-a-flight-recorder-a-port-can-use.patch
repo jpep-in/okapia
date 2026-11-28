@@ -1,0 +1,149 @@
+ppc-cpu: a flight recorder a port can use
+
+The recorder is compiled in at level 1 by SheepShaver's sysdeps.h, but
+nothing could use it:
+
+- logging was never initialised. The CPU comes from operator new, which
+  does not zero it, so whether the decoder inserted record_step into
+  each block depended on what that memory held.
+- Nothing starts it (the glue's start_log() call is under #if 0), and
+  only the SIGSEGV handler dumps it, which a port without signals never
+  installs; the CPU object is file-static in the glue.
+- At level 2 the ring keeps every FPR and FPSCR, and dump_log() printed
+  neither.
+
+logging now starts false. A port calls ppc_flight_start(path) and
+ppc_flight_dump() from the glue; dump_log() writes to that path when
+given no name. The first illegal instruction dumps the ring by itself,
+before ignoreillegal lets the ring move on. Level 2 prints the FPRs as
+their bits and FPSCR. jit-test's TESTPPC_FLIGHT exercises all of it.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -220,6 +220,8 @@
+ 	bool logging;
+ 	int log_ptr;
+ 	bool log_ptr_wrapped;
++	const char *log_path;
++	bool log_illegal_dumped;
+ #else
+ 	static const bool logging = false;
+ #endif
+@@ -270,11 +272,16 @@
+ 	void start_log();
+ 	void stop_log();
+ 	void dump_log(const char *filename = NULL);
++	// Where dump_log() writes when given no name, the first illegal
++	// instruction's dump included
++	void set_log_path(const char *path) { log_path = path; }
++#define PPC_HAVE_LOG_PATH 1
+ #else
+ 	bool is_logging() const { return false; }
+ 	void start_log() { }
+ 	void stop_log() { }
+ 	void dump_log(const char *filename = NULL) { }
++	void set_log_path(const char *path) { }
+ #endif
+ 
+ 	// Dump registers
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -144,8 +144,13 @@
+ void powerpc_cpu::init_flight_recorder()
+ {
+ #if PPC_FLIGHT_RECORDER
++	// The CPU comes from operator new, which does not zero it: logging left as
++	// it came would make the decoder insert record_step at random
++	logging = false;
+ 	log_ptr = 0;
+ 	log_ptr_wrapped = false;
++	log_path = NULL;
++	log_illegal_dumped = false;
+ #endif
+ }
+ 
+@@ -193,7 +198,7 @@
+ void powerpc_cpu::dump_log(const char *filename)
+ {
+ 	if (filename == NULL)
+-		filename = "ppc.log";
++		filename = log_path ? log_path : "ppc.log";
+ 
+ 	FILE *f = fopen(filename, "w");
+ 	if (f == NULL)
+@@ -218,7 +223,13 @@
+ 		fprintf(f, "r20 %08x r21 %08x r22 %08x r23 %08x ", log[j].r[20], log[j].r[21], log[j].r[22], log[j].r[23]);
+ 		fprintf(f, "r24 %08x r25 %08x r26 %08x r27 %08x ", log[j].r[24], log[j].r[25], log[j].r[26], log[j].r[27]);
+ 		fprintf(f, "r28 %08x r29 %08x r30 %08x r31 %08x\n", log[j].r[28], log[j].r[29], log[j].r[30], log[j].r[31]);
+-		fprintf(f, "opcode %08x\n", log[j].opcode);
++		// The FPRs as their bits, which a decimal print would round
++		for (int k = 0; k < 32; k++) {
++			uint64 bits;
++			memcpy(&bits, &log[j].fr[k], sizeof(bits));
++			fprintf(f, "f%d %016llx%s", k, (unsigned long long)bits, (k & 3) == 3 ? "\n" : " ");
++		}
++		fprintf(f, "fpscr %08x opcode %08x\n", log[j].fpscr, log[j].opcode);
+ #else
+ 		fprintf(f, " pc %08x opc %08x", log[j].pc, log[j].opcode);
+ #ifdef SHEEPSHAVER
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -58,6 +58,15 @@
+ {
+ 	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
+ 
++#if PPC_FLIGHT_RECORDER
++	// What led to the first one, before ignoreillegal skips it and the ring
++	// moves on
++	if (is_logging() && !log_illegal_dumped) {
++		log_illegal_dumped = true;
++		dump_log();
++	}
++#endif
++
+ #ifdef SHEEPSHAVER
+ 	if (PrefsFindBool("ignoreillegal")) {
+ 		increment_pc(4);
+diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+--- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
++++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+@@ -739,8 +739,36 @@
+ 
+ // Dump log
+ static void dump_log(void)
++{
++	ppc_cpu->dump_log();
++}
++
++// The flight recorder for a port: started with the file every dump goes to
++// (the first illegal instruction dumps there by itself), and dumped on demand.
++// Both answer false when the build has no recorder, or no CPU yet.
++bool ppc_flight_start(const char *dump_path)
++{
++#if PPC_FLIGHT_RECORDER
++	if (ppc_cpu == NULL)
++		return false;
++	ppc_cpu->set_log_path(dump_path);
++	ppc_cpu->start_log();
++	return true;
++#else
++	return false;
++#endif
++}
++
++bool ppc_flight_dump(void)
+ {
++#if PPC_FLIGHT_RECORDER
++	if (ppc_cpu == NULL || !ppc_cpu->is_logging())
++		return false;
+ 	ppc_cpu->dump_log();
++	return true;
++#else
++	return false;
++#endif
+ }
+ 
+ static int read_mem(bfd_vma memaddr, bfd_byte *myaddr, int length, struct disassemble_info *info)
