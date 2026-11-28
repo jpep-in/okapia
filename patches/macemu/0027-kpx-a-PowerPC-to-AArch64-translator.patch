@@ -82,6 +82,11 @@ most, every other form staying a call to its handler:
 - b, bl, bc (a side exit to a stub after the block; CTR decremented in
   the register file, LR written before the test), bclr and bcctr;
 - mfspr and mtspr of LR and CTR;
+- mfcr (CR made whole, then copied), mtcrf (under the field mask; a lazy
+  field it replaces is forgotten, any other stays in NZCV), mcrf and the
+  eight CR logic forms (CR made whole, UBFX, the operation, BFI); sync,
+  eieio, dcbt, dcbtst, dcbst, dcbf and dcbi emit nothing, as kpx runs
+  them as nop;
 - lwz, lbz, lhz, lha, stw, stb, sth and their update forms, the same
   indexed (lwzx... sthux; the address rA|0 plus rB) and lwbrx, lhbrx,
   stwbrx, sthbrx (the host's own order, no REV): the address
@@ -367,7 +372,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,2276 @@
+@@ -0,0 +1,2355 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -1913,6 +1918,68 @@ new file mode 100644
 +	return T_END;
 +}
 +
++// mfcr: CR made whole, then copied
++int translate_mfcr(uint32 op)
++{
++	const int rd = (op >> 21) & 31;
++	materialise();
++	const int d = rdst(rd, 0);
++	MOV_ww(d, W_CR);
++	rput(rd, d);
++	return T_NEXT;
++}
++
++// mtcrf: the fields CRM names from rS (field2mask). The lazy field, if one of
++// them, is replaced whole and forgotten; otherwise it stays in NZCV, its bits
++// in w22 left for materialising to overwrite.
++int translate_mtcrf(uint32 op)
++{
++	const int rs = (op >> 21) & 31, crm = (op >> 12) & 0xff;
++	uint32 mask = 0;
++	for (int i = 0; i < 8; i++)
++		if (crm & (0x80 >> i))
++			mask |= 0xf0000000u >> (4 * i);
++	if (cx.lazy >= 0 && (mask & (0xf0000000u >> (4 * cx.lazy))))
++		cx.lazy = -1;
++	if (mask == 0)
++		return T_NEXT;
++	const int s_ = rget(rs, 1);
++	if (mask == 0xffffffff)
++		MOV_ww(W_CR, s_);
++	else {
++		MOV_wimm(IP1, mask);
++		logic_reg(false, 0, false, IP0, s_, IP1);			// AND w16, wS, mask
++		logic_reg(false, 0, true, W_CR, W_CR, IP1);			// BIC w22, w22, mask
++		logic_reg(false, 1, false, W_CR, W_CR, IP0);
++	}
++	return T_NEXT;
++}
++
++// mcrf: one field to another, CR whole first
++int translate_mcrf(uint32 op)
++{
++	const int crfd = (op >> 23) & 7, crfs = (op >> 18) & 7;
++	materialise();
++	UBFX_w(IP0, W_CR, 28 - 4 * crfs, 4);
++	BFI_w(W_CR, IP0, 28 - 4 * crfd, 4);
++	return T_NEXT;
++}
++
++// crand, cror, crxor...: one bit from two, CR whole first (execute_cr_op).
++// opc 0 AND, 1 ORR, 2 EOR; inv_b: B complemented; inv_d: the result.
++int translate_crop(uint32 op, int opc, bool inv_b, bool inv_d)
++{
++	const int crbd = (op >> 21) & 31, crba = (op >> 16) & 31, crbb = (op >> 11) & 31;
++	materialise();
++	UBFX_w(IP0, W_CR, 31 - crba, 1);
++	UBFX_w(IP1, W_CR, 31 - crbb, 1);
++	logic_reg(false, opc, inv_b, IP0, IP0, IP1);
++	if (inv_d)
++		MVN_w(IP0, IP0);
++	BFI_w(W_CR, IP0, 31 - crbd, 1);
++	return T_NEXT;
++}
++
 +// mfspr/mtspr LR and CTR
 +int translate_spr(uint32 op, bool to)
 +{
@@ -2004,7 +2071,19 @@ new file mode 100644
 +	case 16: case 18: return translate_branch(op);
 +	case 19: {
 +		const int xo = (op >> 1) & 0x3ff;
-+		return xo == 16 || xo == 528 ? translate_branch(op) : T_NONE;
++		switch (xo) {
++		case 16: case 528: return translate_branch(op);
++		case 0: return translate_mcrf(op);
++		case 257: return translate_crop(op, 0, false, false);		// crand
++		case 129: return translate_crop(op, 0, true, false);		// crandc
++		case 225: return translate_crop(op, 0, false, true);		// crnand
++		case 449: return translate_crop(op, 1, false, false);		// cror
++		case 417: return translate_crop(op, 1, true, false);		// crorc
++		case 33: return translate_crop(op, 1, false, true);			// crnor
++		case 193: return translate_crop(op, 2, false, false);		// crxor
++		case 289: return translate_crop(op, 2, true, false);		// creqv
++		}
++		return T_NONE;
 +	}
 +	case 20: return translate_rlwimi(op);
 +	case 21: return translate_rlwinm(op);
@@ -2059,6 +2138,11 @@ new file mode 100644
 +		case 790: return translate_mem(op, M_LHBR, false, true);	// lhbrx
 +		case 662: return translate_mem(op, M_STWBR, false, true);	// stwbrx
 +		case 918: return translate_mem(op, M_STHBR, false, true);	// sthbrx
++		case 19: return translate_mfcr(op);
++		case 144: return translate_mtcrf(op);
++		case 598: case 854:								// sync, eieio
++		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
++			return T_NEXT;								// kpx's nop
 +		case 0: return translate_compare(op, false, false);	// cmp
 +		case 32: return translate_compare(op, true, false);	// cmpl
 +		case 28: return translate_logic(op, 0);				// and
