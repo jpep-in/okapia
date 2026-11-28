@@ -1267,7 +1267,7 @@ diff --git a/SheepShaver/jit-test/vectors/selfmod.txt b/SheepShaver/jit-test/vec
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/selfmod.txt
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,39 @@
 +# Code that changes, announced: a block runs, a word in it is rewritten, the
 +# range is invalidated (opcode 6 selector 3, invalidate_cache_range(r3, r4)),
 +# and the block runs again. The second run must see the new word: r8 = 1 + 2.
@@ -1285,3 +1285,25 @@ new file mode 100644
 +# The block lies before execute()'s entry: a block's bounds are its own first and
 +# last instructions, never the address the run began at
 +selfmod_block_before_entry|38a00001 38c60001 38e00001 7d083a14 4e800020 7fc802a6 48000005 7d2802a6 3949ffe4 4bffffdd 3d6038e0 616b0002 916a0008 386a0008 388a000c 18000003 4bffffc1 7fc803a6|ENTRY=14|GPR6=00000002 GPR7=00000002 GPR8=00000003
++# One call site, linked to the body after its first run, while the body is
++# rewritten and announced three times: the linked branch must reach the new
++# code each time (li r7, 2 then 3), and the fourth run follows an announcement
++# that leaves the word as it was (li r7, 3 again). r8 = 1 + 2 + 3 + 3.
++selfmod_linked_call|7fc802a6 48000005 7d2802a6 39490050 39800000 48000045 398c0001 2c0c0004 41820030 3d6038e0 7d6b6214 396b0001 2c0c0003 40820008 396bffff 916a0008 386a0008 388a000c 18000003 4bffffc8 7fc803a6 4e800020 38a00001 38c60001 38e00001 7d083a14 4e800020||GPR6=00000004 GPR7=00000003 GPR8=00000009 GPR12=00000004
++# A function rewrites the word its caller returns to (addi r8, r8, n) and
++# announces it: the return goes through the lookup table into code changed
++# since it was last there. r8 = 1 + 2 + 3.
++selfmod_return_target|7fc802a6 39800000 39000000 4800001d 39080001 398c0001 2c0c0003 4082fff0 7fc803a6 4e800020 7d4802a6 3d603908 7d6b6214 396b0001 916a0000 386a0000 388a0004 18000003 4e800020||GPR8=00000006 GPR12=00000003
++# The rewritten word is 42 instructions into its block, so the range lies
++# 168 bytes after the block's first instruction
++selfmod_far_in_block|7fc802a6 48000005 7d2802a6 39490030 48000029 3d6038e0 616b0002 916a00a8 386a00a8 388a00ac 18000003 4800000d 7fc803a6 480000b4 38a00001 38c60001 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 60000000 38e00001 7d083a14 4e800020||GPR6=00000002 GPR7=00000002 GPR8=00000003
++# cpu_codegen's pattern: one word rewritten (addi r5, r5, CTR & 0x7fff),
++# announced and called, 5,000 times; r6 sums what r5 should, and the loop
++# stops at the first call that disagrees. The translator retranslates the
++# block where it was, since it is the last code emitted.
++selfmod_rewritten_each_call|7fc802a6 48000005 7d2802a6 39490050 60000000 7d8903a6 7d6902a6 716b7fff 7cc65a14 656b38a5 916a0000 386a0000 388a0008 18000003 48000021 7c053000 40820010 4200ffd4 48000008 60000000 7fc803a6 4e800020 38a50000 4e800020|GPR12=00001388|GPR5=00bec5e4 GPR6=00bec5e4 CTR=00000000
++# Two blocks rewritten and called in turn, 1,000 times: neither is the last
++# code emitted when it is translated again, so each old entry branches on to
++# the new one, and the translator forgets everything when one block has had
++# too many (r5 = r6 = 2 * 500500)
++selfmod_rewritten_in_turn|7fc802a6 48000005 7d2802a6 39490058 60000000 7d8903a6 7d6902a6 716b7fff 7cc65a14 7cc65a14 656b38a5 916a0000 916a0008 386a0000 388a0010 18000003 48000021 48000025 7c053000 4082000c 4200ffc8 48000004 7fc803a6 4e800020 38a50000 4e800020 38a50000 4e800020|GPR12=000003e8|GPR5=000f4628 GPR6=000f4628 CTR=00000000

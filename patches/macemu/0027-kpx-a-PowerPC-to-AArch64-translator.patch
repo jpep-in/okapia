@@ -15,13 +15,24 @@ Its conventions, from the first form on:
 - A block is at most 64 instructions and ends after a form that ends a
   block for kpx (branch, trap, SheepShaver's opcode); after any handler
   that leaves spcflags non-empty, translated code is left.
-- Translations last until the guest invalidates code they came from: a
-  bit per 64 bytes of guest memory says where some came from, and
-  invalidate_cache_range() over one of them, or invalidate_cache(),
-  forgets them all at the next return to the loop.
-- Tables (blocks, 64K entries with a generation tag; the 8 MB of code
-  bits) and 16 MB of code memory are claimed once; nothing is allocated
-  while the guest runs.
+- Translations last while their source is unchanged. A block keeps a
+  copy of its source words; invalidate_cache_range() over it (a bit per
+  64 bytes of guest memory says where any translation came from, so an
+  invalidation elsewhere costs one test), or invalidate_cache(), marks
+  it: its entry's first word becomes a branch to its own exit, so that
+  neither the loop, a chained branch nor the lookup table reaches its
+  code before the loop has compared its source with memory. Equal, the
+  word is put back; different, the block is translated again: where it
+  was if it is the last code emitted (code rewritten and run in turn),
+  after the rest otherwise, its old entry then branching to the new one
+  (an entry translated 256 times so makes the loop forget everything,
+  so that no path through old entries grows). This is 0012's epoch and
+  compare, marked per block, since a range invalidation then costs only
+  the blocks it touches.
+- Tables (blocks, 64K entries with a generation tag; source words; the
+  8 MB of code bits) and 16 MB of code memory are claimed once; nothing
+  is allocated while the guest runs. When one is full, everything is
+  forgotten.
 - Host interface: jit_ppc_host_alloc_code (hosted: MAP_JIT, written
   under pthread_jit_write_protect_np on macOS) and jit_ppc_host_poll
   (hosted: powerpc_check_ticks once a millisecond, by the clock).
@@ -70,7 +81,8 @@ PPC_JIT_LUT=0, PPC_JIT_LUT_BITS=0..16, PPC_JIT_BUDGET=n, and for
 bisection PPC_JIT_CHAIN_KINDS (which exits link) and
 PPC_JIT_CHAIN_RANGE=lo-hi (which targets). ppc_jit_report() gives the
 counters as one line (blocks, handler sites, entries, links, flushes,
-exits by kind) for a port's periodic report.
+marks, blocks kept and translated again, exits by kind) for a port's
+periodic report.
 
 jit-test (0017) builds a third testppc on AArch64 hosts, testppc-jit,
 and compare.py compares it with the plain loop on every vector and on
@@ -288,7 +300,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1391 @@
+@@ -0,0 +1,1566 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -317,10 +329,15 @@ new file mode 100644
 + *     after it unless the form ends a block (a branch, a trap, SheepShaver's
 + *     opcode) or the handler left spcflags non-empty (an interrupt, a cache
 + *     invalidation, the end of the run): translated code is then left.
-+ *  4. Translations last until the guest invalidates code they came from: a
-+ *     bit per 64 bytes of guest memory says where some came from, and an
-+ *     invalidation that touches one forgets every translation, at the next
-+ *     return to the loop, when no translated frame is live.
++ *  4. Translations last while their source is unchanged. An invalidation
++ *     that touches a block's source marks the block: its entry's first word
++ *     becomes a branch to its own exit, so that nothing reaches its code again,
++ *     neither the loop, nor a chained branch, nor the lookup table, before the
++ *     loop has compared its source words with what memory holds. Equal, the
++ *     word is put back; different, the block is translated again and its old
++ *     entry branches to the new one. A bit per 64 bytes of guest memory says
++ *     where some translation came from, so that an invalidation elsewhere
++ *     costs one test.
 + *  5. Tables and code memory are claimed once, at the first start; nothing is
 + *     allocated while the guest runs.
 + */
@@ -425,6 +442,29 @@ new file mode 100644
 +#else
 +	__builtin___clear_cache((char *)from, (char *)to);
 +#endif
++}
++
++// One word of code changed, between write_begin and write_done
++void patch_word(uint32 *where, uint32 word)
++{
++	*where = word;
++#ifdef __APPLE__
++	sys_icache_invalidate(where, 4);
++#else
++	__builtin___clear_cache((char *)where, (char *)(where + 1));
++#endif
++}
++
++void write_done(void)
++{
++#ifdef __APPLE__
++	pthread_jit_write_protect_np(1);
++#endif
++}
++
++inline uint32 branch_word(const uint32 *from, const uint32 *to)
++{
++	return 0x14000000 | ((uint32)(to - from) & 0x03ffffff);
 +}
 +
 +// Registers with a role
@@ -625,7 +665,7 @@ new file mode 100644
 + */
 +
 +// Why translated code went back to the loop
-+enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_FLAGS, EXIT_KINDS };
++enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_FLAGS, EXIT_MARKED, EXIT_KINDS };
 +uint64 exit_count[EXIT_KINDS];
 +uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
 +uint32 *exit_nostore;				// the register file is already the truth
@@ -752,18 +792,35 @@ new file mode 100644
 + */
 +
 +// The block table: open addressing on the PC, entries of an older generation
-+// counting as empty, so that forgetting everything costs one increment
-+struct block_entry { uint32 pc; uint32 gen; uint32 *code; };
++// counting as empty, so that forgetting everything costs one increment. An
++// entry is the PC's latest translation; one translated again keeps its entry.
++struct block_entry {
++	uint32 pc, gen;
++	uint32 *code;			// its entry
++	uint32 *marked_exit;	// what its entry branches to while it is marked: back to the loop, w0 = pc
++	uint32 *end;			// the end of its code
++	uint32 versions;		// old entries that branch on to its code: the longest path to it
++	uint32 src;				// its source words, in src_words
++	uint32 n;				// how many: the instructions [pc, pc + 4n)
++	uint32 extent;			// the furthest end any of its translations had, for code_bits
++	uint32 head;			// its entry's own first word, while it is marked
++	bool marked;
++};
 +const unsigned BLOCK_BITS = 16;
 +const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
 +const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
 +block_entry *block_table;
 +uint32 block_gen = 1;
 +
-+// What the current generation translated, to clear code_bits at a flush
-+struct made_t { uint32 start, end; };
-+made_t *made;
++// The entries of the current generation, to mark them all and to clear code_bits at a flush
++block_entry **made;
 +unsigned n_made;
++
++// The source of every translation, as the loop compares it: words as
++// vm_read_memory_4 gives them. Full, everything is forgotten.
++const size_t SRC_MAX = (size_t)BLOCK_MAX * 16;
++uint32 *src_words;
++size_t n_src;
 +
 +// One bit per 64 bytes of guest memory some translation was made from
 +const size_t CODE_BITS_SIZE = (size_t)1 << 23;
@@ -821,19 +878,21 @@ new file mode 100644
 +struct stats_t {
 +	unsigned long blocks, guest_insns, host_words, handlers;
 +	unsigned long entries, flushes, invalidations, inval_hits, links;
++	unsigned long inval_all, marks, kept, retranslated, in_place;
 +} stats;
 +
 +void flush_all(powerpc_cpu *cpu)
 +{
 +	for (unsigned i = 0; i < n_made; i++)
-+		for (uint32 a = made[i].start >> 6; a <= made[i].end >> 6; a++)
++		for (uint32 a = made[i]->pc >> 6; a <= (made[i]->extent - 1) >> 6; a++)
 +			code_bits[a >> 3] = 0;
 +	for (unsigned i = 0; i < n_made; i++) {
-+		lut_entry &e = lut[lut_index(made[i].start)];
++		lut_entry &e = lut[lut_index(made[i]->pc)];
 +		e.pc = 1;					// odd: never a guest PC
 +		e.code = NULL;
 +	}
 +	n_made = 0;
++	n_src = 0;
 +	if (++block_gen == 0) {			// wrapped: an old entry could match again
 +		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
 +		block_gen = 1;
@@ -1363,9 +1422,11 @@ new file mode 100644
 +	n_stubs = 0;
 +}
 +
++// Translates the block at pc, into its entry if it has one; everything is
++// forgotten first if any table is short of room (flush_generation then moves)
 +uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
 +{
-+	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX)
++	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
 +		flush_all(cpu);
 +
 +	write_begin();
@@ -1381,6 +1442,7 @@ new file mode 100644
 +		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS)
 +			break;
 +		const uint32 opcode = vm_read_memory_4(cx.pc);
++		src_words[n_src + n] = opcode;
 +		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
 +		uint32 * const before = code_ptr;
 +		const unsigned stubs_before = n_stubs;
@@ -1415,19 +1477,35 @@ new file mode 100644
 +		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
 +	}
 +	emit_stubs();
++	// Where its entry branches while it is marked: CR is whole and the pinned
++	// registers live there, as at any exit
++	uint32 * const marked_exit = code_ptr;
++	MOV_wimm(0, pc);
++	B_to(exit_via[EXIT_MARKED]);
 +	if (code_ptr > code_end) {
 +		fprintf(stderr, "ppc-jit: block at %08x ran past code memory\n", pc);
 +		abort();
 +	}
 +
-+	// Where it came from: the instructions [pc, cx.pc]
-+	made[n_made].start = pc;
-+	made[n_made].end = cx.pc;
-+	n_made++;
-+	for (uint32 a = pc >> 6; a <= cx.pc >> 6; a++)
-+		code_bits[a >> 3] |= 1 << (a & 7);
-+	block_entry *e = block_insert(pc);
++	// Where it came from: the instructions [pc, pc + 4n)
++	block_entry *e = block_find(pc);
++	if (!e) {
++		e = block_insert(pc);
++		made[n_made++] = e;
++		e->extent = pc + 4;
++		e->versions = 0;
++	}
 +	e->code = start;
++	e->marked_exit = marked_exit;
++	e->end = code_ptr;
++	e->src = n_src;
++	e->n = n;
++	if (pc + 4 * n > e->extent)
++		e->extent = pc + 4 * n;
++	e->marked = false;
++	n_src += n;
++	for (uint32 a = pc >> 6; a <= (pc + 4 * n - 1) >> 6; a++)
++		code_bits[a >> 3] |= 1 << (a & 7);
 +	lut_set(pc, start);
 +	if (sw.dump) {
 +		// clang -c file.s && objdump -d file.o reads it back
@@ -1441,6 +1519,91 @@ new file mode 100644
 +	stats.host_words += code_ptr - start;
 +	write_end(start, code_ptr);
 +	return start;
++}
++
++/*
++ *  Coherence: marks, and the compare that lifts them
++ */
++
++// Nothing reaches the block's code before the loop has compared its source.
++// Between write_begin and write_done.
++void mark_block(block_entry *e)
++{
++	if (e->marked)
++		return;
++	e->head = *e->code;
++	patch_word(e->code, branch_word(e->code, e->marked_exit));
++	e->marked = true;
++	stats.marks++;
++}
++
++void mark_all(void)
++{
++	if (n_made == 0)
++		return;
++	write_begin();
++	for (unsigned i = 0; i < n_made; i++)
++		mark_block(made[i]);
++	write_done();
++}
++
++bool source_equal(const block_entry *e)
++{
++	const uint32 *w = src_words + e->src;
++	for (uint32 i = 0; i < e->n; i++)
++		if (vm_read_memory_4(e->pc + 4 * i) != w[i])
++			return false;
++	return true;
++}
++
++// An entry translated again this many times in one generation makes the next
++// return to the loop forget everything, so that no path through old entries
++// grows longer
++const uint32 MAX_VERSIONS = 256;
++
++// The loop is about to enter the block: if it is marked, its source is
++// compared first. Equal, its entry gets its own first
++// word back; different, it is translated again: where it was if it is the
++// last code emitted (code that is rewritten and run in turn, as a JIT's or
++// cpu_codegen's), after the rest otherwise, its old entry then branching to
++// the new one for whatever was chained to it. *site, an exit the loop is
++// about to link, is dropped if it lay in code given back. Returns the code
++// to enter.
++uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
++{
++	if (!e->marked)
++		return e->code;
++	if (source_equal(e)) {
++		write_begin();
++		patch_word(e->code, e->head);
++		write_done();
++		e->marked = false;
++		stats.kept++;
++		return e->code;
++	}
++	uint32 * const old = e->code;
++	stats.retranslated++;
++	if (e->end == code_ptr) {
++		if (*site >= old && *site < code_ptr)
++			*site = NULL;
++		code_ptr = old;
++		if (e->src + e->n == n_src)
++			n_src = e->src;
++		stats.in_place++;
++		return compile_block(cpu, e->pc);
++	}
++	const uint32 versions = e->versions + 1;
++	const unsigned long generation = flush_generation;
++	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
++	if (generation == flush_generation) {
++		write_begin();
++		patch_word(old, branch_word(old, code));
++		write_done();
++		e->versions = versions;
++		if (versions >= MAX_VERSIONS)
++			flush_pending = true;
++	}
++	return code;
 +}
 +
 +/*
@@ -1508,13 +1671,15 @@ new file mode 100644
 +int ppc_jit_arm64_report(char *buf, size_t size)
 +{
 +	return snprintf(buf, size,
-+		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu hits=%lu "
-+		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu",
++		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
++		"marks=%lu kept=%lu again=%lu in_place=%lu "
++		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu",
 +		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.links, stats.flushes,
-+		stats.invalidations, stats.inval_hits,
++		stats.invalidations, stats.inval_all, stats.inval_hits,
++		stats.marks, stats.kept, stats.retranslated, stats.in_place,
 +		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
 +		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
-+		(unsigned long long)exit_count[EXIT_FLAGS]);
++		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED]);
 +}
 +
 +bool ppc_jit_arm64_init(void)
@@ -1556,13 +1721,14 @@ new file mode 100644
 +			host_of[default_pins[i][0]] = default_pins[i][1];
 +
 +	block_table = (block_entry *)calloc(BLOCK_SLOTS, sizeof(block_entry));
-+	made = (made_t *)calloc(BLOCK_MAX, sizeof(made_t));
++	made = (block_entry **)calloc(BLOCK_MAX, sizeof(block_entry *));
++	src_words = (uint32 *)calloc(SRC_MAX, sizeof(uint32));
 +	code_bits = (uint8 *)calloc(1, CODE_BITS_SIZE);
 +	lut = (lut_entry *)calloc(1u << 16, sizeof(lut_entry));
-+	void *p = block_table && made && code_bits && lut ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
++	void *p = block_table && made && src_words && code_bits && lut ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
 +	if (!p) {
-+		free(block_table); free(made); free(code_bits); free(lut);
-+		block_table = NULL; made = NULL; code_bits = NULL; lut = NULL;
++		free(block_table); free(made); free(src_words); free(code_bits); free(lut);
++		block_table = NULL; made = NULL; src_words = NULL; code_bits = NULL; lut = NULL;
 +		fprintf(stderr, "ppc-jit: no memory for the translator, the interpreter runs\n");
 +		return false;
 +	}
@@ -1583,14 +1749,18 @@ new file mode 100644
 +	return true;
 +}
 +
++// Called from a handler, while translated code is live below it: the blocks
++// whose source the invalidation touches are marked, and the handler's
++// spcflags make translated code leave before anything else of it runs
 +void ppc_jit_arm64_invalidate_all(void)
 +{
-+	if (!code_base)
++	if (!code_base || flush_pending)
 +		return;
 +	stats.invalidations++;
++	stats.inval_all++;
 +	if (n_made) {
 +		stats.inval_hits++;
-+		flush_pending = true;
++		mark_all();
 +	}
 +}
 +
@@ -1599,17 +1769,34 @@ new file mode 100644
 +	if (!code_base || n_made == 0 || flush_pending)
 +		return;
 +	stats.invalidations++;
-+	if (end <= start || end - start > 0x1000000) {
++	if (end <= start) {
 +		stats.inval_hits++;
-+		flush_pending = true;
++		mark_all();
 +		return;
 +	}
-+	for (uint32 a = start >> 6; a <= (end - 1) >> 6; a++)
-+		if (code_bits[a >> 3] & (1 << (a & 7))) {
-+			stats.inval_hits++;
-+			flush_pending = true;
++	if (end - start <= 0x1000000) {
++		uint32 a = start >> 6;
++		while (a <= (end - 1) >> 6 && !(code_bits[a >> 3] & (1 << (a & 7))))
++			a++;
++		if (a > (end - 1) >> 6)
 +			return;
++	}
++	stats.inval_hits++;
++	// A block that touches [start, end) begins at most MAX_INSNS - 1 words
++	// before it: looked up word by word in a short range, the whole list in a long one
++	const uint32 lo = start >= 4 * (MAX_INSNS - 1) ? (start - 4 * (MAX_INSNS - 1)) & ~3u : 0;
++	write_begin();
++	if ((end - lo) / 4 <= n_made) {
++		for (uint32 pc = lo; pc < end; pc += 4) {
++			block_entry *e = block_find(pc);
++			if (e && pc + 4 * e->n > start)
++				mark_block(e);
 +		}
++	} else
++		for (unsigned i = 0; i < n_made; i++)
++			if (made[i]->pc < end && made[i]->pc + 4 * made[i]->n > start)
++				mark_block(made[i]);
++	write_done();
 +}
 +
 +void ppc_jit_arm64_forget(powerpc_cpu *cpu)
@@ -1638,7 +1825,7 @@ new file mode 100644
 +		block_entry *e = block_find(pc);
 +		uint32 *code;
 +		if (e) {
-+			code = e->code;
++			code = resolve(cpu, e, &site);
 +			lut_set(pc, code);		// whatever sent us here may look this PC up again
 +		} else
 +			code = compile_block(cpu, pc);

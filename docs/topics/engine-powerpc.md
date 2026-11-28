@@ -165,8 +165,12 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] Chaining, an inline lookup table for `bclr`/`bcctr`, a budget and `spcflags` read at backward transfers:
         all 96 OkapiaBench checks on 7.6.1 equal the interpreter's; processor 2.2×, Toolbox 3.1×, QuickDraw 2.4×,
         CoreMark 5.8×, `cpu_codegen` 0.06× (every invalidation forgets every translation) (2026-11-28)
-  - [ ] Coherence by epoch and source compare, the lazy CR field's poison test, the lockstep, `PPC_JIT_IRQ`,
-        the Circle host (`jit_ppc_circle.cpp`, Phase 2b), `jitppc` in the firmware's restart comparison
+  - [x] Coherence by source compare: an invalidation marks the blocks it touches (their entry patched to leave),
+        compared with memory before they run again, retranslated in place when last emitted; `selfmod.txt` five
+        cases more; 7.6.1 and 8.6 all checks equal, `cpu_codegen` 0.49× and 0.76× (from 0.07×), bounded by two
+        instruction-cache syncs per rewrite on the host (2026-11-28)
+  - [ ] The lazy CR field's poison test, the lockstep, `PPC_JIT_IRQ`, the Circle host (`jit_ppc_circle.cpp`,
+        Phase 2b), `jitppc` in the firmware's restart comparison
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)

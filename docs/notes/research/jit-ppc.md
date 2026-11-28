@@ -551,6 +551,21 @@ way, not the translator's: OkapiaBench's header read `2040-02-06 06:28:15` in so
 (`board_desktop.cpp:288`), and a fast enough Macintosh starts OkapiaBench inside that window; bisecting chaining by
 kind, range and budget pointed at the 68k emulator's backward links, which only make it faster, and a run with the
 same switches came out right the next time. The checks are unaffected.
+Then coherence (still `0027`): a block keeps its source words (a bump arena of 512 K words), and an invalidation
+over it marks it rather than forgetting everything. A mark is a patched word: the entry's first instruction becomes a
+branch to the block's own exit, so the loop, a chained branch and the lookup table all reach the loop instead, which
+compares the source with memory: equal, the word goes back (`kept`); different, the block is translated again, in
+place when it is the last code emitted (`cpu_codegen`'s case), otherwise after the rest with its old entry branching
+on to the new one, and an entry translated 256 times so makes the loop forget everything. It is 0012's epoch and
+compare marked per block: a range invalidation looks up the blocks that can touch it (a start at most 63 words
+before it) and costs nothing elsewhere, and no instruction is added at a block's head. `selfmod.txt` (`0017`) gains
+five cases: a linked call into a rewritten body, a return into rewritten code, a range 168 bytes into its block,
+`cpu_codegen`'s pattern 5,000 times and two blocks rewritten in turn. OkapiaBench, every check equal on 7.6.1
+and 8.6: `cpu_codegen` 0.49× and 0.76× the interpreter (0.07× and 0.09× before), 300,000 rewrites of which 299,998
+retranslated in place. What is left there is the host's: each rewrite costs two instruction-cache syncs (the mark,
+the new code), about 90 ns each on the M3 whatever their size (`sys_icache_invalidate` or `DC CVAU`/`IC IVAU` and
+barriers by hand), against 210 ns for the interpreter's whole iteration; a head check in data instead of a patched
+word would save one sync and cost every block entry two instructions, which the measured workloads do not justify.
 
 Its first commit carries the conventions every later form obeys. 0012 had its four rules from its first form
 (`0012:641-659`); changing the register map, CR or the exits after the harness and a boot have passed would rewrite
