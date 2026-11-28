@@ -1,0 +1,30 @@
+ppc-execute: fctiw rounds ties to even under RN=0
+
+fctiw under round-to-nearest used op_frin, which is round(): ties away
+from zero, so 2.5 converted to 3 and -2.5 to -3, where the architecture
+gives 2 and -2. Hosts that define mathlib_lrint (i386, x86_64) took the
+lrint path and were right; every other host, AArch64 among them, was
+not.
+
+The RN=0 case now rounds half to even itself, without depending on the
+host's rounding mode. frin keeps round(), which is what frin specifies.
+jit-test's vectors/extra.txt has the ties: 2.5, 3.5, -2.5, 0.5, 1.5.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -857,7 +857,13 @@
+ 		fesetround(old_round);
+ #else
+ 		switch (r) {
+-		case 0: d.j = (int32)op_frin::apply(b); break; // near
++		case 0: {	// nearest, ties to even; frin's round() takes ties away from zero
++			double t = floor(b), f = b - t;
++			if (f > 0.5 || (f == 0.5 && fmod(t, 2.0) != 0.0))
++				t += 1.0;
++			d.j = (int32)t;
++			break;
++		}
+ 		case 1: d.j = (int32)op_friz::apply(b); break; // zero
+ 		case 2: d.j = (int32)op_frip::apply(b); break; // +inf
+ 		case 3: d.j = (int32)op_frim::apply(b); break; // -inf
