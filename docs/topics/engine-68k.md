@@ -164,8 +164,9 @@ every instruction the translator does not know.
 - **Coherence**: a `CPUSHA`, or a `FlushCodeCache()` over translated code, raises an epoch. A block of an
   older epoch leaves at its first instruction and is compared, byte for byte, with its source before it runs
   again; nothing is rewritten in translated code for that, and no checksum stands in for the comparison.
-- **Circle's side** is `jit_arm64_circle.cpp`: 16 MB of heap made executable once (`execmem_circle.cpp`),
-  claimed after the Mac RAM block, and the 1 kHz seam.
+- **Circle's side** is `jit_arm64_circle.cpp`: 16 MB of heap made executable once, claimed after the Mac RAM
+  block, and the 1 kHz seam. The block is `ExecMemArena()` (`execmem_circle.cpp`), which the PowerPC translator
+  takes too after an engine switch (2026-11-28).
 
 It was developed and tested in upstream Basilisk II on macOS (Apple silicon), where it boots System 7.5.5 and
 runs a benchmark of twenty tests in a tenth of the interpreter's time, with identical results.

@@ -89,10 +89,12 @@ Two rules pull in opposite directions across that line:
   variables, and neither Macintosh sees the other's claim. Circle gives nothing back — an interrupt line
   connected twice asserts (`interrupt.cpp:145`), and a Circle assertion halts, which under QEMU looks like
   the emulator quitting on its own. The engine leaves its handler; the board holds the resource.
-- **A symbol the PowerPC half references cannot be defined in the shared half.** The rename renames the
-  reference with the definition; a definition in `obj-shared` keeps its bare name and the link fails.
-  `ppc_check_ticks_quantum` is declared in a patched `ppc-cpu.hpp` and defined in
-  `sheepshaver/cpu_ticks_okapia.cpp`, both in the PowerPC half.
+- **The rename renames what the PowerPC half defines, nothing else.** A name the PowerPC half only references
+  keeps its bare name and binds to the shared half's definition: `MacRamClaim()`, `FwOutputClaim()` and
+  `ExecMemArena()` are called that way (`sheepshaver/main_okapia.cpp:157`, `:403`). What goes wrong is
+  the other direction: the shared half calling a name both engines define binds to the 68k engine's copy,
+  whichever engine runs, and the PowerPC copy (`ppc__`) is never reached. A hook the shared half calls into an
+  engine goes through a pointer or the seam (`okapia_boot.h`), never a name.
 
 ### Resources taken once for the life of the board
 
@@ -109,6 +111,7 @@ restart does to it — and log the free heap per round; a number that does not m
 | Network interface, receive ring, Wi-Fi scheduler and supplicant | `BoardNetStart()` (`board_net_circle.cpp`) | `CScheduler` and `CBcm4343Device` assert on a second instance, and Circle cannot give a device back |
 | The board's clock: its zone, its source, the clock set on the Macintosh, the question to the time server | `clock_circle.cpp` | two copies would be two clocks, and the second would answer the network's frames for the first |
 | Mac RAM block | `MacRamClaim()` (`mac_ram_circle.cpp`) | a second 256 MB block is not there on a 1 GB board |
+| Executable code arena of the translators | `ExecMemArena()` (`execmem_circle.cpp`) | a second 16 MB claim at every engine switch with both translators on |
 | Periodic timer slots | Circle keeps four, with no way to return one | the fifth start asserts |
 
 `COkapiaBoard` is a singleton whose `Start*()` methods are idempotent. Circle's own objects that can fail
