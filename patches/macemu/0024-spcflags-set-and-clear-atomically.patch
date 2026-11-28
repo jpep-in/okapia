@@ -1,0 +1,53 @@
+spcflags: set and clear atomically
+
+basic_spcflags guards set() and clear() with a spinlock, but sysdeps.h
+defines spin_lock() only where it has a test-and-set for the host and
+pthreads; elsewhere, AArch64 among them, the lock compiles to nothing.
+set() and clear() are then plain read-modify-writes, and a timer thread
+setting an interrupt flag while the CPU clears another loses one of the
+two: jit-test's --spcflags-race lost about 8,000 of 4,000,000 updates
+on an Apple M3.
+
+Under GCC and clang they are now single atomic operations, the spinlock
+kept for other compilers. The race test then loses none.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/spcflags.hpp b/SheepShaver/src/kpx_cpu/src/cpu/spcflags.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/spcflags.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/spcflags.hpp
+@@ -52,17 +52,33 @@
+ 	bool test(uint32 v) const
+ 		{ return (mask & v); }
+ 
+-	void init(uint32 v)
+-		{ spin_lock(&lock); mask = v; spin_unlock(&lock); }
+-
+ 	uint32 get() const
+ 		{ return mask; }
+ 
++	// A port's timer thread sets flags while the CPU clears others. Where
++	// sysdeps.h has no test-and-set for the host (AArch64 among them) the
++	// spinlock compiles to nothing, and one thread's read-modify-write then
++	// undoes the other's: an interrupt request lost. GCC and clang make these
++	// single atomic operations instead.
++#if defined(__GNUC__)
++	void init(uint32 v)
++		{ __atomic_store_n(&mask, v, __ATOMIC_SEQ_CST); }
++
+ 	void set(uint32 v)
++		{ __atomic_fetch_or(&mask, v, __ATOMIC_SEQ_CST); }
++
++	void clear(uint32 v)
++		{ __atomic_fetch_and(&mask, ~v, __ATOMIC_SEQ_CST); }
++#else
++	void init(uint32 v)
++		{ spin_lock(&lock); mask = v; spin_unlock(&lock); }
++
++	void set(uint32 v)
+ 		{ spin_lock(&lock); mask |= v; spin_unlock(&lock); }
+ 
+ 	void clear(uint32 v)
+ 		{ spin_lock(&lock); mask &= ~v; spin_unlock(&lock); }
++#endif
+ };
+ 
+ #endif /* SPCFLAGS_H */
