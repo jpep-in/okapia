@@ -34,8 +34,10 @@ generalises a case the tree already answers twice.
 A port that defines VM_FIRST_STRAY_HOOK is told of the first stray, at
 the access itself, through vm_first_stray(addr): the count says how
 often the Macintosh went astray, and only the first says where; by the
-next time a port looks, millions of instructions may have run. The hook
-is in the cold branch, so an access inside the block pays nothing.
+next time a port looks, millions of instructions may have run. The stray
+path is out of line (vm_stray_access, noinline and cold), so each inlined
+access carries one call on its cold path and an access inside the block
+pays one compare.
 
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
@@ -49,7 +51,36 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/sr
  extern uintptr VMBaseDiff;
  #elif defined(NATMEM_OFFSET)
  const uintptr VMBaseDiff = NATMEM_OFFSET;
-@@ -208,13 +208,34 @@
+@@ -205,16 +205,48 @@
+ #endif
+ 
+ #if REAL_ADDRESSING || DIRECT_ADDRESSING
++#ifdef VM_PORT_PLACES_GUEST
++// An access outside the block the port placed: the Macintosh's device space,
++// and the strays that "ignoresegv" absorbs on a host that traps — which is the
++// default in both emulators, so absorbing is upstream's behaviour and not a
++// shortcut. Counted, to be read rather than ignored, and kept out of line:
++// every inlined access then carries one call on its cold path, not this body.
++#if defined(__GNUC__)
++__attribute__((noinline, cold))
++#endif
++static inline uint8 * vm_stray_access(uintptr a)
++{
++	extern uint32 gStrayCount, gStrayFirst;
++	extern uint8 gStrayPage[0x1000];
++	if (gStrayCount++ == 0) {
++		gStrayFirst = a;
++#ifdef VM_FIRST_STRAY_HOOK
++		// The port's, if it wants the first one: by the next time it looks,
++		// millions of instructions may have run since
++		extern void vm_first_stray(uint32 addr);
++		vm_first_stray(a);
++#endif
++	}
++	return &gStrayPage[a & 0xfff];
++}
++#endif
++
  static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
  {
  	uintptr a = vm_wrap_address(addr);
@@ -62,25 +93,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/sr
  	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
  #endif
 +#ifdef VM_PORT_PLACES_GUEST
-+	// Anything outside the block the port placed: the Macintosh's device space,
-+	// and the strays that "ignoresegv" absorbs on a host that traps — which is
-+	// the default in both emulators, so absorbing is upstream's behaviour and
-+	// not a shortcut. One unsigned compare, and the count is there to be read
-+	// rather than to be ignored.
-+	extern uint32 gGuestLow, gGuestSize, gStrayCount, gStrayFirst;
-+	extern uint8 gStrayPage[0x1000];
-+	if ((uint32)(a - gGuestLow) >= gGuestSize) {
-+		if (gStrayCount++ == 0) {
-+			gStrayFirst = a;
-+#ifdef VM_FIRST_STRAY_HOOK
-+			// The port's, if it wants the first one: by the next time it
-+			// looks, millions of instructions may have run since
-+			extern void vm_first_stray(uint32 addr);
-+			vm_first_stray(a);
-+#endif
-+		}
-+		return &gStrayPage[a & 0xfff];
-+	}
++	// Anything outside the block the port placed: one unsigned compare
++	extern uint32 gGuestLow, gGuestSize;
++	if ((uint32)(a - gGuestLow) >= gGuestSize)
++		return vm_stray_access(a);
 +#endif
  	return (uint8 *)(VMBaseDiff + a);
  }
