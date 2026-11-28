@@ -1,0 +1,153 @@
+ppc-execute: NaN results and enabled exceptions as a PowerPC gives them
+
+The arithmetic forms took the host's special results. A NaN result now
+follows the PowerPC (Book I): the first NaN operand in the order frA,
+frB, frC, made quiet, its sign kept, also through fmsub and the negating
+forms; with no NaN operand, an invalid operation, the default QNaN
+0x7ff8000000000000; a single form rounds it to single. AArch64 takes a
+signalling NaN before a quiet one wherever it stands, and -x and
+fma(x, y, -z) negate the NaN they pass on.
+
+VE=1 and an invalid operation (a signalling NaN operand, or a NaN made
+from none), or ZE=1 and a zero divide, now leave FRT and FPRF as they
+were, for the arithmetic forms, frsp (a signalling NaN) and fctiw and
+fctiwz (a NaN, or a value outside a word once rounded). FPRF was never
+set while VE=1; it is set whenever the result is written.
+
+The common path costs one test of the result and of FPSCR, which was
+read anyway. jit-test's vectors/fpu.txt (0029) holds the cases: 1,617
+answers kpx did not give before. The FP stream's digest changes:
+16cb683647906475.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -493,7 +493,52 @@
+  *		Rc		Predicate to record CR1
+  *		FPSCR	Predicate to compute FPSCR bits
+  **/
++
++// The special results of an arithmetic form as a PowerPC gives them, where
++// the host's differ (Book I, Floating-Point Exceptions):
++// - a NaN result is the first NaN operand in the order frA, frB, frC, made
++//   quiet, its sign kept, also through fmsub and the negating forms; with no
++//   NaN operand (an invalid operation) it is the default QNaN,
++//   0x7ff8000000000000; a single form rounds it to single. AArch64 takes a
++//   signalling NaN before a quiet one, and -x and fma(x, y, -z) negate the
++//   NaN they pass on;
++// - VE = 1 and an invalid operation (a signalling NaN operand, or a NaN made
++//   from none), or ZE = 1 and a zero divide, leave FRT and FPRF as they were.
++// a, b, c are the operation's arguments in the decode table's order (frA,
++// then frC and frB for the fused forms), so frB comes last when there are
++// three; an absent operand reads 0. Returns false when FRT and FPRF must be
++// left alone, else d is the result to write.
++template< class OP > struct fp_divisor { enum { which = 0 }; };	// 1: a / b; 2: 1 / a
++template<> struct fp_divisor<op_fdiv> { enum { which = 1 }; };
++template<> struct fp_divisor<op_fres> { enum { which = 2 }; };
++template<> struct fp_divisor<op_frsqrte> { enum { which = 2 }; };
+ 
++template< class OP >
++static bool fp_special_result(uint32 fpscr, bool single, double a, double b, double c, double &d)
++{
++	if (is_NaN(d)) {
++		const double *nan = is_NaN(a) ? &a : is_NaN(c) ? &c : is_NaN(b) ? &b : NULL;
++		if ((fpscr & FPSCR_VE_field::mask()) && (!nan || is_SNaN(a) || is_SNaN(b) || is_SNaN(c)))
++			return false;
++		any_register r;
++		if (nan) {
++			r.d = *nan;
++			r.j |= UVAL64(0x0008000000000000);
++		} else
++			r.j = UVAL64(0x7ff8000000000000);
++		d = single ? (double)(float)r.d : r.d;
++		return true;
++	}
++	if ((fpscr & FPSCR_ZE_field::mask()) && fp_divisor<OP>::which != 0) {
++		const bool zero_divide = fp_divisor<OP>::which == 1
++			? (b == 0 && a != 0 && !is_NaN(a) && !isinf(a))
++			: a == 0;
++		if (zero_divide)
++			return false;
++	}
++	return true;
++}
++
+ template< class FP, class OP, class RD, class RA, class RB, class RC, class Rc, bool FPSCR >
+ void powerpc_cpu::execute_fp_arith(uint32 opcode)
+ {
+@@ -529,9 +574,20 @@
+ 		record_fpscr(exceptions);
+ #endif
+ 
+-		// FPSCR[FPRF] is set to the class and sign of the result
+-		if (!FPSCR_VE_field::test(fpscr()))
+-			fp_classify(d);
++		// A NaN, or an enable bit that changes the result: the PowerPC's way
++		if (is_NaN(d) || (fpscr() & (FPSCR_VE_field::mask() | FPSCR_ZE_field::mask()))) {
++			double r = d;
++			if (!fp_special_result<OP>(fpscr(), (opcode >> 26) == 59, a, b, c, r)) {
++				if (Rc::test(opcode))
++					record_cr1();
++				increment_pc(4);
++				return;
++			}
++			d = r;
++		}
++
++		// FPSCR[FPRF] is set to the class and sign of the result, VE or not
++		fp_classify(d);
+ 	}
+ 	
+ 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
+@@ -897,6 +953,30 @@
+ 	record_fpscr(exceptions);
+ #endif
+ 
++	// VE = 1 and an invalid conversion (a NaN, or a value outside a word once
++	// rounded): FRT is left as it was
++	if (FPSCR_VE_field::test(fpscr())) {
++		double t;
++		switch (r) {
++		case 0: {
++			t = floor(b);
++			const double f = b - t;
++			if (f > 0.5 || (f == 0.5 && fmod(t, 2.0) != 0.0))
++				t += 1.0;
++			break;
++		}
++		case 1: t = trunc(b); break;
++		case 2: t = ceil(b); break;
++		default: t = floor(b); break;
++		}
++		if (is_NaN(b) || !(t >= -(double)0x80000000 && t <= (double)0x7fffffff)) {
++			if (Rc::test(opcode))
++				record_cr1();
++			increment_pc(4);
++			return;
++		}
++	}
++
+ 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
+ 	if (Rc::test(opcode))
+ 		record_cr1();
+@@ -980,10 +1060,17 @@
+ 	record_fpscr(exceptions);
+ #endif
+ 
+-	// FPSCR[FPRF] is set to the class and sign of the result
+-	if (!FPSCR_VE_field::test(fpscr()))
+-		fp_classify(d);
++	// VE = 1 and a signalling NaN: FRT and FPRF are left as they were
++	if (FPSCR_VE_field::test(fpscr()) && is_SNaN(b)) {
++		if (Rc::test(opcode))
++			record_cr1();
++		increment_pc(4);
++		return;
++	}
+ 
++	// FPSCR[FPRF] is set to the class and sign of the result, VE or not
++	fp_classify(d);
++
+ 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
+ 	if (Rc::test(opcode))
+ 		record_cr1();
