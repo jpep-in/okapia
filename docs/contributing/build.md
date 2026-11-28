@@ -231,6 +231,7 @@ applied is skipped.
 | macemu `0019` ppc-execute: fctiw rounds ties to even under RN=0 | `round()` took ties away from zero on hosts without `mathlib_lrint`, AArch64 among them |
 | macemu `0020` mathlib: the fused forms round once, through fma() | `fma()`/`fmaf()`; the single forms get ops of their own (the decode table changes, so `ppc-execute-impl.cpp` is made again) |
 | macemu `0021` block-cache: a range flush finds every block it touches | blocks containing the range, starting before it, or in skipped buckets were kept stale |
+| macemu `0022` ppc-cpu: a flight recorder a port can use | `logging` initialised; `ppc_flight_start(path)`/`ppc_flight_dump()`; a dump at the first illegal instruction; level 2 prints the FPRs and FPSCR. Okapia starts it with `OKAPIA_PPC_FLIGHT` |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 
