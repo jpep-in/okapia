@@ -1,0 +1,122 @@
+block-cache: a range flush finds every block it touches
+
+invalidate_cache_range() missed blocks three ways, so code rewritten
+and announced (MakeDataExecutable, icbi) could keep running in its old
+decoded form:
+
+- The interpreter's decode loop stored a block's last instruction in
+  min_pc and, in max_pc, execute()'s entry, the name in scope there,
+  which is where the run began and lies outside most blocks; and
+  intersect() asked only whether either of those fell inside the range.
+  A block containing the whole range was never invalidated.
+- clear_range() walked the buckets from cacheline(start), but a block
+  is hashed by its first address: one starting before the range and
+  running into it sat in a bucket the walk skipped.
+- A range wider than the HASH_SIZE words the buckets cover aliases into
+  every bucket, and the walk covered only some of them.
+
+min_pc and max_pc are now the block's own first and last instructions,
+as the dyngen translator already sets them, and intersect() tests
+overlap.
+The block cache remembers the longest block it has held; the bucket
+walk starts that far before the range, and is used only when that span
+neither wraps nor aliases, the active list being walked otherwise.
+
+jit-test's vectors/selfmod.txt has one case of each, and one whose
+block lies before execute()'s entry (taking that entry for the block's
+start, as a first version of this change did, left such blocks inverted
+and never invalidated, and Mac OS 7.6.1 ran into stale code at once).
+They are judged against the build without the decode cache.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp b/SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp
+@@ -44,6 +44,7 @@
+ 	entry *						cache_tags[HASH_SIZE];
+ 	entry *						active;
+ 	entry *						dormant;
++	uintptr						longest;	// bytes covered by the longest block ever cached
+ 
+ 	uint32 cacheline(uintptr addr) const {
+ 		return (addr >> 2) & HASH_MASK;
+@@ -60,6 +61,7 @@
+ 	void initialize();
+ 	void clear();
+ 	void clear_range(uintptr start, uintptr end);
++	void note_extent(uintptr bytes) { if (bytes > longest) longest = bytes; }
+ 	block_info *fast_find(uintptr pc);
+ 	block_info *find(uintptr pc);
+ 
+@@ -76,7 +78,7 @@
+ 
+ template< class block_info, template<class T> class block_allocator >
+ block_cache< block_info, block_allocator >::block_cache()
+-	: active(NULL), dormant(NULL)
++	: active(NULL), dormant(NULL), longest(0)
+ {
+ 	initialize();
+ }
+@@ -122,11 +124,17 @@
+ 	if (!active)
+ 		return;
+ 
++	// A block is hashed by its first address, so one that reaches into the
++	// range may start up to the longest block's length before it. The buckets
++	// can be walked only if they cover that whole span without wrapping and
++	// without aliasing (HASH_SIZE words); otherwise every active block is
++	// tested.
+ 	entry *p, *q;
+-	if (cacheline(start) < cacheline(end - 1)) {
++	const uintptr lo = start > longest ? start - longest : 0;
++	if (end - lo < (uintptr)HASH_SIZE * 4 && cacheline(lo) < cacheline(end - 1)) {
+ 		// Optimize for short ranges flush
+ 		const int end_cl = cacheline(end - 1);
+-		for (int cl = cacheline(start); cl <= end_cl; cl++) {
++		for (int cl = cacheline(lo); cl <= end_cl; cl++) {
+ 			p = cache_tags[cl];
+ 			while (p) {
+ 				q = p;
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
+@@ -78,7 +78,9 @@
+ inline bool
+ powerpc_block_info::intersect(uintptr start, uintptr end)
+ {
+-	return (min_pc >= start && min_pc < end) || (max_pc >= start && max_pc < end);
++	// The block covers [min_pc, max_pc + 4): any overlap with [start, end),
++	// a block that contains the whole range included
++	return min_pc < end && max_pc + 4 > start;
+ }
+ 
+ #endif /* PPC_BLOCKINFO_H */
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -675,9 +675,13 @@
+ 				}
+ 			} while ((ii->cflow & CFLOW_END_BLOCK) == 0);
+ 			bi->end_pc = dpc;
+-			bi->min_pc = dpc;
+-			bi->max_pc = entry;
++			// The block's first and last instructions. Not execute()'s entry,
++			// the name in scope here: that is where this run began, which
++			// upstream stored as a bound and which lies outside most blocks
++			bi->min_pc = bi->pc;
++			bi->max_pc = dpc;
+ 			bi->size = di - bi->di;
++			my_block_cache.note_extent(dpc + 4 - bi->pc);
+ 			my_block_cache.add_to_cl_list(bi);
+ 			my_block_cache.add_to_active_list(bi);
+ 			decode_cache_p += bi->size;
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-translate.cpp
+@@ -1579,6 +1579,7 @@
+ 		max_pc = dpc;
+ 	bi->min_pc = min_pc;
+ 	bi->max_pc = max_pc;
++	my_block_cache.note_extent(max_pc + 4 - min_pc);
+ 
+ #if DYNGEN_DIRECT_BLOCK_CHAINING
+ 	// Generate backpatch trampolines
