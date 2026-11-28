@@ -12,8 +12,10 @@ nothing could use it:
 - At level 2 the ring keeps every FPR and FPSCR, and dump_log() printed
   neither.
 
-logging now starts false. A port calls ppc_flight_start(path) and
-ppc_flight_dump() from the glue; dump_log() writes to that path when
+logging now starts false. A port calls ppc_flight_start(path),
+ppc_flight_dump() and ppc_flight_freeze() from the glue, the last to
+keep the ring as it stands at an event it cannot dump from (a stray
+memory access, through 0001's hook); dump_log() writes to that path when
 given no name. The first illegal instruction dumps the ring by itself,
 before ignoreillegal lets the ring move on. Level 2 prints the FPRs as
 their bits and FPSCR. jit-test's TESTPPC_FLIGHT exercises all of it.
@@ -21,22 +23,26 @@ their bits and FPSCR. jit-test's TESTPPC_FLIGHT exercises all of it.
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
-@@ -220,6 +220,8 @@
+@@ -220,6 +220,9 @@
  	bool logging;
  	int log_ptr;
  	bool log_ptr_wrapped;
 +	const char *log_path;
 +	bool log_illegal_dumped;
++	bool log_frozen;
  #else
  	static const bool logging = false;
  #endif
-@@ -270,11 +272,16 @@
+@@ -270,11 +273,20 @@
  	void start_log();
  	void stop_log();
  	void dump_log(const char *filename = NULL);
 +	// Where dump_log() writes when given no name, the first illegal
 +	// instruction's dump included
 +	void set_log_path(const char *path) { log_path = path; }
++	// Stop recording, keeping the ring as it is: the steps up to an event a
++	// port wants to read later, a stray access say
++	void freeze_log() { log_frozen = true; }
 +#define PPC_HAVE_LOG_PATH 1
  #else
  	bool is_logging() const { return false; }
@@ -44,13 +50,14 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/k
  	void stop_log() { }
  	void dump_log(const char *filename = NULL) { }
 +	void set_log_path(const char *path) { }
++	void freeze_log() { }
  #endif
  
  	// Dump registers
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
-@@ -144,8 +144,13 @@
+@@ -144,14 +144,22 @@
  void powerpc_cpu::init_flight_recorder()
  {
  #if PPC_FLIGHT_RECORDER
@@ -61,10 +68,19 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  	log_ptr_wrapped = false;
 +	log_path = NULL;
 +	log_illegal_dumped = false;
++	log_frozen = false;
  #endif
  }
  
-@@ -193,7 +198,7 @@
+ void powerpc_cpu::do_record_step(uint32 pc, uint32 opcode)
+ {
+ #if PPC_FLIGHT_RECORDER
++	if (log_frozen)
++		return;
+ 	log[log_ptr].pc = pc;
+ 	log[log_ptr].opcode = opcode;
+ #ifdef SHEEPSHAVER
+@@ -193,7 +201,7 @@
  void powerpc_cpu::dump_log(const char *filename)
  {
  	if (filename == NULL)
@@ -73,7 +89,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  
  	FILE *f = fopen(filename, "w");
  	if (f == NULL)
-@@ -218,7 +223,13 @@
+@@ -218,7 +226,13 @@
  		fprintf(f, "r20 %08x r21 %08x r22 %08x r23 %08x ", log[j].r[20], log[j].r[21], log[j].r[22], log[j].r[23]);
  		fprintf(f, "r24 %08x r25 %08x r26 %08x r27 %08x ", log[j].r[24], log[j].r[25], log[j].r[26], log[j].r[27]);
  		fprintf(f, "r28 %08x r29 %08x r30 %08x r31 %08x\n", log[j].r[28], log[j].r[29], log[j].r[30], log[j].r[31]);
@@ -110,7 +126,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -739,8 +739,36 @@
+@@ -739,8 +739,50 @@
  
  // Dump log
  static void dump_log(void)
@@ -120,7 +136,9 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +
 +// The flight recorder for a port: started with the file every dump goes to
 +// (the first illegal instruction dumps there by itself), and dumped on demand.
-+// Both answer false when the build has no recorder, or no CPU yet.
++// ppc_flight_freeze() keeps the ring as it is, for a dump later: a port calls
++// it at an event it cannot dump from, a stray memory access say. All answer
++// false when the build has no recorder, no CPU yet, or nothing recording.
 +bool ppc_flight_start(const char *dump_path)
 +{
 +#if PPC_FLIGHT_RECORDER
@@ -128,6 +146,18 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +		return false;
 +	ppc_cpu->set_log_path(dump_path);
 +	ppc_cpu->start_log();
++	return true;
++#else
++	return false;
++#endif
++}
++
++bool ppc_flight_freeze(void)
++{
++#if PPC_FLIGHT_RECORDER
++	if (ppc_cpu == NULL || !ppc_cpu->is_logging())
++		return false;
++	ppc_cpu->freeze_log();
 +	return true;
 +#else
 +	return false;

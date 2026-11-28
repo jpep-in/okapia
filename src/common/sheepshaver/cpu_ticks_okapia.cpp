@@ -184,9 +184,22 @@ bool MacIsExecuting (void)
     return false;
 }
 
+// main_okapia.cpp: the flight recorder's ring frozen at the first stray
+extern bool g_bFlightFrozenAtStray;
+extern bool ppc_flight_dump (void);
+extern uint32 gStrayFirst;
+
 void powerpc_check_ticks (void)
 {
     s_nVisits++;
+
+    if (g_bFlightFrozenAtStray)
+    {
+        g_bFlightFrozenAtStray = false;
+        CLogger::Get ()->Write (FROM, LogWarning, "First stray access at %08X: flight recorder dumped",
+                                (unsigned) gStrayFirst);
+        ppc_flight_dump ();
+    }
 #ifdef OKAPIA_PPC_PROFILE
     ProfileSample ();
 #endif
