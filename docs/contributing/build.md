@@ -229,6 +229,7 @@ applied is skipped.
 | macemu `0017` jit-test: the PowerPC core alone, with no ROM | `SheepShaver/jit-test/`: `testppc` on the banked memory model, with and without the decode cache; `compare.py`; macemu-jit's 298 vectors and known answers (`vectors/extra.txt`); run by `make -C tests/host check-ppc` |
 | macemu `0018` ppc-execute: mtfsb1 sets its bit | the bit was left to `record_fpscr()`, compiled out: `mtfsb1 30/31` could not select a rounding mode |
 | macemu `0019` ppc-execute: fctiw rounds ties to even under RN=0 | `round()` took ties away from zero on hosts without `mathlib_lrint`, AArch64 among them |
+| macemu `0020` mathlib: the fused forms round once, through fma() | `fma()`/`fmaf()`; the single forms get ops of their own (the decode table changes, so `ppc-execute-impl.cpp` is made again) |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 
