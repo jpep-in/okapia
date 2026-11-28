@@ -50,8 +50,27 @@ most, every other form staying a call to its handler:
   caller-saved register kept. The fast path is used only when the block
   lies above the zero page and below both Kernel Data windows.
 
-PPC_JIT_HELPERS=1 sends every form back to its handler (the skeleton)
-and PPC_JIT_MEM=0 every load and store.
+Blocks reach each other without the loop:
+
+- an exit to a PC known at translation (b, a bc taken, a block's end)
+  is a branch to the next word until the loop, finding the target's
+  translation, patches it into a direct branch to it;
+- bclr, bcctr and the branches left to handlers look the target up
+  inline in a direct-mapped table of 65,536 entries (PC, code), one
+  indirect branch per site, the loop on a miss;
+- a budget of 4,096 in w23, spent by backward transfers and lookups,
+  bounds the time between two returns to the loop, where the seam and
+  interrupts are served; a backward transfer and a lookup also read
+  spcflags and leave when one is set, as the interpreter reads them
+  after every block.
+
+Switches: PPC_JIT_HELPERS=1 sends every form back to its handler (the
+skeleton), PPC_JIT_MEM=0 every load and store; PPC_JIT_CHAIN=0,
+PPC_JIT_LUT=0, PPC_JIT_LUT_BITS=0..16, PPC_JIT_BUDGET=n, and for
+bisection PPC_JIT_CHAIN_KINDS (which exits link) and
+PPC_JIT_CHAIN_RANGE=lo-hi (which targets). ppc_jit_report() gives the
+counters as one line (blocks, handler sites, entries, links, flushes,
+exits by kind) for a port's periodic report.
 
 jit-test (0017) builds a third testppc on AArch64 hosts, testppc-jit,
 and compare.py compares it with the plain loop on every vector and on
@@ -179,18 +198,18 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -194,6 +194,10 @@
+@@ -193,6 +193,10 @@
+ #if PPC_ENABLE_JIT
  	if (PrefsFindBool("jit"))
  		enable_jit();
- #endif
++#endif
 +#if PPC_ENABLE_JIT_ARM64
 +	if (PrefsFindBool("jit"))
 +		enable_jit_arm64();
-+#endif
+ #endif
  }
  
- void sheepshaver_cpu::init_decoder()
-@@ -736,6 +740,17 @@
+@@ -736,6 +740,29 @@
  	ppc_cpu->invalidate_cache_range(start, end);
  }
  
@@ -203,6 +222,18 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +#else
 +	return false;
 +#endif
++}
++
++// Its counters, as one line, for a port's periodic report
++bool ppc_jit_report(char *buf, size_t size)
++{
++#if PPC_ENABLE_JIT_ARM64
++	if (ppc_jit_running()) {
++		ppc_jit_arm64_report(buf, size);
++		return true;
++	}
++#endif
++	return false;
 +}
 +
  // Dump PPC registers
@@ -257,7 +288,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1274 @@
+@@ -0,0 +1,1391 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -353,6 +384,12 @@ new file mode 100644
 +	bool pin;				// PPC_JIT_PIN=0: no GPR held in a host register
 +	bool helpers;			// PPC_JIT_HELPERS=1: every form through its handler, the skeleton
 +	bool mem;				// PPC_JIT_MEM=0: every load and store through its handler
++	bool chain;				// PPC_JIT_CHAIN=0: no exit patched into a direct branch
++	uint32 chain_lo, chain_hi;	// PPC_JIT_CHAIN_RANGE=lo-hi: only exits to targets in [lo, hi) linked (bisection)
++	unsigned chain_kinds;
++	unsigned budget;		// PPC_JIT_BUDGET: backward transfers and lookups between two returns to the loop	// PPC_JIT_CHAIN_KINDS: which exits may be (1 bc, 2 b, 4 a block's end; 8 backward, 16 forward)
++	bool lut;				// PPC_JIT_LUT=0: no inline lookup at bclr, bcctr and handler branches
++	unsigned lut_bits;		// PPC_JIT_LUT_BITS: the lookup table's size, 0 to 16 (one entry: every lookup collides)
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
 +	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
@@ -588,7 +625,7 @@ new file mode 100644
 + */
 +
 +// Why translated code went back to the loop
-+enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_KINDS };
++enum { EXIT_BUDGET, EXIT_UNLINKED, EXIT_TABLE, EXIT_LEAVE, EXIT_FLAGS, EXIT_KINDS };
 +uint64 exit_count[EXIT_KINDS];
 +uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
 +uint32 *exit_nostore;				// the register file is already the truth
@@ -609,7 +646,6 @@ new file mode 100644
 +typedef uint64 (*enter_fn)(void *code);
 +enter_fn jit_enter;
 +
-+const unsigned BUDGET = 4096;
 +
 +void build_thunks(powerpc_cpu *cpu)
 +{
@@ -632,7 +668,7 @@ new file mode 100644
 +	MOV_ximm(X_SIZE, guest_size());
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
-+	MOV_wimm(W_BUDGET, BUDGET);
++	MOV_wimm(W_BUDGET, sw.budget);
 +	BR(0);
 +
 +	// w0 = the next PC, x1 = the site
@@ -759,6 +795,22 @@ new file mode 100644
 +}
 +
 +/*
++ *  The lookup table for indirect transfers: direct-mapped on the guest PC,
++ *  searched inline by translated code (emit_exit_w0)
++ */
++
++struct lut_entry { uint32 pc; uint32 pad; uint32 *code; };
++lut_entry *lut;
++inline unsigned lut_index(uint32 pc) { return ((pc ^ (pc >> 16)) >> 2) & ((1u << sw.lut_bits) - 1); }
++
++void lut_set(uint32 pc, uint32 *code)
++{
++	lut_entry &e = lut[lut_index(pc)];
++	e.pc = pc;
++	e.code = code;
++}
++
++/*
 + *  State of the translator between runs
 + */
 +
@@ -768,7 +820,7 @@ new file mode 100644
 +
 +struct stats_t {
 +	unsigned long blocks, guest_insns, host_words, handlers;
-+	unsigned long entries, flushes, invalidations, inval_hits;
++	unsigned long entries, flushes, invalidations, inval_hits, links;
 +} stats;
 +
 +void flush_all(powerpc_cpu *cpu)
@@ -776,6 +828,11 @@ new file mode 100644
 +	for (unsigned i = 0; i < n_made; i++)
 +		for (uint32 a = made[i].start >> 6; a <= made[i].end >> 6; a++)
 +			code_bits[a >> 3] = 0;
++	for (unsigned i = 0; i < n_made; i++) {
++		lut_entry &e = lut[lut_index(made[i].start)];
++		e.pc = 1;					// odd: never a guest PC
++		e.code = NULL;
++	}
 +	n_made = 0;
 +	if (++block_gen == 0) {			// wrapped: an old entry could match again
 +		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
@@ -797,7 +854,7 @@ new file mode 100644
 +// Room, in words, kept for one instruction, for each exit stub still to come,
 +// and for the block's end. Nothing is checked while one instruction is emitted.
 +const size_t INSN_MAX_WORDS = 64;
-+const size_t STUB_MAX_WORDS = 24;
++const size_t STUB_MAX_WORDS = 32;
 +const size_t TAIL_WORDS = 64;
 +const unsigned MAX_STUBS = 2 * MAX_INSNS;
 +
@@ -809,6 +866,7 @@ new file mode 100644
 +	bool tbz;				// that branch is a TBZ/TBNZ (14-bit offset)
 +	uint32 *back;			// STUB_MEM: where the access resumes
 +	uint32 target;			// STUB_EXIT: the guest PC
++	uint32 from;			// the branch's own PC
 +	int lazy;				// the CR field still in NZCV there, or -1
 +	bool lazy_unsigned;
 +};
@@ -830,6 +888,7 @@ new file mode 100644
 +	t->tbz = tbz;
 +	t->back = NULL;
 +	t->target = 0;
++	t->from = cx.pc;
 +	t->lazy = cx.lazy;
 +	t->lazy_unsigned = cx.lazy_unsigned;
 +	return t;
@@ -899,17 +958,71 @@ new file mode 100644
 +	stats.handlers++;
 +}
 +
-+// Leave for the guest PC in w0, CR complete
++// Go on at the guest PC in w0, CR complete: its translation if the lookup
++// table has it, the loop otherwise. Spends one unit of the budget.
 +void emit_exit_w0(void)
 +{
++	if (!sw.lut) {
++		B_to(exit_via[EXIT_TABLE]);
++		return;
++	}
++	SUB_wi(W_BUDGET, W_BUDGET, 1);
++	uint32 *spent = CBZ_w_fwd(W_BUDGET);
++	LDR_wi(IP0, X_REGS, OFF_SPCFLAGS);
++	uint32 *flagged = CBNZ_w_fwd(IP0);
++	MOV_ximm(2, (uintptr)lut);
++	logic_reg(false, 2, false, 1, 0, 0, 1, 16);		// EOR w1, w0, w0, LSR #16
++	if (sw.lut_bits) UBFX_w(1, 1, 2, sw.lut_bits);
++	else MOV_ww(1, XZR);
++	addsub_reg(true, false, false, 1, 2, 1, 0, 4);		// ADD x1, x2, x1, LSL #4
++	LDR_wi(3, 1, 0);
++	logic_reg(false, 2, false, 3, 3, 0);				// EOR w3, w3, w0
++	uint32 *miss = CBNZ_w_fwd(3);
++	LDR_xi(2, 1, 8);
++	BR(2);
++	fix19(miss, code_ptr);
 +	B_to(exit_via[EXIT_TABLE]);
++	fix19(spent, code_ptr);
++	B_to(exit_via[EXIT_BUDGET]);
++	fix19(flagged, code_ptr);
++	B_to(exit_via[EXIT_FLAGS]);
 +}
 +
-+// Leave for a PC known now, CR complete
-+void emit_exit_static(uint32 target)
++// Go on at a PC known now, CR complete, from a branch at `from`. The site is a
++// branch to the next word until the loop patches it into a direct branch to
++// the target's translation; a transfer backwards spends the budget first.
++enum { CHAIN_STUB = 1, CHAIN_BRANCH = 2, CHAIN_END = 4, CHAIN_BACK = 8, CHAIN_FORWARD = 16 };
++void emit_exit_static(uint32 target, uint32 from, int kind)
 +{
++	const int dir = target <= from ? CHAIN_BACK : CHAIN_FORWARD;
++	if ((sw.chain_kinds & kind) == 0 || (sw.chain_kinds & dir) == 0) {
++		MOV_wimm(0, target);
++		B_to(exit_via[EXIT_TABLE]);
++		return;
++	}
++	// Backwards, the budget is spent and spcflags read, as the interpreter
++	// reads them after every block: a loop that waits for an interrupt, or
++	// counts while it waits, sees it as soon as under the interpreter
++	uint32 *spent = NULL, *flagged = NULL;
++	if (target <= from) {
++		SUB_wi(W_BUDGET, W_BUDGET, 1);
++		spent = CBZ_w_fwd(W_BUDGET);
++		LDR_wi(IP0, X_REGS, OFF_SPCFLAGS);
++		flagged = CBNZ_w_fwd(IP0);
++	}
++	uint32 *site = code_ptr;
++	emit(0x14000001);								// B .+4, until linked
 +	MOV_wimm(0, target);
-+	B_to(exit_via[EXIT_TABLE]);
++	ADR_to(1, site);
++	B_to(exit_via[EXIT_UNLINKED]);
++	if (spent) {
++		fix19(spent, code_ptr);
++		MOV_wimm(0, target);
++		B_to(exit_via[EXIT_BUDGET]);
++		fix19(flagged, code_ptr);
++		MOV_wimm(0, target);
++		B_to(exit_via[EXIT_FLAGS]);
++	}
 +}
 +
 +/*
@@ -1079,7 +1192,7 @@ new file mode 100644
 +		const uint32 target = ((op & 2 ? 0 : cx.pc) + ((int32)(op << 6) >> 6)) & ~3u;
 +		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
 +		materialise();
-+		emit_exit_static(target);
++		emit_exit_static(target, cx.pc, CHAIN_BRANCH);
 +		return T_END;
 +	}
 +	if (opcd == 16) {						// bc
@@ -1088,7 +1201,7 @@ new file mode 100644
 +		if (emit_bc_tests(op, STUB_EXIT, target))
 +			return T_NEXT;
 +		materialise();
-+		emit_exit_static(target);
++		emit_exit_static(target, cx.pc, CHAIN_BRANCH);
 +		return T_END;
 +	}
 +	// bclr, bcctr: the target read before LK writes LR
@@ -1238,7 +1351,7 @@ new file mode 100644
 +		case STUB_EXIT:
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
-+			emit_exit_static(t.target);
++			emit_exit_static(t.target, t.from, CHAIN_STUB);
 +			break;
 +		case STUB_EXIT_DYNAMIC:
 +			if (t.lazy >= 0)
@@ -1299,7 +1412,7 @@ new file mode 100644
 +	}
 +	if (!ended) {
 +		materialise();
-+		emit_exit_static(cx.pc);
++		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
 +	}
 +	emit_stubs();
 +	if (code_ptr > code_end) {
@@ -1315,6 +1428,7 @@ new file mode 100644
 +		code_bits[a >> 3] |= 1 << (a & 7);
 +	block_entry *e = block_insert(pc);
 +	e->code = start;
++	lut_set(pc, start);
 +	if (sw.dump) {
 +		// clang -c file.s && objdump -d file.o reads it back
 +		fprintf(sw.dump, "// block %08x, %u instructions\nblock_%08x_%p:\n", pc, n, pc, (void *)start);
@@ -1394,12 +1508,13 @@ new file mode 100644
 +int ppc_jit_arm64_report(char *buf, size_t size)
 +{
 +	return snprintf(buf, size,
-+		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu flushes=%lu inval=%lu hits=%lu "
-+		"exits budget=%llu unlinked=%llu table=%llu leave=%llu",
-+		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.flushes,
++		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu hits=%lu "
++		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu",
++		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.links, stats.flushes,
 +		stats.invalidations, stats.inval_hits,
 +		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
-+		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE]);
++		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
++		(unsigned long long)exit_count[EXIT_FLAGS]);
 +}
 +
 +bool ppc_jit_arm64_init(void)
@@ -1412,6 +1527,21 @@ new file mode 100644
 +	sw.pin = env_ulong("PPC_JIT_PIN", 1) != 0;
 +	sw.helpers = env_ulong("PPC_JIT_HELPERS", 0) != 0;
 +	sw.mem = env_ulong("PPC_JIT_MEM", 1) != 0;
++	sw.chain = env_ulong("PPC_JIT_CHAIN", 1) != 0;
++	sw.chain_kinds = env_ulong("PPC_JIT_CHAIN_KINDS", 31);
++	sw.budget = env_ulong("PPC_JIT_BUDGET", 4096);
++	if (sw.budget < 1 || sw.budget > 65535)
++		sw.budget = 4096;
++	sw.chain_lo = 0; sw.chain_hi = 0xffffffff;
++	if (const char *r = getenv("PPC_JIT_CHAIN_RANGE")) {
++		char *end;
++		sw.chain_lo = strtoul(r, &end, 16);
++		if (*end == '-') sw.chain_hi = strtoul(end + 1, NULL, 16);
++	}
++	sw.lut = env_ulong("PPC_JIT_LUT", 1) != 0;
++	sw.lut_bits = env_ulong("PPC_JIT_LUT_BITS", 16);
++	if (sw.lut_bits > 16)
++		sw.lut_bits = 16;
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
 +	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
 +	if (sw.code_size < 256 * 1024)
@@ -1428,13 +1558,16 @@ new file mode 100644
 +	block_table = (block_entry *)calloc(BLOCK_SLOTS, sizeof(block_entry));
 +	made = (made_t *)calloc(BLOCK_MAX, sizeof(made_t));
 +	code_bits = (uint8 *)calloc(1, CODE_BITS_SIZE);
-+	void *p = block_table && made && code_bits ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
++	lut = (lut_entry *)calloc(1u << 16, sizeof(lut_entry));
++	void *p = block_table && made && code_bits && lut ? jit_ppc_host_alloc_code(sw.code_size) : NULL;
 +	if (!p) {
-+		free(block_table); free(made); free(code_bits);
-+		block_table = NULL; made = NULL; code_bits = NULL;
++		free(block_table); free(made); free(code_bits); free(lut);
++		block_table = NULL; made = NULL; code_bits = NULL; lut = NULL;
 +		fprintf(stderr, "ppc-jit: no memory for the translator, the interpreter runs\n");
 +		return false;
 +	}
++	for (unsigned i = 0; i < (1u << 16); i++)
++		lut[i].pc = 1;				// odd: never a guest PC
 +	code_base = code_ptr = (uint32 *)p;
 +	code_end = code_base + sw.code_size / 4;
 +	flush_pending = true;
@@ -1494,6 +1627,8 @@ new file mode 100644
 +	bool invalidated = false;
 +	unsigned long stats_count = 0;
 +
++	uint32 *site = NULL;				// the exit translated code just left by, to link
++	unsigned long site_generation = 0;
 +	if (cpu != jit_cpu)
 +		flush_pending = true;
 +	for (;;) {
@@ -1501,8 +1636,21 @@ new file mode 100644
 +			flush_all(cpu);
 +		const uint32 pc = regs->pc;
 +		block_entry *e = block_find(pc);
-+		uint32 *code = e ? e->code : compile_block(cpu, pc);
-+		jit_enter(code);
++		uint32 *code;
++		if (e) {
++			code = e->code;
++			lut_set(pc, code);		// whatever sent us here may look this PC up again
++		} else
++			code = compile_block(cpu, pc);
++		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
++			// Its exit branches straight here from now on
++			write_begin();
++			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
++			write_end(site, site + 1);
++			stats.links++;
++		}
++		site_generation = flush_generation;
++		site = (uint32 *)(uintptr)jit_enter(code);
 +		stats.entries++;
 +		jit_ppc_host_poll();
 +		if (!spcflags.empty()) {

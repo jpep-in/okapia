@@ -162,6 +162,11 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] First forms emitted (integer, compare with CR lazy in NZCV, branches, D-form loads and stores with the
         flag-free bank check): `testppc-jit` equal on 4,350 vectors and both streams; 7.6.1's OkapiaBench checks
         equal, 1.0–3.4× the interpreter on the processor tests that a 90 s run reaches (2026-11-28)
+  - [x] Chaining, an inline lookup table for `bclr`/`bcctr`, a budget and `spcflags` read at backward transfers:
+        all 96 OkapiaBench checks on 7.6.1 equal the interpreter's; processor 2.2×, Toolbox 3.1×, QuickDraw 2.4×,
+        CoreMark 5.8×, `cpu_codegen` 0.06× (every invalidation forgets every translation) (2026-11-28)
+  - [ ] Coherence by epoch and source compare, the lazy CR field's poison test, the lockstep, `PPC_JIT_IRQ`,
+        the Circle host (`jit_ppc_circle.cpp`, Phase 2b), `jitppc` in the firmware's restart comparison
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)
@@ -174,6 +179,9 @@ setting from `SPVolCtl` — see [Input](input.md).
   the other made every block after a run's entry inverted for range invalidation, and 7.6.1 ran stale code at once
   (`patches/macemu/0021`, 2026-11-28). A change to the decode cache is judged by `testppc` and by a desktop boot
   running OkapiaBench, never by `testppc` alone.
+- **The Time global reads `0xffffffff` early in 7.6.1's boot** until the host's next one-second write: a Macintosh
+  fast enough (the translator) starts OkapiaBench inside that window and its header says `2040-02-06 06:28:15`.
+  Not a translation fault; the checks are unaffected (2026-11-28).
 - **`SheepMem::Init()` before loading the ROM and before `InitAll()`.** `ThunksInit()` inside `InitAll()` allocates
   in that area; with `base` left at zero the native thunks the ROM calls went into Low Memory silently, and the
   nanokernel lost itself three instructions later. Upstream calls it three lines before loading the ROM

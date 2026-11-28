@@ -49,6 +49,10 @@ extern void XPRAMWatchdog (void);
 // core is not free.
 static const unsigned PRAM_EVERY = 64;
 
+// sheepshaver_glue.cpp (patches/macemu/0027): the PowerPC translator's
+// counters as one line; false when it does not run
+extern bool ppc_jit_report (char *pBuf, size_t nSize);
+
 static unsigned s_nVisits;
 static unsigned s_nLastReport;
 
@@ -275,6 +279,12 @@ void powerpc_check_ticks (void)
 #ifdef OKAPIA_PPC_PROFILE
             ProfileReport ();
 #endif
+            // The translator's counters, when it runs (patches/macemu/0027)
+            char Jit[384];
+            if (ppc_jit_report (Jit, sizeof Jit))
+            {
+                CLogger::Get ()->Write (FROM, LogNotice, "translator: %s", Jit);
+            }
         }
         s_nVisitsAtReport = s_nVisits;
         BoardLogFlush ();
