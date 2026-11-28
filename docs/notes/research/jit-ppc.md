@@ -1051,6 +1051,10 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   interpreter 6.6 ns), 4.5 ns unchanged when each call depends on the last through the register file. A mutant
   whose leave stub writes nothing fails the three `isync` vectors. All 6.23× and 6.86×; `fp_fft` 0.99× → 1.08× and
   0.98× → 1.10×, `fp_matrix` 0.88× → 0.97× and 0.86× → 0.96×, `app_jpeg_enc` 1.30× → 1.59× and 1.48× → 1.65×.
+- **Sign extension, `cntlzw`, the complemented logic forms** (`extsb`, `extsh`, `cntlzw`, `andc`, `orc`, `eqv`,
+  `nand`, `nor`): one instruction each, `MVN` after for `nand` and `nor`; `extsh` was the most frequent handler call
+  left (1.7 G and 2.3 G). 27,647 vectors. All 7.28× and 7.76×; QuickDraw 7.91× and 8.92×, Color QuickDraw 7.38×
+  and 8.78×, applications 7.42× and 7.49×, Embench 12.5× and 12.2×.
 
 #### Integer forms where AArch64 and kpx disagree
 
