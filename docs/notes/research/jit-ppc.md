@@ -1211,6 +1211,23 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
 - **Teaches**: where PowerPC and AArch64 floating point differ — fused rounding, FPRF, conversions — and what
   equality with an interpreter costs.
 
+**Phase 4 progress (2026-11-29).** Written in the worktree `../okapia-ppc` (branch `ppc-phase4`).
+- **Vectors first** (`0029`): `gen-fpu.py` computes what a PowerPC answers, in exact rationals for each rounding
+  mode, and writes `vectors/fpu.txt`, 27,454 vectors (every arithmetic form on specials and finite edges, single
+  forms at the single's edges, NaN propagation with up to three NaNs, VE and ZE, record forms, `frsp`, `fctiw`,
+  `fcmpu`/`fcmpo`, every FPSCR move on every field and bit). FPSCR is expected under the mask `0001f0ff` (FPRF,
+  enables, NI, RN): kpx computes no exception bit, FI or FR, by choice. Turning `PPC_ENABLE_FPU_EXCEPTIONS` on
+  makes every FP handler clear and test the host's FPSR, and on the M3 an `MSR FPSR` costs 10 ns (an `MRS` 2.5 ns):
+  sixteen million `fadd`/`fmul` iterations take 2.74 s instead of 0.23 s in the interpreter. Folding the host's
+  accumulated FPSR flags instead, never cleared, would count the host's own FP work on the CPU thread. Mac OS barely
+  reads them (below). The 22 `known_` vectors expect them, and the OE/UE scaled results, and stay `KNOWN`. On the
+  others kpx gave 2,805 wrong answers at first, the bugs fixed below.
+- **Who reads FPSCR.** A whole OkapiaBench run after Phase 3, handler calls: 7.6.1 `mffs` 2.36 M, `mtfsf` 2.75 M,
+  `fcmpu` 4.56 M, `mcrfs`, `fcmpo` and every FP record form 0; 8.6 `mffs` 7.27 M, `mtfsf` 10.3 M, `fcmpu` 8.12 M,
+  `fcmpo` 4. Against 102 M (7.6.1) and 117 M (8.6) forms that set FPRF: one read of FPRF for 43 and for 16 writes,
+  and `mffs` comes with `mtfsf` (a save and restore). FPRF is classified lazily (Phase 4's design), CR1 never
+  matters.
+
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
 - **Whether to start**: the pair `cpuppc 750` and `7400` ([Phase 2](#the-guests-processor-cpuppc)), read after
