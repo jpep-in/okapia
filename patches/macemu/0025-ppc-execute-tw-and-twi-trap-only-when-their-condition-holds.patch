@@ -1,0 +1,104 @@
+ppc-execute: tw and twi trap only when their condition holds
+
+tw and twi were not in the decode table, so every one ran
+execute_illegal(): a message, then a skip under ignoreillegal or an
+abort without it, whatever the condition. Compilers emit them as
+checks: OkapiaBench's PowerPC build, under Mac OS 7.6.1, reports
+"Illegal instruction ... opcode = 0c830000" (twi 4,r3,0, trap if r3 is
+zero) after a cross-fragment call, every run, with r3 not zero.
+
+Both are now decoded. A false condition is nothing, as on a PowerPC; a
+true one still goes to execute_illegal, since no program exception is
+delivered. jit-test counts execute_illegal's calls (ILLEGAL= in its
+state) and vectors/extra.txt has both outcomes for both forms.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+@@ -107,6 +107,8 @@
+ 	PPC_I(FSUBS),
+ 	PPC_I(ICBI),
+ 	PPC_I(ISYNC),
++	PPC_I(TW),
++	PPC_I(TWI),
+ 	PPC_I(LBZ),
+ 	PPC_I(LBZU),
+ 	PPC_I(LBZUX),
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+@@ -509,6 +509,16 @@
+ 	  EXECUTE_0(isync),
+ 	  PPC_I(ISYNC),
+ 	  X_form, 19, 150, CFLOW_NORMAL
++	},
++	{ "tw",
++	  EXECUTE_0(tw),
++	  PPC_I(TW),
++	  X_form, 31, 4, CFLOW_NORMAL
++	},
++	{ "twi",
++	  EXECUTE_0(twi),
++	  PPC_I(TWI),
++	  D_form, 3, 0, CFLOW_NORMAL
+ 	},
+ 	{ "lbz",
+ 	  EXECUTE_LOADSTORE(nop, RA_or_0, D, true, 1, false, false),
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -462,6 +462,9 @@
+ 	template< class RA, class RB >
+ 	void execute_icbi(uint32 opcode);
+ 	void execute_isync(uint32 opcode);
++	void execute_tw(uint32 opcode);
++	void execute_twi(uint32 opcode);
++	bool trap_condition(uint32 opcode, int32 b);
+ 	void execute_invalidate_cache_range();
+ 	static void call_execute_invalidate_cache_range(powerpc_cpu * cpu);
+ 	template< class RA, class RB >
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -1302,6 +1302,41 @@
+ }
+ 
+ /**
++ *		Trap word, tw and twi
++ *
++ *		Compilers emit them as checks (twi 4,r3,0 traps if r3 is zero), and
++ *		they were not decoded: every one went through execute_illegal, which a
++ *		port with ignoreillegal skips with a message, true or not. A trap whose
++ *		condition is false is now what it is on a PowerPC, nothing; one whose
++ *		condition is true still goes to execute_illegal, since no program
++ *		exception is delivered.
++ **/
++
++bool powerpc_cpu::trap_condition(uint32 opcode, int32 b)
++{
++	const uint32 to = TO_field::extract(opcode);
++	const int32 a = gpr(rA_field::extract(opcode));
++	return ((to & 0x10) && a < b) || ((to & 0x08) && a > b) || ((to & 0x04) && a == b)
++		|| ((to & 0x02) && (uint32)a < (uint32)b) || ((to & 0x01) && (uint32)a > (uint32)b);
++}
++
++void powerpc_cpu::execute_tw(uint32 opcode)
++{
++	if (trap_condition(opcode, gpr(rB_field::extract(opcode))))
++		execute_illegal(opcode);
++	else
++		increment_pc(4);
++}
++
++void powerpc_cpu::execute_twi(uint32 opcode)
++{
++	if (trap_condition(opcode, (int32)(int16)SIMM_field::extract(opcode)))
++		execute_illegal(opcode);
++	else
++		increment_pc(4);
++}
++
++/**
+  *		(Fake) data cache management
+  **/
+ 
