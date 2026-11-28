@@ -20,6 +20,7 @@ static int s_nSound    = -1;
 static int s_nLanguage = -1;
 static int s_nNetwork  = -1;
 static int s_nJit      = -1;
+static int s_nJitPpc   = -1;
 static int s_nShared   = -1;
 static int s_nPath     = -1;
 static int s_nName     = -1;
@@ -212,6 +213,12 @@ void SettingsSync (TSettings *pSettings)
         nJit |= StateDisabled;
     }
     WidgetSetState (&s_Widgets[s_nJit], nJit);
+    unsigned nJitPpc = pSettings->V.bJitPpc ? StateChecked : StateNormal;
+    if (!pSettings->bJitPpcAvailable)
+    {
+        nJitPpc |= StateDisabled;
+    }
+    WidgetSetState (&s_Widgets[s_nJitPpc], nJitPpc);
 
     WidgetSetState (&s_Widgets[s_nShared],
                     pSettings->V.bShared ? StateChecked : StateNormal);
@@ -271,25 +278,31 @@ static TWidget *Popup (TPage *pPage, const TRect &rRect, int *pnIndex,
     return p;
 }
 
-// The 68k engine's translator, in the half the language leaves free: a row of
-// its own cost the date its room at 640x480. A tick box and a note that says
-// whom it is for.
-static void Speedups (TPage *pPage, const TRect &rBand)
+// One translator's tick box and the note that says whom it is for.
+static void Speedup (TPage *pPage, const TRect &rBand, TRow *pRow, int *pnIndex, TStringId Note)
 {
     const TTheme *pTheme = &pPage->Theme;
     const int nY = rBand.nY + (int) (rBand.nHeight - pTheme->M.nCheckSize) / 2;
-    TRow R;
-    RowBegin (&R, pTheme, rBand);
     const unsigned nTick = pTheme->M.nCheckSize + pTheme->M.nGap
                          + GfxTextWidth (pTheme->pBodyFont, Str (StrJit));
-    TRect T = RowNext (&R, nTick, StateNormal);
+    TRect T = RowNext (pRow, nTick, StateNormal);
     T = Rect (T.nX, nY, T.nWidth, pTheme->M.nCheckSize);
-    s_nJit = (int) pPage->nCount;
+    *pnIndex = (int) pPage->nCount;
     PageAdd (pPage, WidgetCheckbox, T, Str (StrJit), StateNormal);
-    TRect L = RowNext (&R, GfxTextWidth (pTheme->pBodyFont, Str (StrOnly68k)), StateNormal);
+    TRect L = RowNext (pRow, GfxTextWidth (pTheme->pBodyFont, Str (Note)), StateNormal);
     L = Rect (L.nX, rBand.nY + (int) (rBand.nHeight - pTheme->M.nLineHeight) / 2,
               L.nWidth, pTheme->M.nLineHeight);
-    PageAdd (pPage, WidgetLabel, L, Str (StrOnly68k), StateNormal);
+    PageAdd (pPage, WidgetLabel, L, Str (Note), StateNormal);
+}
+
+// The two engines' translators, in the half the memory leaves free: a row of
+// their own cost the date its room at 640x480.
+static void Speedups (TPage *pPage, const TRect &rBand)
+{
+    TRow R;
+    RowBegin (&R, &pPage->Theme, rBand);
+    Speedup (pPage, rBand, &R, &s_nJit, StrOnly68k);
+    Speedup (pPage, rBand, &R, &s_nJitPpc, StrOnlyPpc);
 }
 
 void SettingsDraw (TSurface *pSurface, TSettings *pSettings)
@@ -481,6 +494,13 @@ TSettingsAction SettingsOperate (TSettings *pSettings, int nIndex)
         if (pSettings->bJitAvailable)
         {
             pSettings->V.bJit = !pSettings->V.bJit;
+        }
+    }
+    else if (nIndex == s_nJitPpc)
+    {
+        if (pSettings->bJitPpcAvailable)
+        {
+            pSettings->V.bJitPpc = !pSettings->V.bJitPpc;
         }
     }
     else if (nIndex == s_nShared)

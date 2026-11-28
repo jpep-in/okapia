@@ -637,6 +637,38 @@ int main (void)
         s_Settings.bJitAvailable = false;
         s_Settings.V.bJit = true;
         SettingsSync (&s_Settings);
+
+        // The PowerPC engine's, the next box labelled the same and followed by
+        // its own note: available in this sample, unticked, and independent.
+        int nPpc = -1;
+        TWidget *pAll = 0;
+        const unsigned nAll = SettingsWidgets (&pAll);
+        for (unsigned i = (unsigned) nJit + 1; i < nAll; i++)
+        {
+            if (pAll[i].Type == WidgetCheckbox && pAll[i].pText != 0
+                && strcmp (pAll[i].pText, Str (StrJit)) == 0)
+            {
+                nPpc = (int) i;
+                break;
+            }
+        }
+        Expect (nPpc > nJit && nPpc + 1 < (int) nAll && pAll[nPpc + 1].Type == WidgetLabel
+                && strcmp (pAll[nPpc + 1].pText, Str (StrOnlyPpc)) == 0,
+                "the PowerPC translator has its own tick box and note");
+        Expect ((pW[nPpc].nState & (StateDisabled | StateChecked)) == 0 && WidgetFocusable (&pW[nPpc]),
+                "available, it is unticked and reached by Tab");
+        SettingsOperate (&s_Settings, nPpc);
+        Expect (s_Settings.V.bJitPpc && s_Settings.V.bJit && (pW[nPpc].nState & StateChecked) != 0,
+                "it turns on alone");
+        Expect (!SettingsNeedsRestart (&s_Settings),
+                "and owes no restart: the PowerPC engine reads it when it starts");
+        s_Settings.bJitPpcAvailable = false;
+        SettingsOperate (&s_Settings, nPpc);
+        Expect (s_Settings.V.bJitPpc && (pW[nPpc].nState & StateDisabled) != 0,
+                "without the translator it is grey and pressing it changes nothing");
+        s_Settings.bJitPpcAvailable = true;
+        s_Settings.V.bJitPpc = false;
+        SettingsSync (&s_Settings);
     }
 
     // The shared folder's name is a name only while there is a volume to carry

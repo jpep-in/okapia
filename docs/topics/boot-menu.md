@@ -42,7 +42,8 @@ a System cannot become the startup disk. **+ New volume…** makes an empty HFS 
 Macintosh volume name (27 characters) and a size that fits the card; the firmware picks the file name.
 
 **Settings**: memory, screen refresh (frameskip), mouse resolution, sound output and language, two to a row; beside
-the language, the 68k engine's experimental translator, **JIT** (`jit`), followed by "(68K only)"; then
+the memory, the two engines' experimental translators, **JIT** (`jit`) followed by "(68K only)" and **JIT** (`jitppc`)
+followed by "(PowerPC only)"; then
 two groups, framed and named as the Views control panel of System 7 frames its own: **Folder sharing** (share, the
 folder on the card, the volume's name on the Mac) and **Date & Time** (below). A setting that needs an Okapia restart
 (only memory) is marked `*` and Start becomes **Save and restart**, with "* Restart required" beside it. There is deliberately no resolution: Mac OS owns the screen
@@ -114,7 +115,12 @@ The translator passes all four: it is an experimental mode that can hang a Macin
 back off is exactly what must not need another computer. It is read at every start of the Macintosh
 (`basilisk_glue.cpp`), so it asks for no restart. The JIT box is grey, still showing the file's value, in an image built without the
 translator: the shared half learns that from `-DOKAPIA_TRANSLATOR`, which `src/kernel/Makefile` sets from
-`OKAPIA_JIT_ARM64` for the shared objects alone, so the PowerPC window says the same as the 68k one.
+`OKAPIA_JIT_ARM64` for the shared objects alone, so the PowerPC window says the same as the 68k one. The PowerPC
+engine's box follows the same rules with `-DOKAPIA_TRANSLATOR_PPC` (`OKAPIA_JIT_PPC=1`, in the kernel's
+`SHARED_DEFINES` and the desktop's `CXXFLAGS`); `jitppc` is read when that engine starts, and a change in the window
+of an in-place restart resets the board (`FirmwareStartupSame`), so it asks for no restart mark either. Both boxes
+share the right half of the memory's row: at 640×480 the French "(PowerPC seulement)" ends two pixels short of the
+pop-ups' edge, so a longer note in a third language would need the row rethought.
 
 The network passes the first three and not the last: a Macintosh starts without it. It earns its page on the cost
 alone — a Wi-Fi password is the setting most likely to be wrong, it is found wrong only on the board, and correcting
@@ -281,6 +287,8 @@ levels — note, caution, stop — because they are a promise about consequences
       (`ColorPale`, `#EEEEEE`) (2026-11-12)
 - [x] JIT and QuickDraw acceleration tick boxes beside the language, "(68K only)" (2026-11-15); the QuickDraw box
       left with the hooks for `wip-quickdraw` (2026-11-26)
+- [x] A second JIT box, "(PowerPC only)", for `jitppc`, grey without `OKAPIA_TRANSLATOR_PPC`; both in English and
+      French at 640×480, `check_pages` covering it (2026-11-28)
 - [x] Logs page: the log on the card in a list, the previous session, serial output and counters (2026-11-18)
 - [ ] Logs page tried under QEMU and on the Pi 4; the serial gate measured on hardware
 - [ ] Tabs and the Network page tried on the Pi 4 and under QEMU
