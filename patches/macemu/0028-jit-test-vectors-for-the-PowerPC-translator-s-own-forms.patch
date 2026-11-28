@@ -1,6 +1,6 @@
 jit-test: vectors for the PowerPC translator's own forms
 
-gen-jit-forms.py writes vectors/jit-forms.txt, 23,647 vectors on the
+gen-jit-forms.py writes vectors/jit-forms.txt, 23,695 vectors on the
 forms the translator (0027) emits itself and on its conventions: every
 compare kind, field and bit with the branch wanted either way, a handler
 or a second compare between compare and branch, record forms then a
@@ -27,12 +27,16 @@ and to an unpinned register:
 - shifts: slw, srw, sraw on amounts 0 to 64 and with bits above the
   sixth set, srawi on every amount, CA in and out;
 - indexed loads and stores, update and byte-reversed forms, on every
-  bank's edges, rA = 0, rA = rB, unpinned, between compare and branch.
+  bank's edges, rA = 0, rA = rB, unpinned, between compare and branch;
+- handler calls, light (divwo, divwuo) with their fields and the
+  registers around them pinned in kept and in clobbered host registers,
+  and full (lswi, stswi), and a light handler that leaves (isync after
+  icbi), the kept registers changed just before and read after.
 diff --git a/SheepShaver/jit-test/gen-jit-forms.py b/SheepShaver/jit-test/gen-jit-forms.py
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/gen-jit-forms.py
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,306 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -70,6 +74,7 @@ new file mode 100644
 +def mfctr(rt): return mfspr(rt, 9)
 +def mulli(rt, ra, v): return D(7, rt, ra, v)	# a form left to its handler
 +def mtxer(rs): return mtspr(1, rs)
++def add_(rt, ra, rb): return XO(266, rt, ra, rb)
 +
 +lines = []
 +def vec(name, words, seeds=""):
@@ -305,6 +310,34 @@ new file mode 100644
 +    vec(f"memx_between_cmp_bc_{ea:x}", [addis(8, 0, ea >> 16), li(9, ea & 0x7fff), cmp_(0, 3, 4), X(23, 10, 8, 9),
 +                                        X(151, 10, 9, 8), bc(12, 0, 8), addi(5, 5, 1), addi(6, 6, 1)], "GPR3=1 GPR4=2")
 +
++# Handler calls, light and full: a form left to its handler (divwo, divwuo; lswi
++# and stswi, which touch registers past their fields) with its fields and
++# the registers around it pinned in kept and in clobbered host registers,
++# unpinned; between a compare and its branch; and a handler that leaves
++# (isync after icbi: an invalidation sets spcflags), the kept registers
++# changed just before it and read after
++def lswi(rt, ra, nb): return X(597, rt, ra, nb)
++def stswi(rs, ra, nb): return X(725, rs, ra, nb)
++KEPT = (11, 12, 24, 27, 29)
++for (rd, ra, rb) in [(5, 3, 4), (24, 27, 29), (11, 12, 24), (29, 29, 29), (20, 24, 3), (24, 20, 21), (3, 11, 20)]:
++    for (a, bv) in [(100, 7), (0x80000000, 0xffffffff), (5, 0)]:
++        seeds = " ".join(f"GPR{r}={(0x1111 * (r + 1)) & 0xffffffff:x}" for r in KEPT + (5, 6, 20, 21))
++        seeds += f" GPR{ra}={a:x} GPR{rb}={bv:x}" if ra != rb else f" GPR{ra}={a:x}"
++        vec(f"handler_divwo_r{rd}_r{ra}_r{rb}_{a:x}_{bv:x}",
++            [addi(11, 11, 1), addi(27, 27, 2), XO(491, rd, ra, rb, 1, 1), addi(24, 24, 3), addi(12, 12, 4),
++             XO(459, 6, 24, 27, 0, 1), add_(29, 29, 6)], seeds + " XER=20000000")
++        vec(f"handler_lazy_r{rd}_r{ra}_r{rb}_{a:x}_{bv:x}",
++            [cmp_(2, 3, 4), XO(491, rd, ra, rb, 0, 1), bc(12, 9, 8), addi(5, 5, 1), addi(6, 6, 1)], seeds)
++for ra in (3, 24, 20):
++    vec(f"handler_lswi_stswi_r{ra}", [addis(ra, 0, 0x1010), stswi(24, ra, 23), lswi(9, ra, 16), lswi(27, ra, 23),
++                                      addi(28, 27, 1), addi(30, 29, 1)],
++        " ".join(f"GPR{r}={(0x01010101 * (r + 1)) & 0xffffffff:x}" for r in range(32) if r not in (0, 1, ra)))
++for (r1, r2) in [(24, 27), (5, 6), (29, 20)]:
++    vec(f"handler_leave_isync_r{r1}_r{r2}",
++        [addis(3, 0, 0x1010), addi(r1, r1, 5), addi(r2, r2, 7), X(982, 0, 0, 3), X(150, 0, 0, 0, op=19),
++         addi(r1, r1, 1), add_(11, r1, r2), addi(12, 12, 9), X(982, 0, 0, 3), X(150, 0, 0, 0, op=19), add_(29, 29, 12)],
++        f"GPR{r1}=100 GPR{r2}=200 GPR11=3 GPR12=4 GPR24=50 GPR27=60 GPR29=70")
++
 +print("# The translator's own forms and conventions (gen-jit-forms.py writes this file).")
 +print("# Copyright (C) 2026  Jonathan Pepin")
 +print("# SPDX-License-Identifier: GPL-2.0-or-later")
@@ -314,7 +347,7 @@ diff --git a/SheepShaver/jit-test/vectors/jit-forms.txt b/SheepShaver/jit-test/v
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/jit-forms.txt
-@@ -0,0 +1,23650 @@
+@@ -0,0 +1,23698 @@
 +# The translator's own forms and conventions (gen-jit-forms.py writes this file).
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -23965,3 +23998,51 @@ new file mode 100644
 +memx_between_cmp_bc_2000|3d000000 39202000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
 +memx_between_cmp_bc_5fffe000|3d005fff 39206000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
 +memx_between_cmp_bc_30000000|3d003000 39200000 7c032000 7d48482e 7d49412e 41800008 38a50001 38c60001|GPR3=1 GPR4=2
++handler_divwo_r5_r3_r4_64_7|396b0001 3b7b0002 7ca327d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=64 GPR4=7 XER=20000000
++handler_lazy_r5_r3_r4_64_7|7d032000 7ca327d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=64 GPR4=7
++handler_divwo_r5_r3_r4_80000000_ffffffff|396b0001 3b7b0002 7ca327d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=80000000 GPR4=ffffffff XER=20000000
++handler_lazy_r5_r3_r4_80000000_ffffffff|7d032000 7ca327d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=80000000 GPR4=ffffffff
++handler_divwo_r5_r3_r4_5_0|396b0001 3b7b0002 7ca327d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=5 GPR4=0 XER=20000000
++handler_lazy_r5_r3_r4_5_0|7d032000 7ca327d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR3=5 GPR4=0
++handler_divwo_r24_r27_r29_64_7|396b0001 3b7b0002 7f1befd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=64 GPR29=7 XER=20000000
++handler_lazy_r24_r27_r29_64_7|7d032000 7f1befd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=64 GPR29=7
++handler_divwo_r24_r27_r29_80000000_ffffffff|396b0001 3b7b0002 7f1befd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=80000000 GPR29=ffffffff XER=20000000
++handler_lazy_r24_r27_r29_80000000_ffffffff|7d032000 7f1befd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=80000000 GPR29=ffffffff
++handler_divwo_r24_r27_r29_5_0|396b0001 3b7b0002 7f1befd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=5 GPR29=0 XER=20000000
++handler_lazy_r24_r27_r29_5_0|7d032000 7f1befd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR27=5 GPR29=0
++handler_divwo_r11_r12_r24_64_7|396b0001 3b7b0002 7d6cc7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=64 GPR24=7 XER=20000000
++handler_lazy_r11_r12_r24_64_7|7d032000 7d6cc7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=64 GPR24=7
++handler_divwo_r11_r12_r24_80000000_ffffffff|396b0001 3b7b0002 7d6cc7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=80000000 GPR24=ffffffff XER=20000000
++handler_lazy_r11_r12_r24_80000000_ffffffff|7d032000 7d6cc7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=80000000 GPR24=ffffffff
++handler_divwo_r11_r12_r24_5_0|396b0001 3b7b0002 7d6cc7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=5 GPR24=0 XER=20000000
++handler_lazy_r11_r12_r24_5_0|7d032000 7d6cc7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR12=5 GPR24=0
++handler_divwo_r29_r29_r29_64_7|396b0001 3b7b0002 7fbdefd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=64 XER=20000000
++handler_lazy_r29_r29_r29_64_7|7d032000 7fbdefd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=64
++handler_divwo_r29_r29_r29_80000000_ffffffff|396b0001 3b7b0002 7fbdefd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=80000000 XER=20000000
++handler_lazy_r29_r29_r29_80000000_ffffffff|7d032000 7fbdefd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=80000000
++handler_divwo_r29_r29_r29_5_0|396b0001 3b7b0002 7fbdefd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=5 XER=20000000
++handler_lazy_r29_r29_r29_5_0|7d032000 7fbdefd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR29=5
++handler_divwo_r20_r24_r3_64_7|396b0001 3b7b0002 7e981fd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=64 GPR3=7 XER=20000000
++handler_lazy_r20_r24_r3_64_7|7d032000 7e981fd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=64 GPR3=7
++handler_divwo_r20_r24_r3_80000000_ffffffff|396b0001 3b7b0002 7e981fd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=80000000 GPR3=ffffffff XER=20000000
++handler_lazy_r20_r24_r3_80000000_ffffffff|7d032000 7e981fd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=80000000 GPR3=ffffffff
++handler_divwo_r20_r24_r3_5_0|396b0001 3b7b0002 7e981fd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=5 GPR3=0 XER=20000000
++handler_lazy_r20_r24_r3_5_0|7d032000 7e981fd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR24=5 GPR3=0
++handler_divwo_r24_r20_r21_64_7|396b0001 3b7b0002 7f14afd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=64 GPR21=7 XER=20000000
++handler_lazy_r24_r20_r21_64_7|7d032000 7f14afd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=64 GPR21=7
++handler_divwo_r24_r20_r21_80000000_ffffffff|396b0001 3b7b0002 7f14afd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=80000000 GPR21=ffffffff XER=20000000
++handler_lazy_r24_r20_r21_80000000_ffffffff|7d032000 7f14afd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=80000000 GPR21=ffffffff
++handler_divwo_r24_r20_r21_5_0|396b0001 3b7b0002 7f14afd7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=5 GPR21=0 XER=20000000
++handler_lazy_r24_r20_r21_5_0|7d032000 7f14afd6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR20=5 GPR21=0
++handler_divwo_r3_r11_r20_64_7|396b0001 3b7b0002 7c6ba7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=64 GPR20=7 XER=20000000
++handler_lazy_r3_r11_r20_64_7|7d032000 7c6ba7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=64 GPR20=7
++handler_divwo_r3_r11_r20_80000000_ffffffff|396b0001 3b7b0002 7c6ba7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=80000000 GPR20=ffffffff XER=20000000
++handler_lazy_r3_r11_r20_80000000_ffffffff|7d032000 7c6ba7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=80000000 GPR20=ffffffff
++handler_divwo_r3_r11_r20_5_0|396b0001 3b7b0002 7c6ba7d7 3b180003 398c0004 7cd8df96 7fbd3214|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=5 GPR20=0 XER=20000000
++handler_lazy_r3_r11_r20_5_0|7d032000 7c6ba7d6 41890008 38a50001 38c60001|GPR11=cccc GPR12=dddd GPR24=1aaa9 GPR27=1dddc GPR29=1fffe GPR5=6666 GPR6=7777 GPR20=16665 GPR21=17776 GPR11=5 GPR20=0
++handler_lswi_stswi_r3|3c601010 7f03bdaa 7d2384aa 7f63bcaa 3b9b0001 3bdd0001|GPR2=3030303 GPR4=5050505 GPR5=6060606 GPR6=7070707 GPR7=8080808 GPR8=9090909 GPR9=a0a0a0a GPR10=b0b0b0b GPR11=c0c0c0c GPR12=d0d0d0d GPR13=e0e0e0e GPR14=f0f0f0f GPR15=10101010 GPR16=11111111 GPR17=12121212 GPR18=13131313 GPR19=14141414 GPR20=15151515 GPR21=16161616 GPR22=17171717 GPR23=18181818 GPR24=19191919 GPR25=1a1a1a1a GPR26=1b1b1b1b GPR27=1c1c1c1c GPR28=1d1d1d1d GPR29=1e1e1e1e GPR30=1f1f1f1f GPR31=20202020
++handler_lswi_stswi_r24|3f001010 7f18bdaa 7d3884aa 7f78bcaa 3b9b0001 3bdd0001|GPR2=3030303 GPR3=4040404 GPR4=5050505 GPR5=6060606 GPR6=7070707 GPR7=8080808 GPR8=9090909 GPR9=a0a0a0a GPR10=b0b0b0b GPR11=c0c0c0c GPR12=d0d0d0d GPR13=e0e0e0e GPR14=f0f0f0f GPR15=10101010 GPR16=11111111 GPR17=12121212 GPR18=13131313 GPR19=14141414 GPR20=15151515 GPR21=16161616 GPR22=17171717 GPR23=18181818 GPR25=1a1a1a1a GPR26=1b1b1b1b GPR27=1c1c1c1c GPR28=1d1d1d1d GPR29=1e1e1e1e GPR30=1f1f1f1f GPR31=20202020
++handler_lswi_stswi_r20|3e801010 7f14bdaa 7d3484aa 7f74bcaa 3b9b0001 3bdd0001|GPR2=3030303 GPR3=4040404 GPR4=5050505 GPR5=6060606 GPR6=7070707 GPR7=8080808 GPR8=9090909 GPR9=a0a0a0a GPR10=b0b0b0b GPR11=c0c0c0c GPR12=d0d0d0d GPR13=e0e0e0e GPR14=f0f0f0f GPR15=10101010 GPR16=11111111 GPR17=12121212 GPR18=13131313 GPR19=14141414 GPR21=16161616 GPR22=17171717 GPR23=18181818 GPR24=19191919 GPR25=1a1a1a1a GPR26=1b1b1b1b GPR27=1c1c1c1c GPR28=1d1d1d1d GPR29=1e1e1e1e GPR30=1f1f1f1f GPR31=20202020
++handler_leave_isync_r24_r27|3c601010 3b180005 3b7b0007 7c001fac 4c00012c 3b180001 7d78da14 398c0009 7c001fac 4c00012c 7fbd6214|GPR24=100 GPR27=200 GPR11=3 GPR12=4 GPR24=50 GPR27=60 GPR29=70
++handler_leave_isync_r5_r6|3c601010 38a50005 38c60007 7c001fac 4c00012c 38a50001 7d653214 398c0009 7c001fac 4c00012c 7fbd6214|GPR5=100 GPR6=200 GPR11=3 GPR12=4 GPR24=50 GPR27=60 GPR29=70
++handler_leave_isync_r29_r20|3c601010 3bbd0005 3a940007 7c001fac 4c00012c 3bbd0001 7d7da214 398c0009 7c001fac 4c00012c 7fbd6214|GPR29=100 GPR20=200 GPR11=3 GPR12=4 GPR24=50 GPR27=60 GPR29=70

@@ -1000,7 +1000,8 @@ desktop and the Pi.
 **Phase 3 progress (2026-11-28).** Written in the worktree `../okapia-ppc` (branch `ppc-phase3`), still in `0027` and
 `0028`. First the counter: every handler call counts, as it runs, in a slot of its decoded entry (by Rc and OE, and
 by register for `mfspr`/`mtspr`); `PPC_JIT_STATS=n` prints the thirty most frequent after the counters,
-`PPC_JIT_FORMS=0` drops the count. A whole OkapiaBench run on the desktop (M3) before any Phase 3 form, in handler
+`PPC_JIT_FORMS=0` drops the count (later: counted only with `PPC_JIT_STATS` or `PPC_JIT_FORMS=1`, a handler call
+being what Phase 3 makes cheap). A whole OkapiaBench run on the desktop (M3) before any Phase 3 form, in handler
 calls: 7.6.1 `addic` 3.5 G, `mullw` 1.9 G, `rlwimi` 1.1 G, `lwzx` 1.1 G, `extsh` 1.0 G, `slw` 0.90 G, `addc` 0.88 G,
 `srawi` 0.80 G, `srw` 0.78 G, `subfc` 0.62 G, `extsh.` 0.50 G, `lbzx` 0.40 G, `addic.` 0.38 G, `mtcrf` 0.30 G,
 `addco` 0.27 G; 8.6 `mullw` 2.2 G, `lwzx` 1.8 G, `subfc` 1.8 G, `extsh` 1.7 G, `slw` 1.1 G, `addic` 1.0 G, `srawi`
@@ -1038,6 +1039,18 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   `lhbrx`, `stwbrx`, `sthbrx`): the D forms' path with rA|0 + rB, the byte-reversed forms without `REV`. 23,647
   vectors. All 5.95× and 6.63×; Embench 10.9× and 10.8×, processor 5.00× and 5.34×, applications 6.21× and 6.36×,
   QuickDraw 5.69× and 6.77×, Color QuickDraw 5.52× and 7.25×.
+- **The handler call itself.** The user's M4 ran handler-heavy tests slower translated than interpreted (`fp_fft`
+  0.60×, `cpu_muldiv` 0.67× before the families above): its predictor makes the decode-cache loop cheap, and a call
+  stored and reloaded all sixteen pinned GPRs. A handler that touches no GPR but its fields (every one but
+  SheepShaver's opcode, `sc`, `rfi`, `lmw`, `stmw` and the string forms) now gets the light call: the eleven pinned
+  in registers a C call clobbers (`x5`–`x15`) go to the file and back in the thunk, the fields pinned in kept
+  registers (`x24`–`x28`) are stored before and reloaded after at the call site, `x0` is `x19` minus the registers'
+  offset, and the thunk returns spcflags: when set, a stub writes the other kept registers and leaves
+  (`PPC_JIT_LIGHT=0`: the full save for all). The counter no longer counts unless asked. On the M3, `addi` sent to its
+  handler in a `bdnz` loop: 3.6 → 2.65 ns an iteration when independent (three per iteration: 9.2 → 6.4 ns, the
+  interpreter 6.6 ns), 4.5 ns unchanged when each call depends on the last through the register file. A mutant
+  whose leave stub writes nothing fails the three `isync` vectors. All 6.23× and 6.86×; `fp_fft` 0.99× → 1.08× and
+  0.98× → 1.10×, `fp_matrix` 0.88× → 0.97× and 0.86× → 0.96×, `app_jpeg_enc` 1.30× → 1.59× and 1.48× → 1.65×.
 
 #### Integer forms where AArch64 and kpx disagree
 
