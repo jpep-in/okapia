@@ -41,7 +41,10 @@ The target is Quadra-class on a small board, not a workstation.
   ([Architecture](../project/architecture.md#memory)).
 - No virtuals, no `std::function`, no exceptions in hot paths. Precomputed tables over per-pixel work
   (`ExpandMap[256]` is the model); process video by row or tile.
-- Everything outside the Mac RAM block must fit a 1 GB board. Kernel under 4 MB.
+- Everything outside the Mac RAM block must fit a 1 GB board.
+- **The kernel stays lean without a ceiling to aim at**: an addition that grows the image or its `.bss` says what it
+  costs and why. Circle's `KERNEL_MAX_SIZE` is where the stacks start, not a budget; the merge prints the size
+  against it and fails past it ([Build](build.md#pitfalls), [Decisions](../project/decisions.md#kernel_max_size-of-16-mb)).
 - **Before adding any registration, claim or `push_back` to a start path, ask what the fifth restart does to it**, and
   whether the other engine can see it — see [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).
 

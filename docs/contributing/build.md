@@ -34,8 +34,9 @@ See [Desktop](../topics/desktop.md) for compiler/SDK details, the workspace, run
 . scripts/env.sh && $MAKE -C src/kernel
 ```
 
-The result is `src/kernel/kernel8.img`, carrying both Macintosh. Its size depends on the options; the kernel budget
-is under 4 MB for the standard image. Then:
+The result is `src/kernel/kernel8.img`, carrying both Macintosh. Its size depends on the options; the merge prints
+it, with its `.bss`, against Circle's reservation (`IMG kernel8.img 3282 KB, 3897 KB with .bss, 16384 KB reserved`).
+Then:
 
 - **QEMU**: `./scripts/make-sd-image.sh` and `./scripts/run-live.sh` — see
   [Testing and debugging](testing-and-debugging.md).
@@ -264,8 +265,11 @@ applied is skipped.
 - **Circle invokes `ld` directly**: `--wrap=<mangled name>`, never `-Wl,--wrap`. Only calls crossing a translation unit
   are wrapped.
 - **Kernel size**: Circle reserves `KERNEL_MAX_SIZE` (`sysconfig.h:38`) between the load address and the stacks
-  (`memorymap.h:47`); `build-libs.sh` passes 16 MB. It is a flag and a library rebuild, not a hardware
-  limit. The check is on `_end`, `.bss` included, and is a halt before any log exists.
+  (`memorymap64.h:47-49`); `build-libs.sh` passes 16 MB. It is a flag and a library rebuild, not a hardware
+  limit, and not a budget: the reservation is taken from the heap whatever the image's size, the firmware reads the
+  file only (not `.bss`) at boot, and speed depends on the code that runs, not on the image. Circle's own check is
+  on `_end`, `.bss` included, and is a halt before any log exists (`sysinit.cpp:341`); the merge
+  (`src/kernel/Makefile`) makes the same check, prints the figures and removes `kernel8.img` when it fails.
 - **The JIT build** is `make -C src/kernel OKAPIA_JIT=1`, after `scripts/gen-cpu.sh jit` (the opcode tables and
   the JIT's compile handlers, into `build/generated-jit`) and `okapia-clean` — objects do not know which core they
   were built from. It needs `external/macemu-jit` (`bootstrap.sh` clones it at its pinned commit) and the patches of

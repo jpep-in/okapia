@@ -47,7 +47,13 @@
   default, kept for want of a reason to move it.
 - **Why**: the hole between the load address and the stacks is not a hardware limit (`memorymap.h:47`) and nothing
   else asks for it; the 68k JIT's tables alone are 4.9 MB of `.bss`, which the check on `_end` counts
-  (`sysinit.cpp:340`, a halt before any log exists). The image itself stays near 3.4 MB without the JIT.
+  (`sysinit.cpp:341`, a halt before any log exists). The image itself stays near 3.4 MB without the JIT.
+- **A layout constant, not a budget** (2026-11-28): the old "kernel under 4 MB" was circle-stdlib's default read as a
+  rule. What the size costs on a Pi: the reservation is taken from the heap whatever the image's size (16 MB is 12 MB
+  more than 4, about 1 % of a 1 GB board, after the Mac RAM block); the firmware reads the file, not `.bss`, at boot;
+  speed depends on the code that runs, not on the image. The rule is a lean kernel — every growth has a reason —
+  and the merge checks `_end` against the reservation, so a kernel past it fails at build time instead of halting
+  in silence ([Build](../contributing/build.md#pitfalls)).
 - **Cost**: a library rebuild per target, and a Pi 4 card needs its libraries rebuilt (`build-libs.sh pi4`); the stamp
   makes `build-libs.sh` notice.
 

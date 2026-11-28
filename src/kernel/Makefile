@@ -361,6 +361,15 @@ include $(CIRCLEHOME)/Rules.mk
 # Rules.mk declares "all" first; ours is the merged image.
 .DEFAULT_GOAL := okapia
 
+# Circle reserves KERNEL_MAX_SIZE bytes from 0x80000 for the image and its
+# .bss, then places the stacks (memorymap64.h:47-49). It is a layout constant,
+# not a budget: scripts/build-libs.sh sets it, circle-stdlib's configure writes
+# it into Circle's Config.mk, and it reaches us in DEFINE (Circle's own default,
+# sysconfig.h:38, otherwise). Circle checks _end against it only at run time,
+# with a halt before any log exists (sysinit.cpp:341); the merge checks it here.
+KERNEL_START   := 0x80000
+KERNEL_RESERVE := $(or $(patsubst -DKERNEL_MAX_SIZE=%,%,$(filter -DKERNEL_MAX_SIZE=%,$(DEFINE))),0x200000)
+
 # No RTC on a Pi and no NTP yet, so the clock starts at zero. Stamping 1904
 # dates into a volume makes its MDB inconsistent; the build time is a
 # plausible floor until phase 10 provides a real source.
@@ -677,7 +686,15 @@ merge: $(SHARED_OBJS)
 		engine-68k.o engine-ppc-renamed.o $(SHARED_OBJS) \
 		--start-group $(LIBS) $(EXTRALIBS) --end-group $(CRTEND)
 	@$(PREFIX)objcopy kernel8.elf -O binary kernel8.img
-	@printf '  IMG    kernel8.img  %s KB\n' "$$(( $$(wc -c < kernel8.img) / 1024 ))"
+	@end=$$($(PREFIX)nm kernel8.elf | awk '$$3 == "_end" { print $$1 }'); \
+	 used=$$(( 0x$$end - $(KERNEL_START) )); reserve=$$(( $(KERNEL_RESERVE) )); \
+	 printf '  IMG    kernel8.img  %s KB, %s KB with .bss, %s KB reserved\n' \
+	   "$$(( $$(wc -c < kernel8.img) / 1024 ))" "$$(( used / 1024 ))" "$$(( reserve / 1024 ))"; \
+	 if [ "$$used" -gt "$$reserve" ]; then \
+	   echo "kernel8.elf ends past KERNEL_MAX_SIZE: Circle would halt before any log (sysinit.cpp:341)." >&2; \
+	   echo "Raise KERNEL_MAX_SIZE_MB in scripts/build-libs.sh and rebuild the libraries, or shrink .bss." >&2; \
+	   rm -f kernel8.img; exit 1; \
+	 fi
 
 # Both engines' objects, not just the one being built: a flag change that
 # matters to one usually matters to the other, and a stale directory left
