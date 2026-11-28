@@ -13,7 +13,8 @@ The vector protocol is rcarmo/macemu-jit's, so its 298 vectors,
 extracted from its run.sh by extract-macemu-jit.py, run unchanged.
 vectors/extra.txt holds answers written from the architecture and the
 memory model rather than taken from the interpreter: compare.py reports
-the ones kpx does not give apart, as KNOWN, without failing. Today they
+the ones kpx does not give apart, as KNOWN, without failing. An expected
+KEY&MASK=HEX compares a 32-bit register under a mask. Today they
 are mtfsb1 (its bit never set), fctiw rounding ties away from zero under
 RN=0 on hosts without mathlib_lrint, and fmadds/fnmadds rounding twice.
 
@@ -169,7 +170,7 @@ diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/testppc.cpp
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,571 @@
 +/*
 + *  testppc.cpp - run PowerPC code through the kpx_cpu core, no ROM, no Macintosh
 + *
@@ -194,6 +195,7 @@ new file mode 100644
 + *    name|words|seeds|expected
 + *  the last two optional, both KEY=HEX lists; "expected" names only what the
 + *  architecture fixes, and a mismatch adds " EXPECT-FAIL KEY=want/got".
++ *  KEY&MASK=HEX compares a 32-bit register under a mask.
 + */
 +
 +#include "sysdeps.h"
@@ -455,6 +457,21 @@ new file mode 100644
 +	for (size_t i = 0; i < expected.size(); i++) {
 +		const std::string &k = expected[i].first;
 +		char want[32];
++		// KEY&MASK: a 32-bit register compared under a mask
++		const size_t amp = k.find('&');
++		if (amp != std::string::npos) {
++			const std::string reg = k.substr(0, amp);
++			const uint32 mask = (uint32)strtoul(k.c_str() + amp + 1, NULL, 16);
++			std::map<std::string, std::string>::iterator it = state.find(reg);
++			const uint32 got = it == state.end() ? 0 : (uint32)strtoul(it->second.c_str(), NULL, 16);
++			snprintf(want, sizeof want, "%08x", (uint32)expected[i].second & mask);
++			if (it == state.end() || (got & mask) != ((uint32)expected[i].second & mask)) {
++				char g[16];
++				snprintf(g, sizeof g, "%08x", got & mask);
++				out += " EXPECT-FAIL " + k + "=" + want + "/" + (it == state.end() ? "?" : g);
++			}
++			continue;
++		}
 +		if (k.compare(0, 3, "FPR") == 0) snprintf(want, sizeof want, "%016llx", (unsigned long long)expected[i].second);
 +		else if (k == "STRAYS" || k == "ILLEGAL") snprintf(want, sizeof want, "%llx", (unsigned long long)expected[i].second);
 +		else snprintf(want, sizeof want, "%08llx", (unsigned long long)expected[i].second);
@@ -859,7 +876,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,72 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -878,8 +895,8 @@ new file mode 100644
 +selector 1), so an implicit `blr` ends it: rcarmo/macemu-jit's protocol, whose
 +298 vectors `extract-macemu-jit.py` turns into `vectors/macemu-jit.txt`. Seeds
 +and expected values are `KEY=HEX` lists: `GPRn`, `FPRn` (bits), `CR`, `XER`,
-+`LR`, `CTR`, `FPSCR`, `Maddr` (a word in memory) and, expected only, `PC` and
-+`STRAYS`. Expected values come from the architecture or the memory model,
++`LR`, `CTR`, `FPSCR`, `Maddr` (a word in memory) and, expected only, `PC`,
++`STRAYS` and `KEY&MASK` (a 32-bit register under a mask). Expected values come from the architecture or the memory model,
 +never from the interpreter; `compare.py` lists the vectors whose answer kpx
 +does not give as `KNOWN`, and fails only when the two builds disagree, a run
 +stops short, or a vector crashes.
@@ -889,6 +906,14 @@ new file mode 100644
 +rewrites code and announces it with opcode 6 selector 3, the harness's
 +`invalidate_cache_range(r3, r4)`, as `MakeDataExecutable` would; the plain loop
 +is the reference there, since it has no cache to keep stale.
++
++`vectors/fpu.txt` (written by `gen-fpu.py`, patch 0029) runs the FPU on its edge
++cases with the answers a PowerPC gives, computed from the architecture in exact
++rationals: every arithmetic form on specials, each rounding mode, NaN
++propagation, enabled invalid and zero divide, FPRF, `fcmpu`/`fcmpo`, `frsp`,
++`fctiw`, the FPSCR moves. The exception bits, FI and FR, which kpx does not
++compute (`PPC_ENABLE_FPU_EXCEPTIONS=0`), are expected only by the `known_`
++vectors, which `compare.py` lists as `KNOWN`.
 +
 +    ./testppc --stream int 1 2000        # random blocks, the state hashed: a digest
 +
