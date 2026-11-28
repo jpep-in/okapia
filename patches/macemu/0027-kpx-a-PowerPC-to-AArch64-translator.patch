@@ -43,8 +43,15 @@ Its conventions, from the first form on:
 It emits its own code for the forms Mac OS code runs
 most, every other form staying a call to its handler:
 
-- addi, addis, add, subf (Rc, no OE), and, or, xor, ori, oris, xori,
-  xoris, andi., andis., rlwinm (shifts, extracts, rotate and mask);
+- addi, addis, add, subf, and, or, xor, ori, oris, xori, xoris, andi.,
+  andis., rlwinm (shifts, extracts, rotate and mask);
+- the forms that write CA: addc, adde, addze, addme, subfc, subfe,
+  subfze, subfme, addic, addic., subfic; and neg. Each is one 64-bit
+  addition of the operands, zero-extended as every guest register is in
+  its X register, CA its bit 32, so no flag is set. The OE forms of
+  these and of add, subf and neg compute OV from the same sum of the
+  operands sign-extended (bit 63 XOR bit 31) and make the lazy field
+  whole first, since it takes SO from XER when it is;
 - cmp, cmpl, cmpi, cmpli: the field they write is kept in NZCV with its
   kind (signed or unsigned) and written into w22, with XER's SO, only
   when something reads it whole: a handler call, an exit, another
@@ -78,8 +85,9 @@ Blocks reach each other without the loop:
 Switches: PPC_JIT_HELPERS=1 sends every form back to its handler (the
 skeleton), PPC_JIT_MEM=0 every load and store; PPC_JIT_CHAIN=0,
 PPC_JIT_LUT=0, PPC_JIT_LUT_BITS=0..16, PPC_JIT_BUDGET=n, and for
-bisection PPC_JIT_CHAIN_KINDS (which exits link) and
-PPC_JIT_CHAIN_RANGE=lo-hi (which targets). ppc_jit_report() gives the
+bisection PPC_JIT_CHAIN_KINDS (which exits link),
+PPC_JIT_CHAIN_RANGE=lo-hi (which targets) and PPC_JIT_DECLINE=op[/xo],...
+(forms left to their handler). ppc_jit_report() gives the
 counters as one line (blocks, handler sites, entries, links, flushes,
 marks, blocks kept and translated again, exits by kind) for a port's
 periodic report. Every handler call counts in a slot of its decoded
@@ -334,7 +342,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,1742 @@
+@@ -0,0 +1,1903 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -453,6 +461,8 @@ new file mode 100644
 +	unsigned lut_bits;		// PPC_JIT_LUT_BITS: the lookup table's size, 0 to 16 (one entry: every lookup collides)
 +	unsigned long stats;	// PPC_JIT_STATS=n: counters on stderr every n returns to the loop
 +	bool forms;				// PPC_JIT_FORMS=0: no count of the forms run through their handler
++	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
++	unsigned n_decline;
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
 +	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
 +	// Test modes
@@ -598,6 +608,11 @@ new file mode 100644
 +inline void ROR_wi(int rd, int rn, int sh) { emit(0x13800000 | (rn << 16) | ((sh & 31) << 10) | (rn << 5) | rd); }
 +inline void CMP_w0(int rn) { addsub_imm(false, true, true, XZR, rn, 0); }
 +inline void LDRB_wi(int rt, int rn, uint32 off) { ldst_uimm(0x39400000, rt, rn, off, 0); }
++inline void STRB_wi(int rt, int rn, uint32 off) { ldst_uimm(0x39000000, rt, rn, off, 0); }
++inline void MVN_w(int rd, int rm) { logic_reg(false, 1, true, rd, XZR, rm); }
++inline void LSR_xi(int rd, int rn, int sh) { bitfield(true, 2, rd, rn, sh, 63); }
++inline void SXTW_x(int rd, int rn) { bitfield(true, 0, rd, rn, 0, 31); }
++inline void ADD_x_sxtw(int rd, int rn, int wm) { emit(0x8b20c000 | (wm << 16) | (rn << 5) | rd); }
 +// Register-offset accesses, the index a whole X register (LSL #0)
 +inline void ldst_x(uint32 base, int rt, int rn, int rm) { emit(base | (rm << 16) | (rn << 5) | rt); }
 +enum { LDR_W_X = 0xb8606800, STR_W_X = 0xb8206800, LDRB_W_X = 0x38606800, STRB_W_X = 0x38206800,
@@ -690,7 +705,11 @@ new file mode 100644
 +const uint32 OFF_SPCFLAGS = offsetof(powerpc_registers, spcflags);
 +const uint32 OFF_LR = offsetof(powerpc_registers, lr);
 +const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
-+const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);	// powerpc_xer_register's first byte
++// powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
++// order (ppc_jit_arm64_init checks it)
++const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
++const uint32 OFF_XER_OV = OFF_XER_SO + 1;
++const uint32 OFF_XER_CA = OFF_XER_SO + 2;
 +
 +inline uint32 gpr_off(int r) { return OFF_GPR + 4 * r; }
 +
@@ -1167,7 +1186,7 @@ new file mode 100644
 +inline void rput(int r, int src) { if (host_of[r] < 0) STR_wi(src, X_REGS, gpr_off(r)); }
 +
 +// CR0 from a result, as record_cr0 computes it
-+void emit_record(int rd)
++void emit_record(int rd)		// rd: not IP0 or IP1, which materialising uses
 +{
 +	lazy_prepare(0);
 +	CMP_w0(rd);
@@ -1298,15 +1317,115 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
-+// rD = rA + rB, or rB - rA (subf); Rc, no OE
++enum { CB_REG, CB_IMM, CB_ZERO, CB_MINUS_ONE };		// b
++enum { CIN_NONE, CIN_ONE, CIN_CA };					// c
++
++// OE: OV = the signed sum a + b + c out of 32-bit range, as kpx's
++// op_overflow<op_add> computes it, and SO |= OV. The sum of the operands
++// sign-extended, in x4: OV is its bit 63 XOR its bit 31. Called with the
++// sources still intact, CA (for CIN_CA) in w3, and the lazy field already
++// materialised, since it takes SO from XER when it is made whole. Uses x4 and
++// IP1.
++void emit_overflow(int a, bool compl_a, int b, bool b_minus_one, int c_kind)
++{
++	SXTW_x(4, a);
++	if (compl_a)
++		logic_reg(true, 1, true, 4, XZR, 4);			// MVN x4, x4: the sign extension of ~a
++	if (b >= 0)
++		ADD_x_sxtw(4, 4, b);
++	else if (b_minus_one)
++		SUB_xi(4, 4, 1);
++	if (c_kind == CIN_ONE)
++		ADD_xi(4, 4, 1);
++	else if (c_kind == CIN_CA)
++		addsub_reg(true, false, false, 4, 4, 3);
++	logic_reg(true, 2, false, 4, 4, 4, 0, 32);			// EOR x4, x4, x4, LSL #32
++	LSR_xi(4, 4, 63);
++	STRB_wi(4, X_REGS, OFF_XER_OV);
++	LDRB_wi(IP1, X_REGS, OFF_XER_SO);
++	logic_reg(false, 1, false, IP1, IP1, 4);
++	STRB_wi(IP1, X_REGS, OFF_XER_SO);
++}
++
++// rD = rA + rB, or rB - rA (subf): ~rA + rB + 1 for OE
 +int translate_addsub(uint32 op, bool sub)
 +{
-+	if (op & 0x400)
-+		return T_NONE;				// OE: XER's OV and SO, the handler's
 +	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	if (op & 0x400)
++		materialise();
 +	const int a = rget(ra, 1), b = rget(rb, 2), d = rdst(rd, 0);
++	if (op & 0x400)
++		emit_overflow(a, sub, b, false, sub ? CIN_ONE : CIN_NONE);
 +	if (sub) addsub_reg(false, true, false, d, b, a);
 +	else addsub_reg(false, false, false, d, a, b);
++	rput(rd, d);
++	if (op & 1)
++		emit_record(d);
++	return T_NEXT;
++}
++
++// The forms that write CA, as kpx computes them (execute_addition): rD = a +
++// b + c, a = rA or ~rA, CA = the carry out of bit 31. Every operand is a
++// guest register zero-extended in its X register (a pinned register is only
++// written as W), so the sum is one 64-bit addition and CA is its bit 32: no
++// flag is set, and a CR field lazy in NZCV stays there.
++int translate_carry(uint32 op, bool compl_a, int b_kind, int c_kind, bool record)
++{
++	const bool imm = b_kind == CB_IMM;
++	const bool oe = !imm && (op & 0x400);
++	if (oe)
++		materialise();
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	const int a = rget(ra, 1);
++	const int b = b_kind == CB_REG ? rget(rb, 2) : -1;
++	if (c_kind == CIN_CA)
++		LDRB_wi(3, X_REGS, OFF_XER_CA);
++	if (oe)
++		emit_overflow(a, compl_a, b, b_kind == CB_MINUS_ONE, c_kind);
++	int x = a;
++	if (compl_a) {
++		MVN_w(IP0, a);
++		x = IP0;
++	}
++	if (b_kind == CB_REG)
++		addsub_reg(true, false, false, IP0, x, b);
++	else if (b_kind == CB_IMM) {
++		const uint32 v = (uint32)(int32)(int16)(op & 0xffff);
++		if (v < 4096)
++			ADD_xi(IP0, x, v);
++		else {
++			MOV_wimm(IP1, v);
++			addsub_reg(true, false, false, IP0, x, IP1);
++		}
++	} else if (b_kind == CB_MINUS_ONE) {
++		MOV_wimm(IP1, 0xffffffff);
++		addsub_reg(true, false, false, IP0, x, IP1);
++	} else if (x != IP0)
++		MOV_xx(IP0, x);
++	if (c_kind == CIN_ONE)
++		ADD_xi(IP0, IP0, 1);
++	else if (c_kind == CIN_CA)
++		addsub_reg(true, false, false, IP0, IP0, 3);
++	LSR_xi(3, IP0, 32);
++	STRB_wi(3, X_REGS, OFF_XER_CA);
++	const int d = rdst(rd, 0);		// not IP0: a record materialises the lazy field first, with IP0
++	MOV_ww(d, IP0);
++	rput(rd, d);
++	if (record || (!imm && (op & 1)))
++		emit_record(d);
++	return T_NEXT;
++}
++
++// rD = -rA
++int translate_neg(uint32 op)
++{
++	const int rd = (op >> 21) & 31, ra = (op >> 16) & 31;
++	if (op & 0x400)
++		materialise();
++	const int a = rget(ra, 1), d = rdst(rd, 0);
++	if (op & 0x400)
++		emit_overflow(a, true, -1, false, CIN_ONE);
++	addsub_reg(false, true, false, d, XZR, a);
 +	rput(rd, d);
 +	if (op & 1)
 +		emit_record(d);
@@ -1525,6 +1644,9 @@ new file mode 100644
 +		rput(rd, d);
 +		return T_NEXT;
 +	}
++	case 8: return translate_carry(op, true, CB_IMM, CIN_ONE, false);		// subfic
++	case 12: return translate_carry(op, false, CB_IMM, CIN_NONE, false);	// addic
++	case 13: return translate_carry(op, false, CB_IMM, CIN_NONE, true);	// addic.
 +	case 10: return translate_compare(op, true, true);		// cmpli
 +	case 11: return translate_compare(op, false, true);		// cmpi
 +	case 16: case 18: return translate_branch(op);
@@ -1540,11 +1662,24 @@ new file mode 100644
 +	case 28: return translate_logic_imm(op, 0, false, true);	// andi.
 +	case 29: return translate_logic_imm(op, 0, true, true);		// andis.
 +	case 31:
++		// XO forms first: a 9-bit extended opcode, OE above it (no X form of
++		// opcode 31 has one of theirs in its low nine bits)
++		switch ((op >> 1) & 0x1ff) {
++		case 10: return translate_carry(op, false, CB_REG, CIN_NONE, false);			// addc
++		case 138: return translate_carry(op, false, CB_REG, CIN_CA, false);			// adde
++		case 202: return translate_carry(op, false, CB_ZERO, CIN_CA, false);			// addze
++		case 234: return translate_carry(op, false, CB_MINUS_ONE, CIN_CA, false);	// addme
++		case 8: return translate_carry(op, true, CB_REG, CIN_ONE, false);			// subfc
++		case 136: return translate_carry(op, true, CB_REG, CIN_CA, false);			// subfe
++		case 200: return translate_carry(op, true, CB_ZERO, CIN_CA, false);			// subfze
++		case 232: return translate_carry(op, true, CB_MINUS_ONE, CIN_CA, false);		// subfme
++		case 104: return translate_neg(op);
++		case 266: return translate_addsub(op, false);			// add
++		case 40: return translate_addsub(op, true);			// subf
++		}
 +		switch ((op >> 1) & 0x3ff) {
 +		case 0: return translate_compare(op, false, false);	// cmp
 +		case 32: return translate_compare(op, true, false);	// cmpl
-+		case 266: return translate_addsub(op, false);			// add
-+		case 40: return translate_addsub(op, true);			// subf
 +		case 28: return translate_logic(op, 0);				// and
 +		case 444: return translate_logic(op, 1);				// or
 +		case 316: return translate_logic(op, 2);				// xor
@@ -1568,6 +1703,19 @@ new file mode 100644
 +	case 45: return translate_mem(op, M_STH, true);
 +	}
 +	return T_NONE;
++}
++
++// PPC_JIT_DECLINE: a primary opcode alone, or with its extended opcode
++bool declined(uint32 op)
++{
++	for (unsigned i = 0; i < sw.n_decline; i++) {
++		const uint32 d = sw.decline[i];
++		if ((d & 0xffff) != op >> 26)
++			continue;
++		if ((d >> 16) == 0 || (d >> 16) - 1 == ((op >> 1) & 0x3ff) || (d >> 16) - 1 == ((op >> 1) & 0x1ff))
++			return true;
++	}
++	return false;
 +}
 +
 +// The code that follows the block's end
@@ -1622,7 +1770,7 @@ new file mode 100644
 +		uint32 * const before = code_ptr;
 +		const unsigned stubs_before = n_stubs;
 +		const tctx_t saved = cx;
-+		int r = sw.helpers ? T_NONE : translate_native(opcode);
++		int r = sw.helpers || declined(opcode) ? T_NONE : translate_native(opcode);
 +		if (r == T_NONE) {
 +			// Nothing of a declined form stays: it is the handler's whole
 +			code_ptr = before;
@@ -1890,6 +2038,17 @@ new file mode 100644
 +		sw.lut_bits = 16;
 +	sw.stats = env_ulong("PPC_JIT_STATS", 0);
 +	sw.forms = env_ulong("PPC_JIT_FORMS", 1) != 0;
++	sw.n_decline = 0;
++	if (const char *d = getenv("PPC_JIT_DECLINE"))
++		while (*d && sw.n_decline < 16) {
++			char *end;
++			const uint32 opcd = strtoul(d, &end, 0) & 63;
++			uint32 xo = 0;
++			if (*end == '/')
++				xo = (strtoul(end + 1, &end, 0) & 0x3ff) + 1;
++			sw.decline[sw.n_decline++] = opcd | (xo << 16);
++			d = *end ? end + 1 : end;
++		}
 +	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
 +	if (sw.code_size < 256 * 1024)
 +		sw.code_size = 256 * 1024;
@@ -1909,6 +2068,16 @@ new file mode 100644
 +		fprintf(stderr, "ppc-jit: test modes paranoid=%d poison=%u irq=%lu flush=%lu mark=%lu\n",
 +			sw.paranoid, sw.poison, sw.irq, sw.flush, sw.mark);
 +
++	{
++		// The layout OFF_XER_* rely on
++		powerpc_xer_register x;
++		x.set(0xa0000000 | 0x55);
++		const uint8 *b = (const uint8 *)&x;
++		if (sizeof x != 4 || b[0] != 1 || b[1] != 0 || b[2] != 1 || b[3] != 0x55) {
++			fprintf(stderr, "ppc-jit: XER is not laid out as the translator expects, the interpreter runs\n");
++			return false;
++		}
++	}
 +	for (int r = 0; r < 32; r++)
 +		host_of[r] = -1;
 +	if (sw.pin)

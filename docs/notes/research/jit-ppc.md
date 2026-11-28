@@ -1007,6 +1007,21 @@ calls: 7.6.1 `addic` 3.5 G, `mullw` 1.9 G, `rlwimi` 1.1 G, `lwzx` 1.1 G, `extsh`
 1.0 G, `srw` 0.87 G, `lbzx` 0.66 G, `rlwimi` 0.65 G, `addc` 0.50 G, `extsh.` 0.48 G, `stmw` and `lmw` 0.42 G each.
 The 68k emulator's dispatch is not there: its `bctr` is already the inline lookup's, and the whole 7.6.1 run leaves
 for the loop on a table miss 0.67 M times (8.6: 1.7 M), against 2.7 M (3.4 M) budget exits.
+Each family below is held by `testppc-jit` (every vector of `jit-forms.txt` equal to the plain loop, both digests,
+three more integer seeds, under `PPC_JIT_POISON=flags,scratch,shadow` and `PPC_JIT_MARK=7`) and by both OkapiaBench
+runs, every check equal; speeds are geometric means against the interpreter, 7.6.1 then 8.6.
+`PPC_JIT_DECLINE=op[/xo],...` leaves chosen forms to their handler, to bisect a stream that differs.
+
+- **Carry** (`addc`, `adde`, `addze`, `addme`, `subfc`, `subfe`, `subfze`, `subfme`, `addic`, `addic.`, `subfic`,
+  `neg`, and the OE forms of these, of `add` and of `subf`): one 64-bit addition of the operands, zero-extended as
+  every guest register is in its X register, CA its bit 32; OV from the same sum sign-extended, bit 63 XOR bit 31.
+  No flag is set, so a field lazy in NZCV stays there, except before an OE form, which makes it whole first since
+  materialising reads SO. Two faults the vectors had missed, found by the integer stream: a record form whose
+  result went to an unpinned register compared `w16` after materialising had used it (now `w0`); and XO forms with
+  OE set never reached the translator, `(op >> 1) & 0x3ff` holding the OE bit (they switch on nine bits now). 11,799
+  vectors more (15,827). All tests 2.78× → 3.71× and 3.57× → 3.98×; Toolbox 2.92× → 5.05× and 3.59× → 4.90×,
+  QuickDraw 2.21× → 3.68× and 3.72× → 4.27×, Color QuickDraw 2.02× → 3.10× and 3.02× → 3.70×, Embench 4.50× →
+  4.92×.
 
 #### Integer forms where AArch64 and kpx disagree
 
