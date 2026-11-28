@@ -1055,6 +1055,11 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
   `nand`, `nor`): one instruction each, `MVN` after for `nand` and `nor`; `extsh` was the most frequent handler call
   left (1.7 G and 2.3 G). 27,647 vectors. All 7.28× and 7.76×; QuickDraw 7.91× and 8.92×, Color QuickDraw 7.38×
   and 8.78×, applications 7.42× and 7.49×, Embench 12.5× and 12.2×.
+- **Rotates** (`rlwimi`, `rlwnm`): `rlwimi` with a mask that does not wrap is `BFI` of rS rotated right by
+  (31 − ME − SH) mod 32, so that the field's bits come first (one or two instructions); a wrapping mask takes `ROR`,
+  `AND`, `AND` with the complement and `ORR`; `rlwnm` is `NEG`, `RORV` (its amount mod 32 is kpx's five bits),
+  `AND`. A mutant rotating the other way fails 600 vectors. 31,591 vectors. All 7.47× and 7.94×; Toolbox 8.46× and
+  7.91×, Color QuickDraw 8.36× and 8.72×, Embench 13.2× and 13.3×.
 
 #### Integer forms where AArch64 and kpx disagree
 
