@@ -1080,6 +1080,24 @@ runs, every check equal; speeds are geometric means against the interpreter, 7.6
 - **`mfxer`, `mtxer`**: XER packed from and unpacked to its four bytes; `mtxer` makes the lazy field whole first.
   33,071 vectors. All 8.48× and 9.21× (a run without the counter).
 
+Where Phase 3 leaves it, against the interpreter and against the translator before it (7.6.1, then 8.6; geometric
+means, CoreMark by its iterations a second since its iteration count varies): Toolbox 10.1× and 9.9× (3.3× and 2.6×
+the translator before), QuickDraw 9.0× and 10.5× (3.8×, 2.7×), processor without CoreMark 6.7× and 7.4× (1.9×, 2.1×),
+applications 8.4× and 8.0× (2.7×, 2.6×), Embench 13.5× and 13.7× (3.0×, 3.0×), CoreMark 10.1× and 9.9× (1.9×,
+1.9×), FP 2.0× and 1.9×, `cpu_codegen` 0.49× and 0.62× (unchanged: the coherence cost, not a form). The tests the
+user's M4 had slower translated than interpreted, on the M3: `cpu_muldiv` 17×/19×, `cpu_chase_16k` 1.9×/2.2×,
+`cpu_chase_4m` 1.3×/1.5×, `fp_fft` 2.0×/2.0×, `fp_matrix` 1.6×/1.5×, `app_jpeg_enc` 2.1×/2.2×. Every check equal
+in every run. Handler calls left in a whole run: 0.12 G on 7.6.1 and 0.13 G on 8.6 (the thirty most frequent alone were 16.4 G and 18.1 G before), FP
+arithmetic for the most part (`fmul` 33 M, `fadd` 31 M, `fsub` 16–20 M, `fmuls`, `fadds`, `fcmpu`, `mtfsf`, `mffs`,
+`frsp`, `fmr`, `fneg`, `fctiwz`, `fdiv`, `fmadd`: Phase 4), then `stswi`/`lswi` (2.3 M on 7.6.1), SheepShaver's
+opcode (2–3 M), `isync` (2 M), `stswx`/`lswx`, `divwo.`/`divwuo.`, `icbi`, `mftb`.
+Not done: the 68k emulator's side table. With every integer form translated the whole run still leaves for the loop
+on a lookup miss 0.67 M times (8.6: 1.35 M) and on the budget 4.7 M (5.8 M); a budget of 16,384 instead of 4,096
+measured +1.5 % and +0.4 %, inside the noise, so it stays. What a dispatch costs now is the inline lookup's 16
+instructions and its indirect branch, which the side table would shorten; that wants a count of dispatches first,
+which the counters do not give yet. Nor: `lswi`/`stswi`, `mftb` inlined, SheepShaver's opcode inside the block, the
+Pi.
+
 #### Integer forms where AArch64 and kpx disagree
 
 - **`divw`/`divwu`**: for a zero divisor and for `0x80000000 / −1`, kpx gives rA >> 31 (signed) and 0 (unsigned), and

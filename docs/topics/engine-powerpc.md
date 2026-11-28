@@ -185,7 +185,9 @@ setting from `SPVolCtl` — see [Input](input.md).
         in-place restarts with the free heap unchanged (604,882 KB each) and Shut Down from translated code, clean
         (2026-11-28)
   - [x] The boot menu's "JIT (PowerPC only)" box (2026-11-28)
-  - [ ] Phase 3, coverage, in the order the interpreted-forms counter gives (`PPC_JIT_STATS`)
+  - [ ] Phase 3, coverage, in the order the interpreted-forms counter gives (`PPC_JIT_STATS`): every integer,
+        CR, XER and load/store form Mac OS runs often is emitted, handler calls down from over 16 G to 0.12 G over a
+        7.6.1 OkapiaBench run, mostly FP arithmetic now (Phase 4); the 68k emulator's side table not done
         ([progress](../notes/research/jit-ppc.md#phase-3--coverage)):
     - [x] The carry forms and every OE form of the add family: 7.6.1 3.71×, 8.6 3.98× the interpreter over
           OkapiaBench (2.78× and 3.57× before) (2026-11-28)
