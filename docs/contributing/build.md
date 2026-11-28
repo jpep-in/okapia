@@ -240,6 +240,7 @@ applied is skipped.
 | macemu `0028` jit-test: vectors for the PowerPC translator's own forms | `gen-jit-forms.py` → `vectors/jit-forms.txt`, 4,028 vectors on the forms and conventions of `0027` |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
+| hfsutils `0001` libhfs: scavenge a boot volume marked inconsistent | `v_mount()` scavenged only without drAtrb bit 8; Mac OS 7.6 and later leave `0900` (bit 11) after a pulled plug, which went to the Mac unscavenged ([Storage](../topics/storage.md#status)) |
 
 ## Status
 

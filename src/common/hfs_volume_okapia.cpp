@@ -44,9 +44,13 @@ extern void Sys_close (void *fh);
 // hfs_vstat() rather than being reparsed here.
 enum
 {
-    kMDBOffset = 1024,
-    kDrAtrb    = 0x0A,          // bit 8 set = volume was unmounted cleanly
-    kUnmounted = 0x0100
+    kMDBOffset    = 1024,
+    kDrAtrb       = 0x0A,       // bit 8 set = volume was unmounted cleanly
+    kUnmounted    = 0x0100,
+    // Bit 11, Apple's kHFSBootVolumeInconsistentBit: Mac OS 7.6 and later set
+    // it on the boot volume while mounted and leave bit 8 alone, so a session
+    // they did not shut down leaves 0x0900. Clean is bit 8 without bit 11.
+    kInconsistent = 0x0800
 };
 
 static uint16 BE16 (const uint8 *p)  { return (uint16) ((p[0] << 8) | p[1]); }
@@ -111,7 +115,7 @@ static bool InspectHandle (void *fh, const char *pName, bool bQuiet)
     }
 
     const uint16 nAtrb = BE16 (MDB + kDrAtrb);
-    if (nAtrb & kUnmounted)
+    if ((nAtrb & (kUnmounted | kInconsistent)) == kUnmounted)
     {
         return true;
     }
@@ -294,11 +298,14 @@ unsigned HfsInventory (THfsVolumeInfo *pList, unsigned nMax)
 /*
  *  Repair a volume the last session left mounted.
  *
- *  libhfs does the work by itself: mounting a volume without HFS_ATRB_UMOUNTED
- *  runs v_scavenge() (volume.c:440), and unmounting sets the bit again
- *  (volume.c:140). So a mount/unmount pair is the whole repair — the same
- *  treatment the volume would get from another System, which is what makes it
- *  bootable again.
+ *  libhfs does the work by itself: mounting a volume without HFS_ATRB_UMOUNTED,
+ *  or with HFS_ATRB_BVINCONSIS (patches/hfsutils/0001), runs v_scavenge()
+ *  (volume.c:440), and unmounting sets bit 8 again (volume.c:140). So a
+ *  mount/unmount pair is the whole repair — the same treatment the volume
+ *  would get from another System, which is what makes it bootable again.
+ *  Bit 11 stays set: Mac OS clears it at its next Shut Down, and its own check
+ *  at mount, more thorough than the scavenge, runs as well. Until then the
+ *  volume still reads as in use, and is scavenged again at the next start.
  *
  *  This writes to the user's volume, so it refuses anything it cannot mount
  *  read-write rather than guessing (docs/topics/storage.md).
@@ -387,7 +394,17 @@ bool HfsRepair (const char *pPath)
         return false;
     }
 #endif
-    CLogger::Get ()->Write (FROM, LogNotice, "%s: repaired and marked clean", pPath);
+    if (InspectPath (pPath, true))
+    {
+        CLogger::Get ()->Write (FROM, LogNotice, "%s: repaired and marked clean", pPath);
+    }
+    else
+    {
+        // Bit 11, which the scavenge leaves to Mac OS (above)
+        CLogger::Get ()->Write (FROM, LogNotice,
+                                "%s: repaired, still marked inconsistent for Mac OS to check at mount",
+                                pPath);
+    }
     return true;
 }
 

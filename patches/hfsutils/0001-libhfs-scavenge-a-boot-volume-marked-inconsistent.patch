@@ -1,0 +1,31 @@
+libhfs: scavenge a boot volume marked inconsistent
+
+v_mount() scavenges a volume only when drAtrb bit 8 (HFS_ATRB_UMOUNTED)
+is clear. Mac OS 7.6 and later mark the mounted boot volume with bit 11
+(HFS_ATRB_BVINCONSIS, Apple's kHFSBootVolumeInconsistentBit) and leave
+bit 8 set, so a session interrupted under those Systems leaves 0x0900:
+libhfs mounted it as clean and the scavenge never ran. What it leaves,
+measured on 7.6.1: a stale next catalog ID and stale file and folder
+counts in the MDB.
+
+Scavenge when either bit says so. Bit 11 itself is left as it is: Mac
+OS clears it at its next clean unmount, and its own check at mount,
+more thorough than v_scavenge(), still runs.
+
+diff --git a/libhfs/volume.c b/libhfs/volume.c
+index f785514..120f433 100644
+--- a/libhfs/volume.c
++++ b/libhfs/volume.c
+@@ -437,7 +437,11 @@ int v_mount(hfsvol *vol)
+       bt_readhdr(&vol->cat) == -1)
+     goto fail;
+ 
+-  if (! (vol->mdb.drAtrb & HFS_ATRB_UMOUNTED) &&
++  /* Mac OS 7.6 and later mark a mounted boot volume with bit 11 and leave
++     bit 8 alone: either says the volume was not unmounted cleanly. */
++
++  if ((! (vol->mdb.drAtrb & HFS_ATRB_UMOUNTED) ||
++       (vol->mdb.drAtrb & HFS_ATRB_BVINCONSIS)) &&
+       v_scavenge(vol) == -1)
+     goto fail;
+ 
