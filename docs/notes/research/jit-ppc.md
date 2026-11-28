@@ -362,7 +362,9 @@ Rewritten in place in the worktree `../okapia-ppc` (branch `ppc-kpx`), then land
 wording (blocks in the decode-cache loop, instructions in the plain one), and the recorder frozen at the first stray
 (`0001`'s `VM_FIRST_STRAY_HOOK` calls the port's `vm_first_stray`, which freezes the ring through `0022`'s
 `ppc_flight_freeze`; the seam writes it). `testppc` checks the freeze: a dump after a stray ends on the access, the
-instructions after it run but are not recorded. A 7.6.1 boot makes no stray at all.
+instructions after it run but are not recorded. A 7.6.1 boot makes no stray at all. The first version of the hook,
+inlined in every guest access, grew the kernel by 47 KB; `0001` now keeps the stray path out of line
+(`vm_stray_access`, noinline and cold), and the kernel is 3,262 KB, 13 KB below its size before the hook.
 
 Still open in this phase: the board's FP digest (Phase 2b, decided), the register-use profile for the pinning map,
 and the desktop fault handler.
