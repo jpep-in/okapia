@@ -52,6 +52,64 @@ static const unsigned PRAM_EVERY = 64;
 static unsigned s_nVisits;
 static unsigned s_nLastReport;
 
+#ifdef OKAPIA_PPC_PROFILE
+/*
+ *  The PowerPC profile (docs/notes/research/jit-ppc.md, Instruments): where the
+ *  CPU is at each visit of the seam, about 1,000 times a second. The classes
+ *  are what a translator has to serve: the ROM's 68k emulator (its code from
+ *  ROMBase + 0x460000, its dispatch table of 65,536 entries of 8 bytes from
+ *  + 0x480000, rom_patches.cpp), the rest of the ROM, and RAM, where System and
+ *  applications run native code; then the run mode SheepShaver keeps in
+ *  XLM_RUN_MODE, and nested execute() calls. Reported with perfreport, as a
+ *  share of the visits since the last report. Build flag only: on the desktop
+ *  PPCEXTRA=-DOKAPIA_PPC_PROFILE.
+ */
+#include "xlowmem.h"
+extern bool ppc_sample (uint32 *pPC, uint32 *pR24, int *pDepth);   // patches/macemu/0026
+
+enum { ProfEmuCode, ProfEmuTable, ProfRom, ProfRam, ProfOther, ProfModeNative, ProfModeEmulOp,
+       ProfNested, ProfCount };
+static unsigned s_nProf[ProfCount];
+static unsigned s_nProfSamples;
+
+static void ProfileSample (void)
+{
+    uint32 nPC, nR24;
+    int nDepth;
+    if (!ppc_sample (&nPC, &nR24, &nDepth))
+    {
+        return;
+    }
+    s_nProfSamples++;
+    const uint32 nRom = nPC - ROMBase;
+    if (nRom >= 0x460000 && nRom < 0x480000)        s_nProf[ProfEmuCode]++;
+    else if (nRom >= 0x480000 && nRom < 0x500000)   s_nProf[ProfEmuTable]++;
+    else if (nRom < ROM_AREA_SIZE)                  s_nProf[ProfRom]++;
+    else if (nPC - RAMBase < RAMSize)               s_nProf[ProfRam]++;
+    else                                            s_nProf[ProfOther]++;
+    const uint32 nMode = ReadMacInt32 (XLM_RUN_MODE);
+    if (nMode == MODE_NATIVE)       s_nProf[ProfModeNative]++;
+    else if (nMode == MODE_EMUL_OP) s_nProf[ProfModeEmulOp]++;
+    if (nDepth > 1)                 s_nProf[ProfNested]++;
+}
+
+static void ProfileReport (void)
+{
+    const unsigned n = s_nProfSamples ? s_nProfSamples : 1;
+    #define PCT(i) (unsigned) ((s_nProf[i] * 100ULL + n / 2) / n)
+    CLogger::Get ()->Write (FROM, LogNotice,
+                            "profile: %u samples; 68k emulator %u%% + dispatch table %u%%, "
+                            "other ROM %u%%, RAM %u%%, elsewhere %u%%; mode native %u%%, "
+                            "EmulOp %u%%; nested %u%%",
+                            s_nProfSamples, PCT (ProfEmuCode), PCT (ProfEmuTable), PCT (ProfRom),
+                            PCT (ProfRam), PCT (ProfOther), PCT (ProfModeNative),
+                            PCT (ProfModeEmulOp), PCT (ProfNested));
+    #undef PCT
+    memset (s_nProf, 0, sizeof s_nProf);
+    s_nProfSamples = 0;
+}
+#endif
+
 // The lifetime average hid the whole problem once: 87 Hz over a run whose last
 // window was 116. What the pointer is given is the rate now, not the average.
 static unsigned s_nVisitsAtReport;
@@ -129,6 +187,9 @@ bool MacIsExecuting (void)
 void powerpc_check_ticks (void)
 {
     s_nVisits++;
+#ifdef OKAPIA_PPC_PROFILE
+    ProfileSample ();
+#endif
 
     Recalibrate ();
     InputDrain ();
@@ -160,6 +221,9 @@ void powerpc_check_ticks (void)
                                     s_nVisits, nNow, s_nVisits / nNow,
                                     (s_nVisits - s_nVisitsAtReport) / 5,
                                     (unsigned) ppc_check_ticks_quantum);
+#ifdef OKAPIA_PPC_PROFILE
+            ProfileReport ();
+#endif
         }
         s_nVisitsAtReport = s_nVisits;
         BoardLogFlush ();

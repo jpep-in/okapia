@@ -17,6 +17,7 @@
 #include "card_okapia.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
@@ -54,6 +55,38 @@ CKernelPPC::CKernelPPC (void)
 
 CKernelPPC::~CKernelPPC (void)
 {
+}
+
+// kpx's flight recorder (patches/macemu/0022): the last 32,768 instructions,
+// every register at level 2. Hosted only, when OKAPIA_PPC_FLIGHT is set: the
+// ring goes to ppc-flight.log in the folder this run uses, at the first
+// illegal instruction (kpx dumps it then itself), at Shut Down and when the
+// engine stops. The level is the build's, PPC_FLIGHT_RECORDER through PPCEXTRA
+// on the desktop; the kernel's default build records nothing.
+#ifdef OKAPIA_HOSTED
+extern const char *DesktopRoot (void);     // src/hosts/desktop
+#endif
+extern bool ppc_flight_start (const char *pDumpPath);
+extern bool ppc_flight_dump (void);
+
+static void FlightStart (void)
+{
+#ifdef OKAPIA_HOSTED
+    if (getenv ("OKAPIA_PPC_FLIGHT") == 0)
+    {
+        return;
+    }
+    static char s_Path[1024];
+    snprintf (s_Path, sizeof s_Path, "%s/ppc-flight.log", DesktopRoot ());
+    if (ppc_flight_start (s_Path))
+    {
+        CLogger::Get ()->Write (FROM, LogNotice, "Flight recorder on, dumps to %s", s_Path);
+    }
+    else
+    {
+        CLogger::Get ()->Write (FROM, LogWarning, "OKAPIA_PPC_FLIGHT: this build has no flight recorder");
+    }
+#endif
 }
 
 bool CKernelPPC::Initialize (void)
@@ -189,8 +222,10 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     CLogger::Get ()->Write (FROM, LogNotice, "Entering PowerPC execution");
     BoardLogFlush ();       // everything up to here, before anything can crash
     init_emul_ppc ();
+    FlightStart ();
     emul_ppc (ROMBase + 0x310000);  // does not return until the Macintosh stops
     TickStop ();
+    ppc_flight_dump ();     // before the CPU goes; false and nothing when not recording
     exit_emul_ppc ();
 
     CLogger::Get ()->Write (FROM, LogNotice, "PowerPC execution ended");

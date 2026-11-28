@@ -362,6 +362,9 @@ void QuitEmulator (void)
     // the tested one and there is no reason to invent another.
     extern void TickStop (void);
     TickStop ();
+    // The flight recorder's ring, if one is recording, before the CPU goes
+    extern bool ppc_flight_dump (void);
+    ppc_flight_dump ();
     exit_emul_ppc ();
 
     // Two calls, and not ExitAll(). ExitAll() hangs here, measured: it closes
