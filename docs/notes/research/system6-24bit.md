@@ -1,7 +1,7 @@
 # System 6 in 24-bit addressing
 
-> Technical study, first written 2026-09-11, rewritten 2026-11-29 after a probe on the desktop. **Nothing is
-> implemented in Okapia yet.** Goal: start System 6 with no new setting (choosing the volume is enough), and, as a
+> Technical study, first written 2026-09-11, rewritten 2026-11-29 after a probe on the desktop. **Phase B is
+> implemented** (`addressing24`, [Plan](#plan)); detection and the compacts are not. Goal: start System 6 with no new setting (choosing the volume is enough), and, as a
 > bonus that costs little, the compact Macintoshes' systems (System 2.0 to 7.5.5 on an SE ROM).
 
 ## Where it stands
@@ -12,7 +12,8 @@ The probe (2026-11-29, [below](#the-probe-2026-11-29)) settled the questions the
   Special → Shut Down) and on **Okapia's own `uae_cpu_2021` with nothing more than a 24-bit mask** in its one
   translation function (Finder interactive). No earlier attempt with a 32-bit clean ROM is recorded.
 - **The Quadra ROM `F1ACAD13` does it too, in colour**, and so does the IIci ROM. No second ROM is needed for
-  System 6 on the 68030/68040 side.
+  System 6 on the 68030/68040 side. System 6 refuses a Quadra by its model number; Basilisk announces a IIci, and the
+  IIci's ROM patches mostly land on the same code in this ROM ([why](#why-the-quadra-rom-runs-system-6)).
 - **The SE ROM `B2E362A8` starts System 6.0.8 to a working Finder** on the old core, with upstream's code of 2017 and
   one build fix: the compact Macintoshes are within reach of a third engine.
 - **The one blocker found was Basilisk's**: its boot globals force the 32-bit start mode, so the ROM installs
@@ -215,11 +216,40 @@ The code is found by pattern, as `patch_rom_32()` does:
 | Classic | `A49F9914` | 6.0.7-7.5.5 | same patcher as the SE (`patch_rom_classic`, version `$0276`), untested |
 | Plus, 64K | `4D1EEEE1`, `28BA61CE` | | refused by `CheckROM()`, no patcher |
 
-System 6 and earlier load a `PTCH` resource whose ID is the ROM version (`Patches/LoadPatches.a:10-14`), `$67C` for
-every 32-bit clean ROM. Its code calls fixed addresses of the "Aurora" ROM, shared by the IIci, IIfx, IIsi and LC
-maps (`ROMGetAuxGuts EQU $19888`, `PatchIIciROM.a:1098`; `GETAUXCTL $19884` in each map), and gates some patches on
-the ROM's sub-version byte (`:615-617`). `F1ACAD13` (sub-version `$23F2`) has no map. It reached the Finder anyway; whether
-some later call lands at a wrong address is open, and is the one reason to keep the IIci as the fallback.
+System 6 and earlier load a `PTCH` resource whose ID is the ROM version (`Patches/LoadPatches.a:10-14`; in 6.0.8,
+`PTCH -1` reads the word at `ROMBase+8`), `$67C` for every 32-bit clean ROM, so the Quadra ROM gets the IIci's
+patches. Their code calls fixed addresses of the "Aurora" ROM, shared by the IIci, IIfx, IIsi and LC maps
+(`ROMGetAuxGuts EQU $19888`, `PatchIIciROM.a:1098`; `GETAUXCTL $19884` in each map), and gates some patches on the
+ROM's sub-version byte (`:615-617`). `F1ACAD13` (sub-version `$23F2`) has no map.
+
+### Why the Quadra ROM runs System 6
+
+Read from 6.0.8's System file on 2026-11-29, its `PTCH` resources disassembled (offsets within each resource):
+
+- **System 6 refuses newer machines itself.** `PTCH 0`, loaded on every Macintosh, stops a Color QuickDraw machine
+  whose `BoxFlag` (`$CB3`) is above 13, the LC, with `_SysError 102`, `dsOldSystem`, "System is too old for this
+  ROM" (`PTCH 0` `$6A-$7C`; `Interfaces/AIncludes/SysErr.a:772`). A real Quadra, 14 and up, stops there. Checked on
+  the screen, Quadra ROM, 6.0.8 in 24-bit on the desktop: `modelid 14` stops on "This startup disk will not work on
+  this Macintosh model", which adds that System 6.0.8 does not work on this model; `modelid 13` reaches the Finder
+  in colour.
+- **Okapia passes because the model is announced, not read.** `modelid` goes into the ROM's `productKind`
+  (`rom_patches.cpp:1036`), from which the ROM sets `BoxFlag`; `modelidauto` gives 5, the IIci, below System 8
+  (`src/kernel/kernel.cpp:219`). System 6 believes it runs on a IIci. **System 6 needs `modelid` 13 or below.**
+- **`PTCH 1660`'s ROM addresses mostly land right.** At load it adds `ROMBase` to 369 ROM offsets (table at
+  `$4CFA`, loop at `$405A`), 311 of them `jsr` or `jmp` targets. `F1ACAD13` keeps the IIci's code where it was in
+  its first 256 KB: 73, 92, 99.7 and 99.8 % of long words equal per 64 KB, 5 to 54 % above `$40000`. Of the 334
+  call, jump and address targets, 321 hold the same 12 bytes in both ROMs.
+- **The other 13 are guarded by the patches themselves**, as Apple wrote them for a `PTCH` shared by several ROMs:
+  - the SANE patch installs only for `BoxFlag` 12 or 13, and only when `Pack4` still points at ROM+`$73940`
+    (`$4440-$4478`);
+  - the interrupt patches install only when the level-1 and level-4 vectors (`$64`, `$70`) hold ROM+`$9B50` and
+    ROM+`$9B10` (`$4B4C`, `$4C30`);
+  - the come-from patches act only when called from ROM+`$6B542` or `$6B550` (`$35C2`).
+
+  On another ROM they stay out or never fire.
+- **One is not proven harmless.** A routine installed in `$1F4C` with no check of its own (`$4BB2`) calls
+  ROM+`$E5A2` (`$3720`), and the IIci's code from there sits at `$87944` in `F1ACAD13`. Nothing has reached it so far
+  (Finder, OkapiaBench). It is the one reason to keep the IIci as the fallback.
 
 ## Mechanisms compared
 
@@ -293,7 +323,8 @@ The inventory already reads the System's `vers` resource; it misses System 6 bec
 `ZSYS/MACS` files (Backgrounder, MultiFinder, Scrapbook File, System), so: in the blessed folder, creator `MACS`, type
 exactly `zsys` or `ZSYS`, a `boot` resource in the resource fork, then `vers`. Otherwise `Unknown` — never System 6
 from a name. The flavour enum (`hfs_volume_okapia.h:85-91`) gains a generation; the boot menu's information page
-says "24-bit, 8 MB".
+says "24-bit, 8 MB". The model chosen with it stays at 13 or below, or System 6 stops on its own model check
+([why](#why-the-quadra-rom-runs-system-6)).
 
 ## Impact on Okapia
 
@@ -358,8 +389,9 @@ It fits the 16 MB reservation (image 3,266 KB, `_end` 3,883 KB today).
 
 1. Beyond the Finder, applications, control panels and INITs are untested in 24-bit on a `$067C` ROM; a caller that
    asks `_SwapMMUMode` for 32-bit and then uses 32-bit slot addresses would land in the static map's aliases.
-2. `PTCH $67C` on `F1ACAD13` may call wrong addresses later; the IIci ROM is the fallback for System 6, and D1 (7.0.1
-   in 32-bit on `uae_cpu_2021`) is a separate open question.
+2. `PTCH $67C` on `F1ACAD13` has one unguarded call into code the Quadra ROM moved
+   ([why](#why-the-quadra-rom-runs-system-6)); the IIci ROM is the fallback for System 6, and D1 (7.0.1 in 32-bit
+   on `uae_cpu_2021`) is a separate open question.
 3. Host page aliases depend on Circle's table layout; a Circle update can move it.
 4. The old core on AArch64 builds and runs here, but has not run on a Pi or under Circle.
 5. Sound, Ethernet and ExtFS in 24-bit come after the Finder; their absence is not a mechanism failure.
@@ -374,7 +406,7 @@ to the disk write path.
 
 - Basilisk: `README:32-34`, `:596-601`; `emul_op.cpp:202-203` (the forced start mode); `TECH:18-25`, `:45-49`; `TODO:7`, `:15-16`; `ChangeLog:291-322`;
   `MacOSX/HowTo.html:76-77`; `main.cpp:74-98`, `:173`; `emul_op.cpp:97-117`, `:134-135`, `:157-158`, `:202-203`;
-  `rom_patches.cpp:831-843`, `:849-1013`, `:1114-1154`, `:1670-1681`; `rsrc_patches.cpp:167-192`;
+  `rom_patches.cpp:831-843`, `:849-1013`, `:1036`, `:1114-1154`, `:1670-1681`; `rsrc_patches.cpp:167-192`;
   `adb.cpp:340-460`; `uae_cpu/memory.cpp:584-640`; `uae_cpu/basilisk_glue.cpp:79-96`; `uae_cpu/cpu_emulation.h:44`;
   `uae_cpu_2021/memory.h:76-83`; `Unix/configure.ac:1693-1697`; `Unix/main_unix.cpp:738`
 - Upstream: [PR #131](https://github.com/cebix/macemu/pull/131), [#136](https://github.com/cebix/macemu/pull/136),
@@ -384,7 +416,7 @@ to the disk write path.
   [basilisk-devel, 2017](https://sourceforge.net/p/basilisk/mailman/message/36006181)
 - Apple's sources (`reference/supermario`, read only): `Internal/Asm/InternalOnlyEqu.a:183-200`;
   `OS/MMU/MMUTables.a:295-308`, `:680-689`, `:2133-2155`; `OS/MMU/MMU.a:175-204`, `:254-256`, `:352-380`;
-  `Internal/Asm/BootEqu.a:49-61`; `Interfaces/AIncludes/SysEqu.a:283-284`, `:340`;
+  `Internal/Asm/BootEqu.a:49-61`; `Interfaces/AIncludes/SysEqu.a:283-284`, `:340`; `Interfaces/AIncludes/SysErr.a:772`;
   `OS/SlotMgr/SlotMgr.a:818-830`, `:3472-3520`; `Patches/LoadPatches.a:10-14`; `Patches/PatchIIciROM.a:646-649`,
   `:1098`, `:9040-9060`
 - Snow: `core/src/mac/macii/bus.rs:649-668`, `:836-837`; `core/src/cpu_m68k/pmmu/translate.rs:217-228`

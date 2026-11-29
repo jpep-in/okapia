@@ -83,13 +83,16 @@ label.
 
 | `modelid` | Announced | For |
 |---|---|---|
-| `5` | Mac IIci | System 7.x before Mac OS 8.0 |
+| `5` | Mac IIci | System 6 and System 7.x before Mac OS 8.0 |
 | `14` | Quadra 900 | Mac OS 8.x |
 
 Verified on 2026-08-29: with `14`, System 7.1 with its System Enabler 040 stops on an empty "Welcome to
 Macintosh" box (the enabler checks the machine); with `5` it reaches the Finder; 7.6 boots with either.
+System 6 has a check of its own: `PTCH 0` refuses a colour machine above `13` (the LC) with `dsOldSystem`, "This
+startup disk will not work on this Macintosh model" (2026-11-29, `modelid 14` against `13`,
+[study](../notes/research/system6-24bit.md#why-the-quadra-rom-runs-system-6)).
 
-`CKernel::ApplyModelId()` (`kernel.cpp:213`) reads the startup volume's System version before `InitAll()`,
+`CKernel::ApplyModelId()` (`kernel.cpp:196`) reads the startup volume's System version before `InitAll()`,
 because `rom_patches.cpp` reads `modelid` while patching: `HfsSystemVersion()` walks the catalogue to the
 System file of the blessed folder — **found by type and creator (`zsys`/`MACS`), never by name**, since a
 French System is called `Système` — and decodes its `vers` resource read-only. The boundary is 8.0.
