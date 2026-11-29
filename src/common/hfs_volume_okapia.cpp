@@ -400,9 +400,10 @@ bool HfsRepair (const char *pPath)
  *  before the emulator starts, from the volume itself.
  *
  *  Two things make this exact rather than a guess. The System file is found by
- *  type and creator ('zsys' / 'MACS'), not by name — the name is localised, and
- *  a French System is called "Système". And the version comes from its 'vers'
- *  resource, which is where the Finder's Get Info reads it too.
+ *  type and creator ('zsys' or 'ZSYS' / 'MACS'), not by name — the name is
+ *  localised, and a French System is called "Système" — and by its 'boot'
+ *  resources, which only the System file has. And the version comes from its
+ *  'vers' resource, which is where the Finder's Get Info reads it too.
  *
  *  Read-only throughout: libhfs writes nothing on a volume mounted that way,
  *  hfs_setfork's truncation included (file.c:16).
@@ -534,8 +535,12 @@ static unsigned long FindResource (hfsfile *pFile, const char *pType)
 
 // Open the System file of the blessed folder, resource fork selected, and
 // report its name. The name is localised — "Système" on the volumes staged here
-// — so the file is found by type and creator and never by name. Null when the
-// volume has no blessed folder, no System file in it, or no resource fork.
+// — so the file is found by type and creator and never by name. System 7 and
+// later type it 'zsys'; System 6 types it 'ZSYS', and so are Backgrounder,
+// MultiFinder and the Scrapbook File beside it, measured on 6.0.8: the System
+// file is the one with 'boot' resources (every System from 6.0.8 to 8.1 on
+// hand has them, none of the others). Null when the volume has no blessed
+// folder, no System file in it, or no resource fork.
 static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
 {
     hfsvolent Ent;
@@ -563,24 +568,28 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
         {
             continue;
         }
-        if (strcmp (DirEnt.u.file.type, "zsys") != 0
+        if (   (   strcmp (DirEnt.u.file.type, "zsys") != 0
+                && strcmp (DirEnt.u.file.type, "ZSYS") != 0)
             || strcmp (DirEnt.u.file.creator, "MACS") != 0)
         {
             continue;
         }
 
-        if (pName != 0)
-        {
-            snprintf (pName, nNameSize, "%s", DirEnt.name);
-        }
-
         pFile = hfs_open (pVolume, DirEnt.name);
-        if (pFile != 0 && hfs_setfork (pFile, 1) < 0)       // 1 = resource fork
+        if (pFile != 0 && hfs_setfork (pFile, 1) == 0       // 1 = resource fork
+            && HasResourceType (pFile, "boot"))
+        {
+            if (pName != 0)
+            {
+                snprintf (pName, nNameSize, "%s", DirEnt.name);
+            }
+            break;
+        }
+        if (pFile != 0)
         {
             hfs_close (pFile);
             pFile = 0;
         }
-        break;
     }
 
     hfs_closedir (pDir);
