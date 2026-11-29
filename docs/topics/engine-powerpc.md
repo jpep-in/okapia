@@ -206,6 +206,9 @@ setting from `SPVolCtl` — see [Input](input.md).
     - [x] FP vectors with the architecture's answers (`vectors/fpu.txt`, 28,102), and kpx's FPU bugs they showed
           fixed: NaN propagation and enabled exceptions (`0030`), `fnmadd`/`fnmsub` rounding (`0031`), the FPSCR moves
           (`0032`); the exception bits, FI and FR stay out by choice (2026-11-29)
+    - [x] FPCR set where nothing set it: `0033` puts the host back to round to nearest when a CPU is made (a
+          restart rounded in the last one's mode), `hal_circle.cpp` writes FPCR 0 at boot (FZ, DN and RMode are
+          UNKNOWN after a reset) and logs what a board held if not 0 (2026-11-29)
     - [x] The arithmetic, `frsp`, `fctiw(z)`, `fcmpu`/`fcmpo`, the moves, `mffs`, `mtfsf`, FPRF lazy: FP 4.65× and
           4.54× the interpreter (2.0× and 1.9× before), all 8.84× and 9.49× (2026-11-29)
     - [x] FPRs cached in `d16`–`d31` within a block, written through: FP 8.46× and 8.46×, all 8.84× and 9.61×
@@ -242,6 +245,12 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **Globals set in the same breath as `VMBaseDiff`**: `Mac2HostAddr()` consults the bounds, so between the two a
   guest address translates to the stray page — setting them a few lines later put `ROMBaseHost` inside a 4 KB
   array and `DecodeROM` wrote 4 MB into it.
+- **FPCR belongs to the core, not to the CPU object.** kpx's interpreter and translator compute in the host's
+  FPCR; kpx writes its rounding mode only when an FPSCR move changes RN, and nothing wrote FZ or DN at all. A
+  restart's new `powerpc_cpu` set FPSCR to 0 and kept the old mode (`0033`, `testppc --restart-rounding`), and on
+  a board FZ set by chance would flush every denormal to zero (`hal_circle.cpp` now writes FPCR at boot). The
+  translator's FPR cache in `d16`–`d31` also relies on Circle saving q0–q31 on IRQ, which `sysconfig.h` turns on
+  for GCC 12 and later (2026-11-29).
 - **`ExitAll()` hangs after `exit_emul_ppc()`** — see [Startup and shutdown](startup-and-shutdown.md).
 - **A symbol the PowerPC half references cannot be defined in the shared half** — see
   [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).

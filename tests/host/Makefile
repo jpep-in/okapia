@@ -316,7 +316,8 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # random integer, CR, XER, load and store instructions; the FP stream's, pinned
 # after the interpreter's FP fixes (patches/macemu/0018-0020, 0030-0032), the same with FP
 # and FPSCR instructions. A change of digest is an interpreter change, made on
-# purpose in its own commit. Last, two threads race on one spcflags word (0024).
+# purpose in its own commit. Last, two threads race on one spcflags word (0024),
+# and a CPU made after one that rounded toward zero must round to nearest (0033).
 # On an AArch64 host a third build runs the PowerPC translator (0027): compare.py
 # holds it to the plain loop on every vector and to testppc's two digests.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
@@ -334,6 +335,8 @@ check-ppc:
 	 echo "check-ppc: FP stream $$a (pinned $(PPC_FP_DIGEST)), plain loop $$b"; \
 	 [ "$$a" = "digest=$(PPC_FP_DIGEST)" ] && [ "$$a" = "$$b" ]
 	ppc-jit-test/testppc --spcflags-race 1000000
+	@for b in testppc testppc-nocache testppc-jit; do \
+	   [ -x ppc-jit-test/$$b ] || continue; ppc-jit-test/$$b --restart-rounding 2>/dev/null || exit 1; done
 
 .PHONY: check-ppc
 

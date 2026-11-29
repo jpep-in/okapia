@@ -170,7 +170,7 @@ diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/testppc.cpp
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,604 @@
 +/*
 + *  testppc.cpp - run PowerPC code through the kpx_cpu core, no ROM, no Macintosh
 + *
@@ -673,6 +673,37 @@ new file mode 100644
 +	return a.lost + b.lost ? 1 : 0;
 +}
 +
++// --restart-rounding: a port restarts the Macintosh in the same process with a
++// new CPU. The last one left FPSCR[RN] = 1, and the host rounding toward zero
++// with it; the new CPU's FPSCR says round to nearest, so 1 + 0.75 ulp must come
++// out as 1 + 1 ulp, not 1. set_host_rounding is not called: that is the point.
++static int run_restart_rounding(void)
++{
++	fesetround(FE_TOWARDZERO);
++	memset(RAMBaseHost, 0, RAM_SIZE);
++	const uint32 code = RAM_GUEST + CODE_OFFSET;
++	put_word(code, 0xfc21102a);							// fadd f1,f1,f2
++	put_word(code + 4, 0x4e800020);						// blr
++	put_word(RAM_GUEST + RETURN_OFFSET, EXEC_RETURN);
++
++	test_cpu *cpu = new test_cpu;
++	current_cpu = cpu;
++	cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++	cpu->r_lr() = RAM_GUEST + RETURN_OFFSET;
++	cpu->set_fpr_bits(1, 0x3ff0000000000000ULL);		// 1.0
++	cpu->set_fpr_bits(2, 0x3ca8000000000000ULL);		// 0.75 ulp of 1.0
++	cpu->execute(code);
++	const uint64 r = cpu->r_fpr_bits(1);
++	delete cpu;
++	current_cpu = NULL;
++	fesetround(FE_TONEAREST);
++
++	const bool ok = r == 0x3ff0000000000001ULL;
++	printf("RESTART-ROUNDING fadd=%016llx %s\n", (unsigned long long)r,
++		   ok ? "rounded to nearest" : "rounded in the last CPU's mode");
++	return ok ? 0 : 1;
++}
++
 +static void usage(void)
 +{
 +	fprintf(stderr, "usage: testppc [KEY=HEX]... --hex 'W W ...'  |  testppc --file VECTORS  |  testppc --stream int|fp SEED BLOCKS\n");
@@ -695,6 +726,8 @@ new file mode 100644
 +
 +	if (argc == 3 && strcmp(argv[1], "--spcflags-race") == 0)
 +		return run_spcflags_race(strtoul(argv[2], NULL, 10));
++	if (argc == 2 && strcmp(argv[1], "--restart-rounding") == 0)
++		return run_restart_rounding();
 +	if (argc == 5 && strcmp(argv[1], "--stream") == 0)
 +		return run_stream(strcmp(argv[2], "fp") == 0, strtoull(argv[3], NULL, 10), strtoul(argv[4], NULL, 10));
 +
@@ -876,7 +909,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,77 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -932,6 +965,10 @@ new file mode 100644
 +`./testppc --spcflags-race N`: two threads set and clear bits of their own in
 +one `spcflags` word, as a port's timer thread and the CPU do, and count the
 +updates one thread's store undid; it must print `lost=0`.
++
++`./testppc --restart-rounding`: a CPU made after one that left the host rounding
++toward zero, as a port's restart does, runs `fadd` on 1 + 0.75 ulp; the new
++CPU's FPSCR says round to nearest, so it must print `rounded to nearest`.
 +
 +On an AArch64 host `make` also builds `testppc-jit`: the same core with the
 +PowerPC translator (`src/kpx_cpu/src/cpu/jit_arm64`) running every vector.
