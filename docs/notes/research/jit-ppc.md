@@ -1292,6 +1292,81 @@ Not done: `fsel`, `fres`, `frsqrte` (no Mac OS run counted them); `fcmpu`'s fiel
 block with an FP result classifies it once at its exit) and FPRs across blocks (a loop-carried value goes through the
 file once an iteration); the exception bits, FI and FR, a decision with its cost above; the Pi.
 
+### Where the time goes after Phase 4 (2026-11-29)
+
+A reading, to choose the next work.
+- **Setup**: M3, desktop headless, one OkapiaBench run (canonical binary) per System with `jitppc true`.
+- **Builds**: a binary with `PPCEXTRA=-DOKAPIA_PPC_PROFILE`, plus two measurement-only changes that are not
+  committed:
+  - a histogram of hot guest addresses in the profile (the 68k PC, `r24`, inside the ROM's emulator);
+  - the guest words in `PPC_JIT_DUMP`.
+- **Host side**: macOS `sample` every millisecond over the whole run.
+- **Mapping**: each host address is mapped to its block through the dump. Each sampled host instruction is
+  disassembled and sorted by role.
+- **Bias**: CoreMark takes 22 s of every run, so its blocks lead every list.
+
+The engine thread's time, outside waits:
+- **The translated code itself**: 90–92 % on 7.6.1, 87–90 % on 8.6.
+- **What remains**:
+  - the memory slow path (`mem_cold_offset`), 2–2.6 %;
+  - `mach_absolute_time`, 2 % (the clock seam, `jit_ppc_host_poll`, read at every return to the loop);
+  - `memmove`, 1.3 %;
+  - kpx's handlers, 0.4–0.6 %;
+  - the compositor and SDL, about 1 %.
+- **Returns to the loop**: about 100,000 a second, nine in ten through the budget.
+- **What the guest runs**: native code in RAM, 85–100 % of samples in most windows. The ROM's 68k emulator is
+  0–12 %, and only in the Toolbox and QuickDraw windows.
+
+The translated code is long: 6 to 11 host words per guest instruction in the hottest blocks. Sampled host
+instructions by role:
+
+| Role | 7.6.1 | 8.6 |
+|---|---|---|
+| Register file other than GPRs: XER.SO for the CR field (`ldrb [x19, #0x384]`, 17 % alone on 7.6.1), `spcflags` at backward transfers (7 %), CTR and LR stores, XER.CA stores (5 %) | 38 % | 28 % |
+| Unpinned GPRs loaded from and stored to the file (`r31` alone 9 % on 7.6.1; then `r30`, `r28`, `r25`) | 17 % | 15 % |
+| Guest loads and stores with their byte swap | 10 % | 10 % |
+| The address check (`mov w0, wN; mov w17, #0x10000000; sub; sub; tbz`) | 7 % | 9 % |
+| CR fields made from the host flags (`cset` ×3, `orr` ×3, `bfxil`/`bfi`) | 2 % | 6 % |
+| Copies (`mov w0, wN` before an access, `mr` as `orr` of two loads of one register) | 4 % | 3 % |
+| Budget | 2 % | 2 % |
+| The rest, compute and the lookup table for indirect branches | 19 % | 28 % |
+
+The hottest block shows most of these at once. It is CoreMark's list walk, guest `1f70dcec`, 13 % of
+translated time on 7.6.1: 41 instructions, 268 host words.
+- **Its loop**: `lwz r10,0(r31); stw r8,0(r31); cmpwi cr7,r10,0; mr r8,r31; bne cr7` back to its own start.
+- **The back edge is a side exit**:
+  - Each iteration makes CR7 (eight instructions, the SO load among them).
+  - It checks the budget and `spcflags`.
+  - It goes round through the chain. CR7 is dead there, since the loop's own `cmpwi` writes it before any read.
+- **`r31` is not pinned**: the map is the System profile's sixteen, `r0`–`r12`, `r24`, `r27`, `r29`. So `r31` is
+  loaded from the file seven times in the block.
+- **Every access computes its address in seven instructions** before the load.
+
+What this points to, in the order of the time each costs:
+1. **CR liveness at exits**: drop the CR field a direct exit's target writes before reading it. Scanning the target's
+   guest words at translation time is enough; a branch to the block's own start is the commonest case. Then XER.SO
+   is read only where a field is really made.
+2. **Unpinned GPRs cached within a block**: the FPR cache's scheme (`d16`–`d31`, written through) for the most-used
+   unpinned GPRs of each block. GCC's and MrC's code leans on `r28`–`r31`, which the System profile left out.
+3. **A shorter address check**:
+   - Use the guest register as it is, without copying it to `w0`.
+   - Keep the guest RAM base in a register: no `mov #0x10000000` per access.
+   - That makes five instructions instead of seven.
+4. **CTR, LR and XER.CA kept in registers** across a loop rather than stored at every `bdnz`, `bl` or carry.
+5. **Smaller items**:
+   - `spcflags` and the budget at backward transfers folded into one test;
+   - `mr` as one move;
+   - the clock seam read from the counter register rather than through `mach_absolute_time`.
+
+**`qd_text` on 8.6** costs 4.2–4.7 s per pass against 0.2 s on 7.6.1. The translator gives it its usual factor:
+46 s interpreted.
+- **Where its samples fall**: native code low in RAM, in the System heap (around `1018f580`–`102b31c0`). The same
+  addresses recur in every pass of the depth sweep, and the ROM's emulator takes 2–11 %.
+- **So it is what 8.6 runs to draw text**, the Font Manager's path, not a cost of the emulation.
+- **Font smoothing is part of it, not all**: smoothing is on by default and the run leaves it as the System set it
+  ([Benchmarks](../../contributing/benchmarks.md)), but at 1 bit, where nothing is smoothed, a pass still takes 3.1 s.
+- **Which fragment it is** is not known yet.
+
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
 - **Whether to start**: the pair `cpuppc 750` and `7400` ([Phase 2](#the-guests-processor-cpuppc)), read after
