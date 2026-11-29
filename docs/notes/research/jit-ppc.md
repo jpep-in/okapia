@@ -1404,6 +1404,20 @@ What this points to, in the order of the time each costs:
      - Keep the guest RAM base in a register: no `mov #0x10000000` per access (no register free).
      - That makes five instructions instead of seven.
 4. **CTR, LR and XER.CA kept in registers** across a loop rather than stored at every `bdnz`, `bl` or carry.
+   - **Not done: measured first (2026-11-30, `testppc-jit` on the M3, 134 M iterations, best of five).**
+   - **Context**: after items 1–3 the profile still gives these SPRs CTR stores 5–6.5 %, CA stores 2–5 % and LR
+     2–4 % of the samples. No host register is left to hold any of them; x4 would have to leave the temporaries.
+   - **CTR**: `lis; mtctr; loop: addi; bdnz` runs at 0.60 ns an iteration (about 2.4 cycles), CTR going through
+     memory every time. The same loop counted in a pinned GPR (`addi; cmpwi; bne`, or `addic.; bne`) runs at the
+     same 0.60 ns. The M3 forwards the store to the next load at no visible cost, and what an iteration costs is
+     the back edge itself (budget, `spcflags`, the chained branch).
+   - **CA**: four `addc`/`adde` per iteration take 1.05 ns against 0.66 ns for four `add`. That is about
+     0.8 cycle per carry pair, on chains that go through memory.
+   - **Why CA is not worth it here**: the profile shows no CA loads (0.0 %). The CA stores come from `addic`,
+     `subfic` and `srawi`, whose CA nothing reads, so they are off the critical path.
+   - **When to look again**: on a Pi 4. The A72 is three-wide, and its store-to-load forwarding sits on the
+     chain, so CTR loops and carry chains may cost what they do not cost here. The loops above are the
+     measurement to repeat there.
 5. **Smaller items**:
    - `spcflags` and the budget at backward transfers folded into one test;
    - `mr` as one move;
