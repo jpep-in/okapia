@@ -600,17 +600,19 @@ $(CPUEMU_OBJS): $(OBJ)/cpuemu%.o: $(CPUGEN)/cpuemu.cpp | $(OBJ)
 	@printf '  CC    cpuemu part %s\n' "$*"
 	@$(CPP) $(CPPFLAGS) $(EMU_FLAGS) -DPART_$* -MMD -MP -c -o $@ $<
 
+# kpx's handler table is generated from its decoder (scripts/gen-ppc-exec.sh)
+# and made again when the decoder changes: a form whose handler changed has no
+# instantiation in an old table, and the link fails on it. Outside any
+# conditional: it was once inside the 68k JIT's block below, so only a build
+# with OKAPIA_JIT_ARM64=1 ever remade it.
+$(GEN)/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl
+	@../../scripts/gen-ppc-exec.sh
+$(OBJ)/ppc-execute.o: $(GEN)/ppc-execute-impl.cpp
+
 ifneq ($(JIT_OBJS),)
 $(CPUEMU_NF_OBJS): $(OBJ)/cpuemu%_nf.o: $(CPUGEN)/cpuemu.cpp | $(OBJ)
 	@printf '  CC    cpuemu part %s, no flags\n' "$*"
 	@$(CPP) $(CPPFLAGS) $(EMU_FLAGS) -DPART_$* -DNOFLAGS -MMD -MP -c -o $@ $<
-
-# kpx's handler table is generated from its decoder (scripts/gen-ppc-exec.sh)
-# and made again when the decoder changes: a form whose handler changed has no
-# instantiation in an old table, and the link fails on it.
-$(GEN)/ppc-execute-impl.cpp: $(KPX)/src/cpu/ppc/ppc-decode.cpp $(KPX)/src/cpu/ppc/genexec.pl
-	@../../scripts/gen-ppc-exec.sh
-$(OBJ)/ppc-execute.o: $(GEN)/ppc-execute-impl.cpp
 
 $(COMPEMU_OBJS): $(OBJ)/compemu%.o: $(CPUGEN)/compemu.cpp | $(OBJ)
 	@printf '  CC    compemu part %s\n' "$*"
