@@ -98,9 +98,9 @@ any case.
 
 ## The 68000 angle
 
-Basilisk II accepts only a `$067C` ROM ([Decisions](../../project/decisions.md)), so no Basilisk configuration
-starts a 128K, Plus, SE or Classic. [System 6 in 24-bit](system6-24bit.md) covers System 6 on a IIci; the compact machines stay
-out of reach. pom68k emulates them cycle-exact, and there its own cost is lowest: a 68000 at 8 MHz with no MMU. Real
+Okapia's Basilisk accepts only a `$067C` ROM ([Decisions](../../project/decisions.md)), so no Okapia configuration
+starts a 128K, Plus, SE or Classic. Upstream's old `uae_cpu` in memory banks starts an SE to the Finder
+([System 6 in 24-bit](system6-24bit.md), probe of 2026-11-29); the 128K, 512K and Plus ROMs stay out of reach. pom68k emulates them cycle-exact, and there its own cost is lowest: a 68000 at 8 MHz with no MMU. Real
 time on a Pi 4 is plausible but **unmeasured**. A third engine for the compacts is the one place where pom68k adds
 something Okapia cannot get otherwise.
 

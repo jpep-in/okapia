@@ -91,7 +91,7 @@ Dated development notes and research studies, kept for the reasoning behind a re
 | [Startup chime](notes/research/startup-chime.md) | Reading each Macintosh's chime from its own ROM |
 | [Bottleneck study](notes/research/bottlenecks.md) | Where the 68k engine spends its time on a Pi 4 |
 | [infinite-mac](notes/research/infinite-mac.md) | What the WebAssembly port teaches a bare-metal one |
-| [System 6 in 24-bit mode](notes/research/system6-24bit.md) | A third engine configuration for System 6 |
+| [System 6 in 24-bit mode](notes/research/system6-24bit.md) | System 6 in the 68k engine with the high byte ignored, the compacts in a third engine; probed to a working Finder |
 | [68k JIT](notes/research/jit-68k.md) | Whether and how to enable a 68k→AArch64 JIT; `macemu-jit` measured at parity, our own translator taken instead |
 | [pom68k](notes/research/pom68k.md) | Whether a low-level 68k emulator with an AArch64 JIT would beat Basilisk on a Pi |
 | [Emu68](notes/research/emu68.md) | The 68k→AArch64 JIT built for AArch64, and what a JIT shaped like it would ask of Okapia |
