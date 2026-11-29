@@ -59,6 +59,7 @@ struct TChooserVolume
     char Name[28];
     char System[32];                    // "7.1.2"; empty when there is none
     TChooserCPU CPU;                    // and which processor it is built for
+    bool bAddr24;                       // its System starts only in 24-bit mode (System 6)
     // Which emulator starts it. A System built for one processor settles it —
     // there is nothing to ask — and a universal one does not, so this is the
     // user's answer and it is remembered per volume. Only CPU68k and

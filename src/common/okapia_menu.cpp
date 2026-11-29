@@ -121,6 +121,7 @@ static void GatherVolumes (TChooser *pChooser)
         // the era is what chooses the icon.
         v->System[0] = '\0';
         v->CPU = CPUUnknown;
+        v->bAddr24 = false;
         THfsSystemVersion Version;
         if (Found[i].Blessed != 0 && HfsSystemVersion (Found[i].Path, &Version))
         {
@@ -142,6 +143,9 @@ static void GatherVolumes (TChooser *pChooser)
                 v->System[k++] = (char) ('0' + Version.nBugfix % 10);
             }
             v->System[k] = '\0';
+            // What it costs, said where the volume is chosen: 8 MB of RAM
+            // whatever ramsize says (main_okapia.cpp, MacMemoryLayout).
+            v->bAddr24 = HfsSystemWants24Bit (&Version);
         }
         v->bBootable = Found[i].Blessed != 0;
         v->bClean    = Found[i].bClean;

@@ -28,7 +28,8 @@ restart. What the pages change is written to the card when the Macintosh starts 
 control panel keeps what was set in it; there is no Cancel.
 
 **System** lists every volume on the card with its name, System version and era icon (System 6, 7,
-Mac OS 8, 9), free space, and state (ready or in use). Per line:
+Mac OS 8, 9), its processor, "24-bit" for a System 6 (the Mac it starts sees 8 MB at most), free space, and
+state (ready or in use). Per line:
 
 | Column / control | Meaning |
 |---|---|
@@ -287,8 +288,8 @@ levels — note, caution, stop — because they are a promise about consequences
 - [ ] **Open the menu whenever the Macintosh cannot start**, with the reason on screen, instead of halting. Today
       the menu opens by itself only for a missing configuration or no bootable volume; any other failure of
       `CKernel::StartMacintosh()` — no `rom` line, ROM file missing, wrong size or unreadable, ROM refused by
-      `CheckROM()` (`MacROMLoad`, `src/common/main_okapia.cpp:190` and its SheepShaver twin), Mac RAM not
-      allocated — logs to the serial port only and ends in `OkapiaHalt` (`src/kernel/kernel.cpp:485`): a frozen
+      `CheckROM()` (`MacROMLoad`, `src/common/main_okapia.cpp:255` and its SheepShaver twin), Mac RAM not
+      allocated — logs to the serial port only and ends in `OkapiaHalt` (`src/kernel/kernel.cpp:557`): a frozen
       screen on a board with no UART attached. Both engines, and every restart, not only power-on
 - [ ] **Repair dialog** — today `HfsRepair` scavenges silently. Three states, not two: repair without asking,
       ask, never repair — through a second boolean `hfsrepairask`, without changing the type of `hfsrepair`

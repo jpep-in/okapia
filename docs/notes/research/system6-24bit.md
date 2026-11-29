@@ -1,7 +1,8 @@
 # System 6 in 24-bit addressing
 
-> Technical study, first written 2026-09-11, rewritten 2026-11-29 after a probe on the desktop. **Phase B is
-> implemented** (`addressing24`, [Plan](#plan)); detection and the compacts are not. Goal: start System 6 with no new setting (choosing the volume is enough), and, as a
+> Technical study, first written 2026-09-11, rewritten 2026-11-29 after a probe on the desktop. **Phases B and D
+> are implemented** ([Plan](#plan)): a System 6 volume starts in 24-bit mode with no setting. The compacts are
+> not. Goal: start System 6 with no new setting (choosing the volume is enough), and, as a
 > bonus that costs little, the compact Macintoshes' systems (System 2.0 to 7.5.5 on an SE ROM).
 
 ## Where it stands
@@ -318,13 +319,25 @@ What a third engine gets for free: SE and Classic ROMs, System 2.0 to 7.5.5 by t
 
 ## Detecting System 6
 
-The inventory already reads the System's `vers` resource; it misses System 6 because it requires type `zsys`
-(`src/common/hfs_volume_okapia.cpp:583-584`) and System 6 says `ZSYS`. The 6.0.8 System Folder holds four
-`ZSYS/MACS` files (Backgrounder, MultiFinder, Scrapbook File, System), so: in the blessed folder, creator `MACS`, type
-exactly `zsys` or `ZSYS`, a `boot` resource in the resource fork, then `vers`. Otherwise `Unknown` — never System 6
-from a name. The flavour enum (`hfs_volume_okapia.h:85-91`) gains a generation; the boot menu's information page
-says "24-bit, 8 MB". The model chosen with it stays at 13 or below, or System 6 stops on its own model check
-([why](#why-the-quadra-rom-runs-system-6)).
+Done on 2026-11-29. The inventory missed System 6 because it required type `zsys` and System 6 says `ZSYS`. The
+6.0.8 System Folder holds four `ZSYS/MACS` files (Backgrounder, MultiFinder, Scrapbook File, System), and
+MultiFinder's `vers` says 6.0.8 too, so the System file is now, in the blessed folder, creator `MACS`, type exactly
+`zsys` or `ZSYS`, and **`boot` resources** in its resource fork (`OpenSystemFile()`, `hfs_volume_okapia.cpp`); then
+`vers`. Every System on hand from 6.0.8 to 8.1 has `boot` in its System file and in no other. Otherwise unreadable —
+never System 6 from a name.
+
+- `HfsSystemWants24Bit()` (`hfs_volume_okapia.h`, inline so the PowerPC half needs no rename): major below 7. No
+  new flavour: System 6 is 68k, and 24-bit is a property of its own.
+- `CKernel::MatchMachineToSystem()` sets `modelid` (5) and `addressing24` from it under `modelidauto`, at every
+  start; `modelidauto false` leaves both as the file has them. 5 keeps System 6 under its own model check
+  ([why](#why-the-quadra-rom-runs-system-6)).
+- `MacMemoryLayout()` lays the block out for that mode at every start, then the ROM is loaded: the claim stays
+  once, at power-on, before the drivers.
+- The boot menu's volume row says "System 6.0.8, 68k, 24-bit".
+- Checked: `tests/host/check_platform` makes a 6.0.8-shaped folder with libhfs (Backgrounder first) and a 7.5.5 one
+  named `Système`; 6.0.8 with no setting to the Finder on the desktop and under QEMU; 7.5.5 still 32-bit; on the
+  desktop, 6.0.8 → 7.5.5 → 6.0.8 by restarts in one session, each to its Finder (a one-shot restart application on
+  each volume, the boot menu clicked between).
 
 ## Impact on Okapia
 
@@ -375,12 +388,13 @@ It fits the 16 MB reservation (image 3,266 KB, `_end` 3,883 KB today).
   The 24-bit start with no MMU belongs upstream too, for any banks build.
 - **C. Host page aliases** on the desktop, then the Pi (QEMU raspi3 needs the wider `T0SZ`). The 32-bit engine must
   measure the same.
-- **D. Detection and selection**: `zsys|ZSYS` + `boot` + `vers`, the System 6 generation, 24-bit and 8 MB chosen from it.
+- **D. Detection and selection** — done, 2026-11-29 ([above](#detecting-system-6)): `zsys|ZSYS` + `boot` +
+  `vers`, `addressing24` and the memory layout chosen from it at every start.
 - **E. Video** in slot E's window, mode filter, palette, mode change.
 - **F. The compact engine** (optional): the old core, FPU, seams, classic video, SE/Classic ROM selection.
 - **G. Validation**:
   - 6.0.8 and 6.0.7 to the Finder and back with Shut Down;
-  - restarts crossing 6 → 7 → 6;
+  - restarts crossing 6 → 7 → 6 (done on the desktop, 2026-11-29; on a Pi, not yet);
   - 7.1, 7.6, 8 and SheepShaver unchanged;
   - `run-test.sh` on a copy of a System 6 volume;
   - no allocation in hot paths.

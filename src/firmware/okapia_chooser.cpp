@@ -93,6 +93,13 @@ static void RowText (const TChooser *pChooser, unsigned i)
             n = StrAppend (pOut, sizeof s_Rows[i], n, ", ");
             n = StrAppend (pOut, sizeof s_Rows[i], n, Str (Chip[p->CPU]));
         }
+        // System 6: the Macintosh it starts sees 8 MB at most, which is worth
+        // knowing before choosing it rather than after.
+        if (p->bAddr24)
+        {
+            n = StrAppend (pOut, sizeof s_Rows[i], n, ", ");
+            n = StrAppend (pOut, sizeof s_Rows[i], n, Str (StrAddressing24));
+        }
     }
     else
     {

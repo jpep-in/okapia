@@ -106,6 +106,7 @@ no_system	No system	Aucun système
 cpu_68k	68k	68k
 cpu_powerpc	PowerPC	PowerPC
 cpu_universal	universal	universel
+addressing_24	24-bit	24 bits
 emulator	Emulator	Émulateur
 emulator_68k	68k (Basilisk II)	68k (Basilisk II)
 emulator_powerpc	PowerPC (SheepShaver)	PowerPC (SheepShaver)

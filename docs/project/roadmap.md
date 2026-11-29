@@ -72,7 +72,7 @@ Found and not yet fixed — each is tracked in its topic:
 - Sound output chosen automatically from the display's EDID.
 - `NO_CALIBRATE_DELAY` to save about 0.66 s at power-on (Circle calibrates its delay loop at boot).
 - Keep the early boot and chime lines readable after a restart when the log wraps.
-- System 6 in 24-bit addressing in the 68k engine, and a third engine for the 68000 compacts
+- Host page aliases to make System 6's 24-bit mask free, and a third engine for the 68000 compacts
   ([study](../notes/research/system6-24bit.md)).
 - Multicore S1 then S2 ([Architecture](architecture.md#multicore)).
 

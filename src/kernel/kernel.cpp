@@ -29,6 +29,7 @@
 
 // From src/common/main_okapia.cpp
 extern bool MacMemoryAllocate (uint32 nRAMSize);
+extern void MacMemoryLayout (bool b24Bit);
 extern bool MacROMLoad (const char *pFileName);
 extern bool QuitRequested (void);
 
@@ -190,35 +191,59 @@ void CKernel::LoadPreferences (void)
  *
  *  Mac OS 8 dropped the Mac IIci, so it needs a Quadra; everything before 7.5
  *  needs the IIci. 7.5 and 7.6 run on either, and 5 is what they are tested on
- *  here, so the boundary is drawn at 8.0 and nowhere else.
+ *  here, so the boundary is drawn at 8.0 and nowhere else. System 6 needs 13 or
+ *  below as well: its PTCH 0 refuses a colour machine above the LC.
+ *
+ *  The addressing mode follows the System the same way: System 6 cannot run in
+ *  32-bit mode, and System 7 starts in it here. Both under modelidauto, which
+ *  is "the System on the volume decides the machine"; with it off, the file's
+ *  modelid and addressing24 stand.
  */
 
-void CKernel::ApplyModelId (void)
+void CKernel::MatchMachineToSystem (void)
 {
     if (!PrefsFindBool ("modelidauto"))
     {
-        CLogger::Get ()->Write (FROM, LogNotice, "Model %d, from the preferences (modelidauto false)",
-                        (int) PrefsFindInt32 ("modelid"));
-        return;
-    }
-    const char *pBootVolume = CardBootVolume ();
-    if (pBootVolume[0] == '\0')
-    {
+        CLogger::Get ()->Write (FROM, LogNotice,
+                        "Model %d, %s addressing, from the preferences (modelidauto false)",
+                        (int) PrefsFindInt32 ("modelid"),
+                        PrefsFindBool ("addressing24") ? "24-bit" : "32-bit");
         return;
     }
 
-    THfsSystemVersion Version;
-    if (!HfsSystemVersion (pBootVolume, &Version))
+    // The file's values, as the first start found them: what a volume that will
+    // not say gets, at a restart as at power-on, rather than whatever the last
+    // System decided — 24-bit and 8 MB left over from a System 6, say.
+    static int32 s_nFileModel = -1;
+    static bool s_bFileAddr24;
+    if (s_nFileModel < 0)
     {
-        CLogger::Get ()->Write (FROM, LogWarning,
-                        "%s: no System version found, keeping model %d",
-                        pBootVolume, (int) PrefsFindInt32 ("modelid"));
+        s_nFileModel  = PrefsFindInt32 ("modelid");
+        s_bFileAddr24 = PrefsFindBool ("addressing24");
+    }
+
+    const char *pBootVolume = CardBootVolume ();
+    THfsSystemVersion Version;
+    if (pBootVolume[0] == '\0' || !HfsSystemVersion (pBootVolume, &Version))
+    {
+        PrefsReplaceInt32 ("modelid", s_nFileModel);
+        PrefsReplaceBool ("addressing24", s_bFileAddr24);
+        if (pBootVolume[0] != '\0')
+        {
+            CLogger::Get ()->Write (FROM, LogWarning,
+                            "%s: no System version found, keeping model %d, %s addressing",
+                            pBootVolume, (int) s_nFileModel, s_bFileAddr24 ? "24-bit" : "32-bit");
+        }
         return;
     }
 
     const int32 nModelID = Version.nMajor >= 8 ? 14 : 5;
     const int32 nWas = PrefsFindInt32 ("modelid");
     PrefsReplaceInt32 ("modelid", nModelID);
+    // Replaced at every start, so a System 7 restart after a System 6 start
+    // finds 32-bit again: the in-memory preferences outlive a restart.
+    const bool b24Bit = HfsSystemWants24Bit (&Version);
+    PrefsReplaceBool ("addressing24", b24Bit);
 
     // Which emulator could take this volume, said out loud while the version is
     // in hand. Nothing acts on it yet — the boot menu will — but a card that
@@ -227,13 +252,14 @@ void CKernel::ApplyModelId (void)
         { "unreadable", "68k", "PowerPC", "universal" };
 
     CLogger::Get ()->Write (FROM, LogNotice,
-                    "%s: \"%s\" says System %u.%u.%u (%s), %s — model %d%s",
+                    "%s: \"%s\" says System %u.%u.%u (%s), %s — model %d%s, %s addressing",
                     pBootVolume, Version.File,
                     Version.nMajor, Version.nMinor, Version.nBugfix,
                     Version.Short[0] != '\0' ? Version.Short : "no short version",
                     FlavourName[HfsFlavourOf (&Version)],
                     (int) nModelID,
-                    nModelID == nWas ? "" : ", overriding the preferences");
+                    nModelID == nWas ? "" : ", overriding the preferences",
+                    b24Bit ? "24-bit" : "32-bit");
 }
 
 /*
@@ -317,12 +343,6 @@ void CKernel::LoadKeycodes (void)
 
 bool CKernel::StartMacintosh (void)
 {
-    const char *pROM = PrefsFindString ("rom");
-    if (pROM == 0 || !MacROMLoad (pROM))
-    {
-        return false;
-    }
-
     CardInventory ();
     CardRefineClock ();
     PrepareSharedFolder ();
@@ -333,11 +353,21 @@ bool CKernel::StartMacintosh (void)
         return false;
     }
 
-    // Before InitAll: rom_patches.cpp reads modelid while patching the ROM.
-    ApplyModelId ();
+    // Before InitAll: rom_patches.cpp reads modelid while patching the ROM, and
+    // main.cpp reads addressing24. Before the layout below, which follows it.
+    MatchMachineToSystem ();
 
     // Before InitAll, after the repair: see card_okapia.h.
     if (CardRepairOnly ())
+    {
+        return false;
+    }
+
+    // Laid out for this start's addressing mode, then the ROM loaded where that
+    // puts it: every start, since a restart may change the System.
+    MacMemoryLayout (PrefsFindBool ("addressing24"));
+    const char *pROM = PrefsFindString ("rom");
+    if (pROM == 0 || !MacROMLoad (pROM))
     {
         return false;
     }

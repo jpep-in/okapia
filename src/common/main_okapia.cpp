@@ -10,7 +10,8 @@
  *   - mutexes map to Circle spinlocks; there are no pthreads here
  *   - alerts go to the serial log; there is no user to show a dialog to
  *   - no signal handling, no VOSF, no JIT
- *   - a 24-bit start ("addressing24", System 6): 8 MB of RAM, the ROM at $800000
+ *   - a 24-bit start ("addressing24", System 6): 8 MB of RAM, the ROM at $800000,
+ *     the block laid out again at every start (MacMemoryLayout)
  *
  * Copyright (C) 1997-2008 Christian Bauer et al.
  * Copyright (C) 2026  Jonathan Pepin
@@ -74,6 +75,7 @@ uint32 InterruptFlags;
 
 static uint8 *s_pMacMemory;      // the one allocation, freed never
 static size_t s_nMacMemorySize;
+static uint32 s_nRAMSizeWanted;  // "ramsize", which a 24-bit start caps
 static CSpinLock s_IntFlagsLock;
 
 /*
@@ -83,6 +85,10 @@ static CSpinLock s_IntFlagsLock;
  *  largest bucket by walking forward through free space, so a 257 MB request
  *  made after the USB or network stacks have allocated will fail on a 1 GB board
  *  even though the memory exists.
+ *
+ *  The claim is made once; the layout inside it, once per start
+ *  (MacMemoryLayout), because the System on the startup volume decides the
+ *  addressing mode and a System 6 start and a System 7 restart share the block.
  */
 
 #if DIRECT_ADDRESSING_GUARD
@@ -152,25 +158,18 @@ void GuestBoundsReport (void)
 }
 #endif
 
+void MacMemoryLayout (bool b24Bit);
+
 bool MacMemoryAllocate (uint32 nRAMSize)
 {
-    RAMSize = nRAMSize;
+    s_nRAMSizeWanted = nRAMSize;
     // Claimed at the size the *other* engine would need as well, so whichever
     // Macintosh runs first the block is taken once: the image carries both and
     // a second quarter-gigabyte is not there to be had (mac_ram_okapia.h).
-    s_nMacMemorySize = RAMSize + OKAPIA_MAC_BLOCK_OVERHEAD;
-
-    // A 24-bit start shows the Mac 8 MB at most, but claims the block at the
-    // preference's size all the same: a later start in 32-bit mode must find
-    // it whole, and MacRamClaim() cannot grow a block.
-    bool b24Bit = false;
+    s_nMacMemorySize = nRAMSize + OKAPIA_MAC_BLOCK_OVERHEAD;
 #if DIRECT_ADDRESSING_24BIT
-    b24Bit = PrefsFindBool ("addressing24");
-    if (b24Bit && RAMSize > MAC24_RAM_MAX)
-    {
-        RAMSize = MAC24_RAM_MAX;
-    }
-    if (b24Bit && s_nMacMemorySize < MAC24_SPACE)
+    // A 24-bit start addresses 16 MB of the block whatever "ramsize" says.
+    if (s_nMacMemorySize < MAC24_SPACE)
     {
         s_nMacMemorySize = MAC24_SPACE;
     }
@@ -183,13 +182,6 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     }
 
     RAMBaseHost = s_pMacMemory;
-    ROMBaseHost = RAMBaseHost + (b24Bit ? MAC24_ROM_BASE : RAMSize);
-    if (b24Bit)
-    {
-        // Between the RAM and the ROM, and everything above the ROM: zero.
-        memset (RAMBaseHost + RAMSize, 0, MAC24_ROM_BASE - RAMSize);
-        memset (ROMBaseHost, 0, MAC24_SPACE - MAC24_ROM_BASE);
-    }
 #if DIRECT_ADDRESSING_GUARD
     // Everything the Macintosh may legitimately touch is inside this block, so
     // its size is the whole of the rule. Set here rather than in a trace file
@@ -198,23 +190,59 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     // processor exists.
     direct_addressing_limit = s_nMacMemorySize;
 #endif
-    ScratchMem  = ROMBaseHost + ROM_MAX_SIZE + SCRATCH_MEM_SIZE / 2;
 
 #if DIRECT_ADDRESSING
     // Mac address = host address - MEMBaseDiff, and Mac RAM starts at zero.
     MEMBaseDiff = (uintptr) RAMBaseHost;
     RAMBaseMac = 0;
-    ROMBaseMac = Host2MacAddr (ROMBaseHost);
 #else
     #error "Okapia builds with DIRECT_ADDRESSING"
 #endif
 
-    CLogger::Get ()->Write (FROM, LogNotice,
-                            "Mac memory: %u MB RAM at %p, ROM at %p, Mac base diff 0x%lX%s",
-                            (unsigned) (RAMSize / (1024 * 1024)),
-                            RAMBaseHost, ROMBaseHost, (unsigned long) MEMBaseDiff,
-                            b24Bit ? ", 24-bit layout" : "");
+    CLogger::Get ()->Write (FROM, LogNotice, "Mac memory: %u MB at %p, Mac base diff 0x%lX",
+                            (unsigned) (s_nMacMemorySize / (1024 * 1024)),
+                            RAMBaseHost, (unsigned long) MEMBaseDiff);
+
+    // Nothing reads the layout before the first start sets it, but a block
+    // with no ROM base is a trap for the first thing that does.
+    MacMemoryLayout (false);
     return true;
+}
+
+/*
+ *  Lay the block out for one start, before the ROM is loaded into it.
+ *
+ *  32-bit: RAM at "ramsize", then the ROM, then the scratch area. 24-bit: the
+ *  16 MB a 24-bit Mac addresses (see MAC24_SPACE above), zeroed outside the RAM
+ *  and the ROM: a 32-bit start before it may have left anything there, and a
+ *  24-bit Mac reads an empty slot window as nothing. The 32-bit layout needs no
+ *  clearing: a Mac does not expect its RAM empty, and the ROM is reloaded.
+ */
+void MacMemoryLayout (bool b24Bit)
+{
+#if !DIRECT_ADDRESSING_24BIT
+    if (b24Bit)
+    {
+        CLogger::Get ()->Write (FROM, LogWarning,
+                                "24-bit addressing asked for, but this build leaves it out "
+                                "(OKAPIA_ADDR24=0): starting in 32-bit mode");
+        b24Bit = false;
+    }
+#endif
+
+    RAMSize = s_nRAMSizeWanted;
+    if (b24Bit && RAMSize > MAC24_RAM_MAX)
+    {
+        RAMSize = MAC24_RAM_MAX;
+    }
+    ROMBaseHost = RAMBaseHost + (b24Bit ? MAC24_ROM_BASE : RAMSize);
+    if (b24Bit)
+    {
+        memset (RAMBaseHost + RAMSize, 0, MAC24_ROM_BASE - RAMSize);
+        memset (ROMBaseHost, 0, MAC24_SPACE - MAC24_ROM_BASE);
+    }
+    ScratchMem = ROMBaseHost + ROM_MAX_SIZE + SCRATCH_MEM_SIZE / 2;
+    ROMBaseMac = Host2MacAddr (ROMBaseHost);
 }
 
 /*
