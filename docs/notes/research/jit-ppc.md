@@ -1346,6 +1346,23 @@ What this points to, in the order of the time each costs:
 1. **CR liveness at exits**: drop the CR field a direct exit's target writes before reading it. Scanning the target's
    guest words at translation time is enough; a branch to the block's own start is the commonest case. Then XER.SO
    is read only where a field is really made.
+   - **Done for targets among the block's own words** (2026-11-29, `cr_field_dead_at`):
+     - **How the scan works**: it reads `src_words` from the target along the straight line. It stops, the field
+       live, at a branch, a trap, SheepShaver's opcode or any form it does not know. It stops, the field dead, at a
+       compare, record form, `mtcrf`, `mcrf` or `mcrxr` that writes the whole field.
+     - **Why only the block's own words**: the block's source compare covers them, so a rewrite of the target
+       retranslates the block that relied on it.
+     - **Interrupts**: one taken at such an exit sees a stale field in CR, as the interrupted code never would.
+       The guest resumes at the target, which writes the field before reading it. A lockstep has to mask the field
+       there.
+     - **Measured**: medians of four runs against four in A-B-B-A order on 7.6.1 and 8.6.
+       - Gains: CoreMark +8 % and +9 %, Embench +12 % and +5 %, `cpu_sieve` +23 % and +31 %, `app_adpcm` and
+         `app_jpeg_dec` +15 to +19 %.
+       - All timed tests: +6 % (61 of 75 faster) and +1 %.
+       - Noise: one run against one differs by 8 to 12 % per test, and no slower test is beyond that.
+     - **Why the gain is smaller than the profile's share**: most exits that make a field go to another block's
+       words. Liveness there needs the target's words in the block's source compare, or a mask kept per
+       translated entry and checked at link time; neither is done.
 2. **Unpinned GPRs cached within a block**: the FPR cache's scheme (`d16`–`d31`, written through) for the most-used
    unpinned GPRs of each block. GCC's and MrC's code leans on `r28`–`r31`, which the System profile left out.
 3. **A shorter address check**:

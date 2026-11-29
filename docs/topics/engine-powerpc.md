@@ -213,6 +213,16 @@ setting from `SPVolCtl` — see [Input](input.md).
           4.54× the interpreter (2.0× and 1.9× before), all 8.84× and 9.49× (2026-11-29)
     - [x] FPRs cached in `d16`–`d31` within a block, written through: FP 8.46× and 8.46×, all 8.84× and 9.61×
           (2026-11-29)
+  - [ ] Code quality, in the order the profile after Phase 4 gives
+        ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29)):
+    - [x] CR liveness at exits: an exit to the block's own words that write the lazy field before reading it
+          leaves the field unmade (`PPC_JIT_CRLIVE=0` makes it always). 102 `crlive_` vectors, each of seven wrong
+          rules tried in the scan caught. Medians of four runs against four, 7.6.1 then 8.6: CoreMark +8 % and +9 %,
+          Embench +12 % and +5 %, `cpu_sieve` +23 % and +31 %, `app_adpcm` and `app_jpeg_dec` +15 to +19 %;
+          all timed tests +6 % and +1 %, no test slower beyond the runs' own spread (2026-11-29)
+    - [ ] Unpinned GPRs cached within a block
+    - [ ] A shorter address check
+    - [ ] CTR, LR and XER.CA in registers across a loop
   - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
         difference beyond the run order on 7.6.1 or 8.6. Neither System has Gestalt `ppcf`, so nothing takes a
         vector path, and the default stays a 7400
