@@ -1365,6 +1365,25 @@ What this points to, in the order of the time each costs:
        translated entry and checked at link time; neither is done.
 2. **Unpinned GPRs cached within a block**: the FPR cache's scheme (`d16`–`d31`, written through) for the most-used
    unpinned GPRs of each block. GCC's and MrC's code leans on `r28`–`r31`, which the System profile left out.
+   - **Done (2026-11-29)**, as one register:
+     - **The register**: x29 is the only host register translated code leaves free. `jit_enter` saves it and C
+       calls keep it.
+     - **Why one is enough**: over the sampled blocks of both runs, one register per block removes 40 % of the
+       unpinned loads, two 48 %, six 54 %.
+     - **Which register**: `gslot_choose` scans the block's words before translating them and takes the one read
+       most often.
+     - **When it is loaded**: at the start of the first form that reads it (`gslot_before`), never inside a form,
+       where a branch could skip it.
+     - **Writes**: a result computed into it through `rdst` stays in w29 as well as in the file. Any other write
+       (lmw, an update load into its own base, a handler call) forgets it (`gslot_after`). The file stays the
+       truth, so exits, stubs and handlers need nothing. Every `rdst`/`rput` pair was read to check that the
+       value stored is the one `rdst` gave.
+     - **A first version, read only**, forgot the copy at every write. It took GPR loads from 17 % to 12 % of the
+       samples and gained nothing on the M3: those loads hit the L1 off the critical path, and the wide core hid
+       them. What a loop waits on is a value it writes and reads again, and that went through a store and a load.
+       Keeping results in w29 is what gained: CoreMark +16 % on both Systems.
+     - **Measured**: 8.6 alone, A-B-B-A, four runs each: all timed tests +2 to +3 % (59 of 75 faster).
+     - **On a Pi 4**: the A72 is narrower than the M3, so the loads the read-only copy saved may count there.
 3. **A shorter address check**:
    - Use the guest register as it is, without copying it to `w0`.
    - Keep the guest RAM base in a register: no `mov #0x10000000` per access.

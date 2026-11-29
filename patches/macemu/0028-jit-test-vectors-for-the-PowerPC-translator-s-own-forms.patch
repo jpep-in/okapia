@@ -56,7 +56,7 @@ diff --git a/SheepShaver/jit-test/gen-jit-forms.py b/SheepShaver/jit-test/gen-ji
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/gen-jit-forms.py
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,519 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -539,6 +539,38 @@ new file mode 100644
 +            vec(f"crlive_{name}_cr{cr:x}_xer{xer:x}", words,
 +                f"CR={cr:x} XER={xer:x} GPR7=a5a5a5a5 FPR1=3ff0000000000000 FPR2=4000000000000000")
 +
++# The block's GPR copy (w29): an unpinned base read again and again, written
++# between by each kind of form that can write it (D-form arithmetic, an
++# update load, a load into its own base, lmw, mfspr, a logical form, a record
++# form, a form left to its handler), then read again: a copy kept past the
++# write reads the old base. r31 = 0x10100000 and r20 = 0x10100100 point to
++# words that tell the two bases apart, and 8(r20) to r20 for lmw.
++def lwz(rt, ra, d): return D(32, rt, ra, d)
++def stw(rs, ra, d): return D(36, rs, ra, d)
++SETUP = [addis(31, 0, 0x1010), addis(20, 0, 0x1010), addi(20, 20, 0x100), stw(20, 31, 0), stw(31, 31, 4),
++         stw(31, 20, 0), stw(20, 20, 4), stw(20, 20, 8), stw(20, 20, 12)]
++GSLOT = {
++    "addi":    [lwz(5, 31, 0), lwz(6, 31, 4), addi(31, 31, 4), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "update":  [D(33, 5, 31, 4), lwz(6, 31, 0), lwz(7, 31, 4)],
++    "self":    [lwz(5, 31, 4), lwz(31, 31, 0), lwz(6, 31, 0), lwz(7, 31, 4)],
++    "lmw":     [lwz(5, 31, 0), lwz(6, 31, 4), D(46, 30, 20, 8), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "mfspr":   [mtctr(20), lwz(5, 31, 0), lwz(6, 31, 4), mfctr(31), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "or":      [lwz(5, 31, 0), lwz(6, 31, 4), X(444, 20, 31, 20), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "record":  [lwz(5, 31, 0), lwz(6, 31, 4), rlwinm(31, 20, 0, 0, 31, 1), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "handler": [lwz(5, 31, 0), lwz(6, 31, 4), XO(491, 31, 21, 22, 0, 1), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "add":     [lwz(5, 31, 0), lwz(6, 31, 4), add_(31, 20, 23), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "loop":    [li(3, 4), lwz(5, 31, 0), add_(6, 6, 5), lwz(5, 31, 4), add_(6, 6, 5), addi(31, 31, 4),
++                addi(3, 3, -1), cmpi(0, 3, 0), bc(4, 2, -28)],
++    # A result kept in w29: read in place, in a chain, then by an access
++    "chain":   [add_(21, 31, 31), XO(40, 31, 31, 31), addi(31, 31, 0x7ff0),
++                addis(31, 31, 0x1010), lwz(5, 31, 0x10), add_(31, 31, 31), XO(40, 31, 20, 31), lwz(6, 31, 0)],
++    # An update load into its own base (rD = rA), then an update store, then reads
++    "upd_alias": [lwz(5, 31, 0), D(33, 31, 31, 4), lwz(6, 31, 0), D(37, 20, 31, 8), lwz(7, 31, 0), lwz(8, 31, 4)],
++    "lwzux_alias": [lwz(5, 31, 0), addi(23, 0, 4), X(55, 31, 31, 23), lwz(6, 31, 0), lwz(7, 31, 4)],
++}
++for name, words in GSLOT.items():
++    vec(f"gslot_{name}", SETUP + words, "GPR21=20200200 GPR22=2 GPR23=0")
++
 +print("# The translator's own forms and conventions (gen-jit-forms.py writes this file).")
 +print("# Copyright (C) 2026  Jonathan Pepin")
 +print("# SPDX-License-Identifier: GPL-2.0-or-later")
@@ -548,7 +580,7 @@ diff --git a/SheepShaver/jit-test/vectors/jit-forms.txt b/SheepShaver/jit-test/v
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/jit-forms.txt
-@@ -0,0 +1,33176 @@
+@@ -0,0 +1,33189 @@
 +# The translator's own forms and conventions (gen-jit-forms.py writes this file).
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -33725,3 +33757,16 @@ new file mode 100644
 +crlive_dead_cmpl_cr6_cr12345678_xer80000000|38600000 38630007 2b030032 4198fff8 7ca00026|CR=12345678 XER=80000000 GPR7=a5a5a5a5 FPR1=3ff0000000000000 FPR2=4000000000000000
 +crlive_dead_cmpl_cr6_crffffffff_xer0|38600000 38630007 2b030032 4198fff8 7ca00026|CR=ffffffff XER=0 GPR7=a5a5a5a5 FPR1=3ff0000000000000 FPR2=4000000000000000
 +crlive_dead_cmpl_cr6_crffffffff_xer80000000|38600000 38630007 2b030032 4198fff8 7ca00026|CR=ffffffff XER=80000000 GPR7=a5a5a5a5 FPR1=3ff0000000000000 FPR2=4000000000000000
++gslot_addi|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 3bff0004 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_update|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 84bf0004 80df0000 80ff0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_self|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0004 83ff0000 80df0000 80ff0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_lmw|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 bbd40008 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_mfspr|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 7e8903a6 80bf0000 80df0004 7fe902a6 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_or|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 7e9fa378 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_record|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 569f003f 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_handler|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 7ff5b7d6 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_add|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 80df0004 7ff4ba14 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_loop|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 38600004 80bf0000 7cc62a14 80bf0004 7cc62a14 3bff0004 3863ffff 2c030000 4082ffe4|GPR21=20200200 GPR22=2 GPR23=0
++gslot_chain|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 7ebffa14 7ffff850 3bff7ff0 3fff1010 80bf0010 7ffffa14 7ff4f850 80df0000|GPR21=20200200 GPR22=2 GPR23=0
++gslot_upd_alias|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 87ff0004 80df0000 969f0008 80ff0000 811f0004|GPR21=20200200 GPR22=2 GPR23=0
++gslot_lwzux_alias|3fe01010 3e801010 3a940100 929f0000 93ff0004 93f40000 92940004 92940008 9294000c 80bf0000 3ae00004 7fffb86e 80df0000 80ff0004|GPR21=20200200 GPR22=2 GPR23=0

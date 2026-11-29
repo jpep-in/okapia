@@ -909,7 +909,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,90 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -976,7 +976,7 @@ new file mode 100644
 +`--stream int 1 2000` and `--stream fp 1 2000` digests with the interpreter's.
 +`PPC_JIT=0` runs it interpreted; the translator's switches (`PPC_JIT_BLOCK=n`,
 +`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`,
-+`PPC_JIT_FP=0`, `PPC_JIT_CRLIVE=0`)
++`PPC_JIT_FP=0`, `PPC_JIT_CRLIVE=0`, `PPC_JIT_GCACHE=0`)
 +are read from the environment, so `PPC_JIT_BLOCK=1 ./compare.py` reruns
 +everything one instruction per block.
 +
@@ -986,6 +986,12 @@ new file mode 100644
 +compare or record form of another field), each seen through mfcr. Each wrong
 +rule tried in the scan (one of these read as nothing, or any compare, mtcrf
 +or record form taken as this field's write) makes some of them differ.
++
++The `gslot_` vectors hold the block's copy of an unpinned GPR in w29: a base
++read again and again and written between by each kind of form that can write
++it, then read again. A copy kept past any one of those writes makes one of
++them differ. lmw's write and the rule that forgets the copy after a handler
++call back each other up there: only both removed show.
 +
 +Its test modes run the same way: `PPC_JIT_PARANOID=1` compares every block
 +the loop enters with its source and logs code changed with no invalidation;
