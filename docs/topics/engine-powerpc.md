@@ -213,6 +213,11 @@ setting from `SPVolCtl` — see [Input](input.md).
           4.54× the interpreter (2.0× and 1.9× before), all 8.84× and 9.49× (2026-11-29)
     - [x] FPRs cached in `d16`–`d31` within a block, written through: FP 8.46× and 8.46×, all 8.84× and 9.61×
           (2026-11-29)
+  - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
+        difference beyond the run order on 7.6.1 or 8.6. Neither System has Gestalt `ppcf`, so nothing takes a
+        vector path, and the default stays a 7400
+        ([reading](../notes/research/jit-ppc.md#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter),
+        2026-11-29)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
