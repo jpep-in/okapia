@@ -1261,6 +1261,20 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   `fp_matrix` 4.10× and 3.83× (2.6×, 2.5×), `fp_whet` 2.74× and 2.82× (1.14×, 1.21×), `app_raytrace` 9.15× and
   9.35× (1.58×, 1.66×), `app_jpeg_enc` 5.0× and 5.2× (2.4×); applications 9.6× and 9.3×, all 8.84× and 9.49×; the
   integer families unchanged within the noise.
+- **The FPR cache.** Unpinned FPRs cost a store and a load between two dependent forms: eight `fmadd` in a chain,
+  64 M times, took 0.28 s, as long as one `fmadd` a block with its operands loaded (bound by the store-to-load path).
+  Within a block an FPR read or written now stays in one of `d16`–`d31` (round robin, the operands a form still reads
+  never given away), written through to the file, which stays the truth at exits, handler calls and stubs, so none
+  needs anything; the chain takes 0.10 s. A handler call forgets the cache (C clobbers `d16`–`d31`); `STUB_FP` and
+  `STUB_HANDLER` keep it in a static area around their call (not on the stack: a handler that leaves exits from inside
+  `handler_thunk`, which knows only its own frame — the first version pushed them and crashed the FP stream there);
+  `STUB_FP` reloads FRT's register from what the handler wrote. The cold access keeps them only for a block holding
+  some (`mem_cold_fp_thunk`): saving them always measured Toolbox 9 % and 12 % slower (Low Memory makes the cold path hot there), the split
+  thunk back within 2 % of Phase 3's end.
+  `POISON=scratch` fills `d16`–`d31` at entries, handler returns and in the cold thunk, so that a mutant not saving
+  them around `STUB_HANDLER` or the cold access fails; six mutants, each caught (3 to 17 vectors). FP 4.65× → 8.46×
+  (7.6.1) and 4.54× → 8.46× (8.6): `fp_fft` 11.2× and 11.1×, `fp_matrix` 6.5× and 6.5×, `fp_whet` 8.4× and 8.4×,
+  `app_raytrace` 10.0× and 10.2×, `app_jpeg_enc` 6.2× and 6.8×; all 8.84× and 9.61×.
 
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
