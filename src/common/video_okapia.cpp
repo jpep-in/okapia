@@ -35,7 +35,13 @@
 // The guest's frame buffer. Allocated from the heap, once for the life of the
 // board and at the largest mode offered, so a mode change never allocates and a
 // restart never takes a second one.
-static uint8 *s_pMacPixels;
+static uint8 *s_pMacPixels;     // the frame buffer of this start
+static uint8 *s_pHeapPixels;    // the 32-bit one, on the heap for the life of the board
+
+// A 24-bit start (main_okapia.cpp) puts the frame buffer in slot E's window,
+// inside the 16 MB the Mac addresses, and offers only the modes that fit 1 MB.
+static const uint32 MAC24_FRAME_BASE = 0x00E00000;
+static const uint32 MAC24_FRAME_MAX  = 0x00100000;
 static uint32 s_nMacBufferSize;
 
 // video.h has DepthModeForPixelDepth but no inverse; this is the one we need.
@@ -177,7 +183,8 @@ bool VideoInit (bool classic)
                                               &nWantW, &nWantH);
 
     vector<video_mode> modes;
-    VideoScreenEnumerate (Sizes, nSizes, VIDEO_SCREEN_BUFFER, AddMode, &modes);
+    VideoScreenEnumerate (Sizes, nSizes, TwentyFourBitAddressing ? MAC24_FRAME_MAX : VIDEO_SCREEN_BUFFER,
+                          AddMode, &modes);
     if (modes.empty ())
     {
         CLogger::Get ()->Write (FROM, LogError, "No Mac mode fits this output");
@@ -194,10 +201,18 @@ bool VideoInit (bool classic)
     }
 
     // Once for the life of the board, like the shadow: a restart from Mac OS
-    // comes back through here.
-    if (s_pMacPixels == 0)
+    // comes back through here, in either addressing mode.
+    if (TwentyFourBitAddressing)
     {
-        s_pMacPixels = (uint8 *) CMemorySystem::HeapAllocate (s_nMacBufferSize, HEAP_ANY);
+        s_pMacPixels = RAMBaseHost + MAC24_FRAME_BASE;
+    }
+    else
+    {
+        if (s_pHeapPixels == 0)
+        {
+            s_pHeapPixels = (uint8 *) CMemorySystem::HeapAllocate (s_nMacBufferSize, HEAP_ANY);
+        }
+        s_pMacPixels = s_pHeapPixels;
         if (s_pMacPixels == 0)
         {
             CLogger::Get ()->Write (FROM, LogError, "Cannot allocate the Mac frame buffer");

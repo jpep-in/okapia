@@ -224,6 +224,9 @@ applied is skipped.
 | macemu `0013` fpu: the 68K softfloat from Previous and WinUAE | `fpu/softfloat/`, unchanged in its results; include paths, two undefined behaviours, a 128-bit `mul64To128()`, and the fast path of `softfloat_fast.h` in front of add, sub and mul ([Decisions](../project/decisions.md#fpu-the-68881-in-80-bit-softfloat)) |
 | macemu `0014` fpu: a 68881 core on the 68K softfloat | `fpu_softfloat.cpp`, from `fpu_mpfr.cpp`; the default FPU |
 | macemu `0015` configure: offer the softfloat FPU core | `--enable-fpe=softfloat` upstream; Okapia's Makefile does not use it |
+| macemu `0034` uae_cpu_2021: direct addressing that ignores the high byte | `DIRECT_ADDRESSING_24BIT`: every accessor ANDs the guest address with `MEMAddrMask` (`0x00ffffff` in 24-bit mode) before adding `MEMBaseDiff`, through a wrapper of `do_get_real_address()` so that `0007` stays as it is; one AND per access: 29 KB of image, +0.5 % on OkapiaBench on the desktop, within noise ([System 6 in 24-bit](../notes/research/system6-24bit.md)) |
+| macemu `0035` main: a 32-bit clean ROM may start in 24-bit mode | the `addressing24` preference, honoured when the port puts at most 8 MB of RAM and the ROM at `$800000`; XPRAM `$8A` reads give the session's mode; `PATCH_BOOT_GLOBS` no longer forces the 32-bit start mode (bit 0 of `sgMMFlags`, commented "No MMU") |
+| macemu `0036` rom_patches: a 24-bit start with no MMU | InitMMUGlobals found by pattern: `MMU32bit` starts false32b and "No MMU" gets a swap that always answers 24-bit; without it System 6's Finder stops on "Finder is older version" |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 

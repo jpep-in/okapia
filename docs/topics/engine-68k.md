@@ -52,6 +52,18 @@ redirected to scratch memory by the ROM patches — **except the ASC's** (`rom_p
 address only if this is not the ASC base"), so a guest write to the sound chip's address lands at its Mac
 address plus `MEMBaseDiff` — on a 4 GB Pi 4, in the Pi's own RAM.
 
+**24-bit mode** (`addressing24`, System 6; `patches/macemu/0034`-`0036`, built in unless `OKAPIA_ADDR24=0`): the
+Mac sees 16 MB, RAM from 0 (8 MB at most), the ROM at `$800000`, the frame buffer in slot E's window at
+`$E00000` (modes up to 1 MB), I/O from `$F00000`. Every accessor ANDs the guest address with `MEMAddrMask`
+(`0x00ffffff`, all ones in 32-bit mode) before adding `MEMBaseDiff`, so every guest address, flags in its high
+byte or not, lands in those 16 MB of the block, which `MacMemoryAllocate()` zeroes. The block is still claimed
+at `ramsize`, since a later 32-bit start must find it whole. The translator stays off: it adds `MEMBaseDiff` to
+an address as it stands. Cost of the mask, compiled in for both modes: 29 KB of image (3,299 KB against 3,270 KB on
+QEMU) and +0.5 % on OkapiaBench 7.5.5 on the desktop (all 101 checks equal), not yet measured on a Pi. The ROM
+patches make it a 24-bit start with no MMU (`MMU32bit` false, a
+`_SwapMMUMode` that always answers 24-bit) — without that System 6's Finder stops on "Finder is older version"
+([study](../notes/research/system6-24bit.md#the-finder-blocker-and-its-fix)).
+
 ### ROM
 
 Basilisk accepts a ROM only if the big-endian word at offset 8 is `0x067C`, the 32-bit-clean marker required
@@ -227,7 +239,10 @@ clock, so it counts visits times a quantum (about 500 k/s whatever the Macintosh
       tail-call dispatch — see the [study](../notes/research/bottlenecks.md)
 - [ ] Understand the System 7.1 crash with odd sound from the jack (2026-09-14): a stray guest write through
       the unredirected ASC address is the leading hypothesis, unconfirmed
-- [ ] System 6 in 24-bit mode as a third engine configuration — see the [study](../notes/research/system6-24bit.md)
+- [x] System 6 in 24-bit mode in this engine, same ROM (2026-11-29): `addressing24`, the mask and the 24-bit
+      start with no MMU; 6.0.8 to the Finder on the desktop and under QEMU
+- [ ] System 6 chosen from the volume (`zsys|ZSYS` + `boot` + `vers`), host page aliases to make the mask free,
+      a third engine for the 68000 compacts — see the [study](../notes/research/system6-24bit.md#plan)
 - [ ] Automatic ROM selection, as `modelid` is automatic
 - [ ] 68k JIT of `macemu-jit` — experimental behind `OKAPIA_JIT=1`; boots System 7.1 under QEMU, at best parity
       with the interpreter on a Pi 4. Superseded by the translator below, kept for reference

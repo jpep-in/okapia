@@ -10,6 +10,7 @@
  *   - mutexes map to Circle spinlocks; there are no pthreads here
  *   - alerts go to the serial log; there is no user to show a dialog to
  *   - no signal handling, no VOSF, no JIT
+ *   - a 24-bit start ("addressing24", System 6): 8 MB of RAM, the ROM at $800000
  *
  * Copyright (C) 1997-2008 Christian Bauer et al.
  * Copyright (C) 2026  Jonathan Pepin
@@ -22,6 +23,7 @@
 #include "okapia_card.h"
 #include "mac_ram_okapia.h"
 #include <stdio.h>
+#include <string.h>
 
 #include "cpu_emulation.h"
 #include "main.h"
@@ -44,6 +46,17 @@
 
 const uint32 ROM_MAX_SIZE     = 1024 * 1024;
 const uint32 SCRATCH_MEM_SIZE = 64 * 1024;
+
+/*
+ * A 24-bit Mac (addressing24, built with DIRECT_ADDRESSING_24BIT) sees 16 MB:
+ * RAM from 0, 8 MB at most; the ROM's window at $800000; slot windows from
+ * $900000 to $EFFFFF, where the frame buffer takes slot E's (video_okapia.cpp);
+ * I/O from $F00000. The core ignores the high byte, so every guest address
+ * lands in those 16 MB of the block, which are zeroed: an empty slot reads 0.
+ */
+const uint32 MAC24_RAM_MAX  = 0x00800000;
+const uint32 MAC24_ROM_BASE = 0x00800000;
+const uint32 MAC24_SPACE    = 0x01000000;
 
 /*
  * RAMBaseHost, RAMSize, ROMBaseHost, ROMSize, RAMBaseMac, ROMBaseMac and
@@ -147,6 +160,22 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     // a second quarter-gigabyte is not there to be had (mac_ram_okapia.h).
     s_nMacMemorySize = RAMSize + OKAPIA_MAC_BLOCK_OVERHEAD;
 
+    // A 24-bit start shows the Mac 8 MB at most, but claims the block at the
+    // preference's size all the same: a later start in 32-bit mode must find
+    // it whole, and MacRamClaim() cannot grow a block.
+    bool b24Bit = false;
+#if DIRECT_ADDRESSING_24BIT
+    b24Bit = PrefsFindBool ("addressing24");
+    if (b24Bit && RAMSize > MAC24_RAM_MAX)
+    {
+        RAMSize = MAC24_RAM_MAX;
+    }
+    if (b24Bit && s_nMacMemorySize < MAC24_SPACE)
+    {
+        s_nMacMemorySize = MAC24_SPACE;
+    }
+#endif
+
     s_pMacMemory = (uint8 *) MacRamClaim (s_nMacMemorySize);
     if (s_pMacMemory == 0)
     {
@@ -154,7 +183,13 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     }
 
     RAMBaseHost = s_pMacMemory;
-    ROMBaseHost = RAMBaseHost + RAMSize;
+    ROMBaseHost = RAMBaseHost + (b24Bit ? MAC24_ROM_BASE : RAMSize);
+    if (b24Bit)
+    {
+        // Between the RAM and the ROM, and everything above the ROM: zero.
+        memset (RAMBaseHost + RAMSize, 0, MAC24_ROM_BASE - RAMSize);
+        memset (ROMBaseHost, 0, MAC24_SPACE - MAC24_ROM_BASE);
+    }
 #if DIRECT_ADDRESSING_GUARD
     // Everything the Macintosh may legitimately touch is inside this block, so
     // its size is the whole of the rule. Set here rather than in a trace file
@@ -175,9 +210,10 @@ bool MacMemoryAllocate (uint32 nRAMSize)
 #endif
 
     CLogger::Get ()->Write (FROM, LogNotice,
-                            "Mac memory: %u MB RAM at %p, ROM at %p, Mac base diff 0x%lX",
+                            "Mac memory: %u MB RAM at %p, ROM at %p, Mac base diff 0x%lX%s",
                             (unsigned) (RAMSize / (1024 * 1024)),
-                            RAMBaseHost, ROMBaseHost, (unsigned long) MEMBaseDiff);
+                            RAMBaseHost, ROMBaseHost, (unsigned long) MEMBaseDiff,
+                            b24Bit ? ", 24-bit layout" : "");
     return true;
 }
 

@@ -1,0 +1,103 @@
+main: a 32-bit clean ROM may start in 24-bit mode
+
+A IIci starts System 6 in 24-bit mode: its ROM is 32-bit clean, which
+says that the ROM's own code keeps nothing in the high byte, not that it
+cannot run with the high byte ignored. Basilisk II decides the mode from
+the ROM version alone and gives a $067C ROM 32-bit mode, so System 6
+stops on "System 6.0.8 does not work with 32-bit addressing", and its
+24-bit button never takes: XPRAM $8A reads always answer 32-bit.
+
+A new preference, addressing24 (off by default), starts a 32-bit clean
+ROM in 24-bit mode in a build whose core ignores the high byte
+(DIRECT_ADDRESSING_24BIT, the previous patch). The port must lay the
+Mac out as a 24-bit Mac sees it: at most 8 MB of RAM and the ROM at
+$800000, its 24-bit window; otherwise the start falls back to 32-bit
+mode with a warning. In 24-bit mode, XPRAM $8A reads give the session's
+mode in both read paths, and PATCH_BOOT_GLOBS stops forcing the 32-bit
+start mode: bit 0 of sgMMFlags, written beside sgTypeMMU at -26 and
+commented "No MMU". 32-bit starts are unchanged.
+
+diff --git a/BasiliskII/src/prefs_items.cpp b/BasiliskII/src/prefs_items.cpp
+--- a/BasiliskII/src/prefs_items.cpp
++++ b/BasiliskII/src/prefs_items.cpp
+@@ -56,6 +56,7 @@
+ 	{"modelid", TYPE_INT32, false,    "Mac Model ID (Gestalt Model ID minus 6)"},
+ 	{"cpu", TYPE_INT32, false,        "CPU type (0 = 68000, 1 = 68010 etc.)"},
+ 	{"fpu", TYPE_BOOLEAN, false,      "enable FPU emulation"},
++	{"addressing24", TYPE_BOOLEAN, false, "start a 32-bit clean ROM in 24-bit mode, as System 6 needs"},
+ 	{"nocdrom", TYPE_BOOLEAN, false,  "don't install CD-ROM driver"},
+ 	{"nosound", TYPE_BOOLEAN, false,  "don't enable sound output"},
+ 	{"noclipconversion", TYPE_BOOLEAN, false, "don't convert clipboard contents"},
+@@ -109,6 +110,7 @@
+ 	PrefsAddInt32("cpu", 3);		// 68030
+ 	PrefsAddInt32("displaycolordepth", 0);
+ 	PrefsAddBool("fpu", false);
++	PrefsAddBool("addressing24", false);
+ 	PrefsAddBool("nocdrom", false);
+ 	PrefsAddBool("nosound", false);
+ 	PrefsAddBool("noclipconversion", false);
+diff --git a/BasiliskII/src/main.cpp b/BasiliskII/src/main.cpp
+--- a/BasiliskII/src/main.cpp
++++ b/BasiliskII/src/main.cpp
+@@ -94,6 +94,20 @@
+ 			FPUType = PrefsFindBool("fpu") ? 1 : 0;
+ 			if (CPUType == 4) FPUType = 1;	// 68040 always with FPU
+ 			TwentyFourBitAddressing = false;
++#if DIRECT_ADDRESSING_24BIT
++			// A 32-bit clean ROM also starts in 24-bit mode, as a IIci does under System 6. The core ignores
++			// the high byte of every address; the 16 MB a 24-bit Mac sees must hold the RAM, at most 8 MB,
++			// and the ROM at $800000, its 24-bit window.
++			if (PrefsFindBool("addressing24")) {
++				if (RAMSize <= 0x00800000 && ROMBaseMac == 0x00800000)
++					TwentyFourBitAddressing = true;
++				else
++					WarningAlert("24-bit addressing needs at most 8 MB of RAM and the ROM at $800000: starting in 32-bit mode.");
++			}
++			MEMAddrMask = TwentyFourBitAddressing ? 0x00ffffff : 0xffffffff;
++			if (TwentyFourBitAddressing && PrefsFindBool("jit"))
++				printf("68k translator left off: it adds MEMBaseDiff to an address as it stands\n");
++#endif
+ 			break;
+ 	}
+ 	CPUIs68060 = false;
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -132,7 +132,10 @@
+ 								r->d[2] &= 0xf8;
+ 							break;
+ 						case 0x8a:
+-							r->d[2] |= 0x05;	// 32bit mode is always enabled
++							if (TwentyFourBitAddressing)
++								r->d[2] &= ~0x1f;	// 24-bit start, 24-bit heaps, no mixed mode, no high system heap
++							else
++								r->d[2] |= 0x05;	// 32bit mode is always enabled
+ 							break;
+ 						case 0xe0:				// Disable LocalTalk (use EtherTalk instead)
+ 							if (localtalk)
+@@ -193,14 +196,22 @@
+ 
+ 		case M68K_EMUL_OP_READ_XPRAM2:		// Read from XPRAM (ROM15)
+ 			D(bug("Read XPRAM %02lx\n", r->d[0]));
+-			r->d[0] = XPRAM[r->d[0] & 0xff];
++			if ((r->d[0] & 0xff) == 0x8a && TwentyFourBitAddressing)
++				r->d[0] = XPRAM[0x8a] & ~0x1f;	// the session's 24-bit start, as in CLKNOMEM
++			else
++				r->d[0] = XPRAM[r->d[0] & 0xff];
+ 			break;
+ 
+ 		case M68K_EMUL_OP_PATCH_BOOT_GLOBS:	// Patch BootGlobs at startup
+ 			D(bug("Patch BootGlobs\n"));
+ 			WriteMacInt32(r->a[4] - 20, RAMBaseMac + RAMSize);			// MemTop
+-			WriteMacInt8(r->a[4] - 26, 0);								// No MMU
+-			WriteMacInt8(r->a[4] - 25, ReadMacInt8(r->a[4] - 25) | 1);	// No MMU
++			WriteMacInt8(r->a[4] - 26, 0);								// No MMU (sgTypeMMU)
++			// sgMMFlags: bit 0 is the start mode. 32-bit makes InitMMUGlobals install Swap32Only, a valid
++			// _SwapMMUMode for an MMU-less 32-bit start; a 24-bit start keeps it clear (see rom_patches.cpp)
++			if (TwentyFourBitAddressing)
++				WriteMacInt8(r->a[4] - 25, ReadMacInt8(r->a[4] - 25) & ~1);
++			else
++				WriteMacInt8(r->a[4] - 25, ReadMacInt8(r->a[4] - 25) | 1);
+ 			r->a[6] = RAMBaseMac + RAMSize;
+ 			break;
+ 

@@ -1,0 +1,52 @@
+rom_patches: a 24-bit start with no MMU
+
+InitMMUGlobals sets MMU32bit ($0CB2) to true32b, then installs
+Swap32Only (moveq #1,d0; rts) when the boot globals ask for a 32-bit
+start, or a swap routine chosen by MMU type: for "No MMU", a bare rts.
+Basilisk patches InitMMU to "No MMU" and, until the previous patch,
+always asked for a 32-bit start. In 24-bit mode System 6 then finds a
+machine in 32-bit mode, and its Finder stops on "Finder is older
+version" (this Finder is too old for 32-bit mode) without taking
+another event.
+
+For a 24-bit start, MMU32bit starts at false32b, Swap32Only becomes a
+swap that always answers 24-bit, and the swap table's "No MMU" entry
+points to it: a caller asking for 32-bit mode stays in the only map
+there is. The code is found by pattern around the start-mode test of
+InitMMUGlobals, at the same place relative to it in the IIci ROM
+(368CADFE, $4B12-$4B40) and the Quadra 650's (F1ACAD13, $3E14-$3E42).
+With it, System 6.0.8 runs to Special > Shut Down on both.
+
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -1129,6 +1129,29 @@
+ 	*wp++ = htons(0x7000);			// moveq #0,d0
+ 	*wp = htons(M68K_NOP);
+ 
++	// A 24-bit start with no MMU. InitMMUGlobals sets MMU32bit ($0CB2) to true32b, then installs Swap32Only
++	// when the boot globals ask for a 32-bit start, or else picks a swap routine by MMU type: an rts for
++	// "No MMU". Left so, System 6 finds a machine in 32-bit mode and its Finder stops on "Finder is older
++	// version". So MMU32bit starts false32b, and "No MMU" gets Swap32Only turned into a swap that always
++	// answers 24-bit: a caller asking for 32-bit stays in the only map there is.
++	if (TwentyFourBitAddressing) {
++		static const uint8 start_mode_dat[] = {0x08, 0x29, 0x00, 0x00, 0xff, 0xe7, 0x67, 0x06, 0x41, 0xfa};	// btst #0,sgMMFlags(a1); beq.s; lea Swap32Only(pc),a0
++		static const uint8 swap_table_dat[] = {0x30, 0x3b, 0x02, 0x0c};		// move.w swaps(pc,d0.w*2),d0
++		static const uint8 mmu32bit_dat[] = {0x11, 0xfc, 0x00, 0x01, 0x0c, 0xb2};	// move.b #true32b,MMU32bit
++		uint32 start_mode = find_rom_data(0x2000, 0x10000, start_mode_dat, sizeof(start_mode_dat));
++		uint32 swap_table = start_mode ? find_rom_data(start_mode, start_mode + 0x40, swap_table_dat, sizeof(swap_table_dat)) : 0;
++		uint32 mmu32bit = start_mode ? find_rom_data(start_mode - 0x40, start_mode, mmu32bit_dat, sizeof(mmu32bit_dat)) : 0;
++		uint32 swap32_only = start_mode ? start_mode + 10 + (int16)ntohs(*(uint16 *)(ROMBaseHost + start_mode + 10)) : 0;
++		if (swap_table && mmu32bit && swap32_only < ROMSize && ntohs(*(uint16 *)(ROMBaseHost + swap32_only)) == 0x7001) {
++			uint32 no_mmu_entry = swap_table + 2 + 0x0c;
++			*(uint16 *)(ROMBaseHost + swap32_only) = htons(0x7000);							// moveq #false32b,d0
++			*(uint16 *)(ROMBaseHost + no_mmu_entry) = htons((uint16)(swap32_only - no_mmu_entry));	// No MMU: that swap
++			ROMBaseHost[mmu32bit + 3] = 0;													// MMU32bit starts false32b
++			D(bug("24-bit MMU globals: InitMMUGlobals %08lx, swap %08lx\n", mmu32bit, swap32_only));
++		} else
++			printf("WARNING: InitMMUGlobals not found, System 6 may think it runs in 32-bit mode\n");
++	}
++
+ 	// Patch InitMMU (no RBV present)
+ 	static const uint8 init_mmu2_dat[] = {0x08, 0x06, 0x00, 0x0d, 0x67};
+ 	if (ROMSize <= 0x80000) {

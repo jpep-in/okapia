@@ -46,6 +46,7 @@ tests/host/check_platform.tmp
 tests/host/check_blit
 tests/host/check_quickdraw
 tests/host/check_encoding
+tests/host/check_addressing24
 tests/host/check_net
 tests/host/check_clock
 tests/host/check_fpu
