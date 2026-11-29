@@ -595,6 +595,12 @@ M4's binary, `63dec63c…`) equal those of the run before the fixes, all 96.
   file and refused a good run ("exited with code 3 before END"); the file is now read once more after the exit.
 - **Two runs set to 0:60 and 0:480 once differed by exactly 8×** under QEMU; the guest clock was not at fault (Mac Ticks
   30,894 for ~30,600 expected at 519 s). Reproduce before investigating.
+- **Two Systems run side by side bias each other**: runs that put 7.6.1 and 8.6 in
+  parallel showed 8.6 5 % slower with a change that 8.6, measured alone in the same order, ran 2 % faster (CoreMark
+  +16 % either way). The shorter 8.6 runs drift against the longer 7.6.1 ones, so A and B do not meet the same
+  neighbour. A small difference is measured one System at a time, in A-B-B-A order. On a desktop that also runs
+  endpoint security, two runs of one binary differ by up to 30 % per test; the best of four per test is steadier
+  than the median, provided both sides have as many runs (2026-11-29).
 - **Never tune headless and trust it windowed**: a QEMU window changes frame buffer costs by an order of magnitude
   ([Display](../topics/display.md)).
 

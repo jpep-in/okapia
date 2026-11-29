@@ -415,7 +415,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3203 @@
+@@ -0,0 +1,3383 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -537,6 +537,7 @@ new file mode 100644
 +	bool light;				// PPC_JIT_LIGHT=0: every handler call stores and reloads every pinned GPR
 +	bool fp;				// PPC_JIT_FP=0: every FP arithmetic, compare and FPSCR form through its handler
 +	bool crlive;			// PPC_JIT_CRLIVE=0: every exit makes its lazy CR field, whatever the target does with it
++	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
 +	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
 +	unsigned n_decline;
 +	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
@@ -613,6 +614,7 @@ new file mode 100644
 +	X_SIZE = 21,		// gGuestSize
 +	W_CR = 22,			// the condition register, packed as kpx keeps it
 +	W_BUDGET = 23,		// backward transfers left before the loop gets control
++	W_GSLOT = 29,		// a copy of one unpinned GPR, within a block (cx.gslot)
 +	IP0 = 16, IP1 = 17,	// scratch, never live across an instruction
 +	XZR = 31, SP = 31,
 +};
@@ -877,6 +879,7 @@ new file mode 100644
 +		MOV_ximm(IP0, ((uint64)POISON_WORD << 32) | POISON_WORD);
 +		for (int r = 1; r <= 4; r++)
 +			MOV_xx(r, IP0);
++		MOV_xx(W_GSLOT, IP0);					// the block's GPR copy holds nothing here either
 +		for (int v = 16; v < 32; v++)
 +			emit(0x9e670000 | (IP0 << 5) | v);	// FMOV dv, x16: the FPR cache holds nothing here
 +		MOV_xx(IP1, IP0);
@@ -1221,6 +1224,7 @@ new file mode 100644
 +	unsigned long entries, flushes, invalidations, inval_hits, links;
 +	unsigned long inval_all, marks, kept, retranslated, in_place, unannounced;
 +	unsigned long cr_dead;			// exits that left a dead CR field unmade
++	unsigned long gslot_blocks, gslot_loads;	// blocks with a GPR copy in w29, and the loads of it emitted
 +} stats;
 +
 +/*
@@ -1375,6 +1379,10 @@ new file mode 100644
 +	int8 fpr_host[32];		// FPR -> the host register d16-d31 holding it in this block, or -1
 +	int8 host_fpr[16];		// d16 + i -> the FPR it holds, or -1
 +	uint8 fpr_victim;		// the next host register to give away
++	int gslot;				// the unpinned GPR this block keeps a copy of in w29, or -1
++	bool gslot_live;		// w29 holds it here
++	bool gslot_wrote;		// the form being translated computed it into w29 (rdst)
++	unsigned calls;			// handler calls emitted so far in the block
 +} cx;
 +
 +stub_t *add_stub(int kind, uint32 *branch, bool tbz)
@@ -1386,6 +1394,8 @@ new file mode 100644
 +	t->back = NULL;
 +	t->target = 0;
 +	t->from = cx.pc;
++	if (kind == STUB_HANDLER || kind == STUB_FP)
++		cx.calls++;							// the block's GPR copy is forgotten after the form
 +	t->lazy = cx.lazy;
 +	t->lazy_unsigned = cx.lazy_unsigned;
 +	t->fprf = cx.fprf;
@@ -1635,10 +1645,164 @@ new file mode 100644
 +{
 +	if (host_of[r] >= 0)
 +		return host_of[r];
++	if (r == cx.gslot && cx.gslot_live)
++		return W_GSLOT;
 +	LDR_wi(tmp, X_REGS, gpr_off(r));
 +	return tmp;
 +}
-+inline int rdst(int r, int tmp) { return host_of[r] >= 0 ? host_of[r] : tmp; }
++
++/*
++ *  The block's GPR copy. The pinned sixteen are the System's; an application's
++ *  code leans on others (GCC's r31, r30, r28 as bases), loaded from the
++ *  register file at every use. A block keeps one of them in w29, the one its
++ *  words read most (gslot_choose, before translation): w29 holds a copy of
++ *  the file's word, loaded at the start of the first form that reads it, so
++ *  that no path inside a form can skip the load. A form that computes the
++ *  register as its result computes it into w29 (rdst) and the copy stays,
++ *  so a value written and read again does not go through memory: that store
++ *  then load is what lies on a loop's critical path. Any other write (lmw, a
++ *  second result, a handler call) forgets the copy. The file stays the truth:
++ *  every write still goes there, so exits, stubs and handlers need nothing.
++ *  x29 is saved by jit_enter and kept by C calls.
++ */
++// The GPRs a form may read and write (masks); false when it is not known, or
++// calls out (a handler, SheepShaver's opcode, sc): then anything may be written
++bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
++{
++	const int opcd = op >> 26, d = (op >> 21) & 31, a = (op >> 16) & 31, b = (op >> 11) & 31;
++	const uint32 D = 1u << d, A = 1u << a, B = 1u << b, A0 = a ? A : 0;
++	rd_mask = wr_mask = 0;
++	switch (opcd) {
++	case 14: case 15: rd_mask = A0; wr_mask = D; return true;			// addi addis
++	case 7: case 8: case 12: case 13: rd_mask = A; wr_mask = D; return true;
++	case 10: case 11: rd_mask = A; return true;
++	case 24: case 25: case 26: case 27: case 28: case 29: rd_mask = D; wr_mask = A; return true;
++	case 20: rd_mask = D | A; wr_mask = A; return true;
++	case 21: rd_mask = D; wr_mask = A; return true;
++	case 23: rd_mask = D | B; wr_mask = A; return true;
++	case 32: case 34: case 40: case 42: rd_mask = A0; wr_mask = D; return true;
++	case 33: case 35: case 41: case 43: rd_mask = A; wr_mask = D | A; return true;
++	case 36: case 38: case 44: rd_mask = D | A0; return true;
++	case 37: case 39: case 45: rd_mask = D | A; wr_mask = A; return true;
++	case 46: rd_mask = A0; wr_mask = ~0u << d; return true;				// lmw
++	case 47: rd_mask = (~0u << d) | A0; return true;					// stmw
++	case 48: case 50: case 52: case 54: rd_mask = A0; return true;
++	case 49: case 51: case 53: case 55: rd_mask = A; wr_mask = A; return true;
++	case 16: case 18: return true;										// bc, b
++	case 19: {
++		const int xo = (op >> 1) & 0x3ff;
++		return xo == 16 || xo == 528 || xo == 0 || xo == 150 || xo == 33 || xo == 129 || xo == 193 ||
++			xo == 225 || xo == 257 || xo == 289 || xo == 417 || xo == 449;
++	}
++	case 59: case 63: return true;
++	case 31: {
++		const int xo = (op >> 1) & 0x3ff, xo9 = xo & 0x1ff;
++		switch (xo) {
++		case 0: case 32: rd_mask = A | B; return true;
++		case 28: case 60: case 124: case 284: case 316: case 412: case 444: case 476:
++		case 24: case 536: case 792: rd_mask = D | B; wr_mask = A; return true;
++		case 824: case 26: case 922: case 954: rd_mask = D; wr_mask = A; return true;
++		case 23: case 87: case 279: case 343: case 534: case 20: case 790: rd_mask = A0 | B; wr_mask = D; return true;
++		case 55: case 119: case 311: case 375: rd_mask = A | B; wr_mask = D | A; return true;
++		case 151: case 215: case 407: case 662: case 150: case 918: rd_mask = D | B | A0; return true;
++		case 183: case 247: case 439: rd_mask = D | A | B; wr_mask = A; return true;
++		case 86: case 54: case 278: case 246: case 1014: case 982: case 470: rd_mask = A0 | B; return true;
++		case 598: case 854: return true;								// sync, eieio
++		case 339: case 19: case 371: wr_mask = D; return true;			// mfspr mfcr mftb
++		case 467: case 144: rd_mask = D; return true;					// mtspr mtcrf
++		case 512: return true;											// mcrxr
++		}
++		switch (xo9) {
++		case 8: case 10: case 11: case 40: case 75: case 136: case 138: case 235: case 459: case 491: case 266:
++			rd_mask = A | B; wr_mask = D; return true;
++		case 104: case 200: case 202: case 232: case 234:
++			rd_mask = A; wr_mask = D; return true;
++		}
++		return false;
++	}
++	}
++	return false;
++}
++// Which unpinned GPR this block keeps: the one whose reads, counted along the
++// words from pc to the first unconditional transfer (in pc's page, at most a
++// block), most often follow another read with no write or call between
++int gslot_choose(uint32 pc)
++{
++	if (!sw.gcache)
++		return -1;
++	int gain[32] = { 0 };
++	uint32 live = 0;			// read since the last write or call: the next read is free
++	const uint32 page_end = (pc | 0xfff) + 1;
++	for (unsigned i = 0; i < sw.block_max && pc + 4 * i < page_end; i++) {
++		const uint32 op = vm_read_memory_4(pc + 4 * i);
++		uint32 rd, wr;
++		if (!gpr_use(op, rd, wr)) {
++			live = 0;
++			if ((op >> 26) == 17 || (op >> 26) == 6)
++				break;
++			continue;
++		}
++		for (int r = 0; r < 32; r++)
++			if ((rd & (1u << r)) && host_of[r] < 0) {
++				if (live & (1u << r))
++					gain[r]++;
++				live |= 1u << r;
++			}
++		live &= ~wr;
++		const int opcd = op >> 26, xo = (op >> 1) & 0x3ff, bo = (op >> 21) & 31;
++		if (opcd != 46)
++			live |= wr;					// a result stays in w29 (rdst)
++		if (opcd == 18 || (opcd == 19 && (xo == 16 || xo == 528) && (bo & 0x14) == 0x14))
++			break;
++	}
++	int best = -1;
++	for (int r = 0; r < 32; r++)
++		if (gain[r] > 0 && (best < 0 || gain[r] > gain[best]))
++			best = r;
++	return best;
++}
++// Around each form: the copy loaded first when the form reads it, forgotten
++// after when the form may write it or a handler call was emitted
++void gslot_before(uint32 op)
++{
++	uint32 rd, wr;
++	cx.gslot_wrote = false;
++	if (cx.gslot < 0 || cx.gslot_live || !gpr_use(op, rd, wr) || !(rd & (1u << cx.gslot)))
++		return;
++	LDR_wi(W_GSLOT, X_REGS, gpr_off(cx.gslot));
++	cx.gslot_live = true;
++	stats.gslot_loads++;
++}
++// A form with two GPR results naming one register (an update load with rD =
++// rA, lmw over its base): which write the file keeps is the form's business,
++// not w29's
++bool two_results_alias(uint32 op)
++{
++	const int opcd = op >> 26, d = (op >> 21) & 31, a = (op >> 16) & 31, xo = (op >> 1) & 0x3ff;
++	if (opcd == 46)
++		return true;
++	const bool update_load = opcd == 33 || opcd == 35 || opcd == 41 || opcd == 43 ||
++		(opcd == 31 && (xo == 55 || xo == 119 || xo == 311 || xo == 375));
++	return update_load && d == a;
++}
++void gslot_after(uint32 op, unsigned calls_before)
++{
++	uint32 rd, wr;
++	if (cx.calls != calls_before || !gpr_use(op, rd, wr))
++		cx.gslot_live = false;
++	else if (wr & (1u << cx.gslot))
++		cx.gslot_live = cx.gslot_wrote && !two_results_alias(op);
++}
++inline int rdst(int r, int tmp)
++{
++	if (host_of[r] >= 0)
++		return host_of[r];
++	if (r == cx.gslot) {
++		cx.gslot_wrote = true;			// the result stays in w29 as well (gslot_after)
++		return W_GSLOT;
++	}
++	return tmp;
++}
 +inline void rput(int r, int src) { if (host_of[r] < 0) STR_wi(src, X_REGS, gpr_off(r)); }
 +
 +// CR0 from a result, as record_cr0 computes it
@@ -1673,6 +1837,7 @@ new file mode 100644
 +// The instruction through its handler, from inside the block
 +void emit_handler(uint32 opcode, const instr_info_t *ii)
 +{
++	cx.calls++;
 +	materialise();
 +	if (!light_ok(opcode, ii) || (opcode >> 26) == 59 || (opcode >> 26) == 63)
 +		fprf_flush();
@@ -3121,6 +3286,12 @@ new file mode 100644
 +	cx.cpu = cpu;
 +	cx.pc = pc;
 +	blk_pc = pc;
++	cx.gslot = gslot_choose(pc);
++	cx.gslot_live = false;
++	cx.gslot_wrote = false;
++	cx.calls = 0;
++	if (cx.gslot >= 0)
++		stats.gslot_blocks++;
 +	cx.lazy = -1;
 +	cx.fprf = -1;
 +	fcache_clear();
@@ -3134,6 +3305,8 @@ new file mode 100644
 +		const uint32 opcode = vm_read_memory_4(cx.pc);
 +		src_words[n_src + n] = opcode;
 +		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
++		gslot_before(opcode);
++		const unsigned calls_before = cx.calls;
 +		uint32 * const before = code_ptr;
 +		const unsigned stubs_before = n_stubs;
 +		const tctx_t saved = cx;
@@ -3152,6 +3325,7 @@ new file mode 100644
 +				r = T_END;
 +			}
 +		}
++		gslot_after(opcode, calls_before);
 +		n++;
 +		if ((size_t)(code_ptr - before) > INSN_MAX_WORDS) {
 +			fprintf(stderr, "ppc-jit: %08x at %08x emitted %u words\n", opcode, cx.pc, (unsigned)(code_ptr - before));
@@ -3169,6 +3343,10 @@ new file mode 100644
 +		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
 +	}
 +	blk_last = ended ? cx.pc : cx.pc - 4;
++	// A stub is reached from wherever its branch was, where w29 may not hold
++	// the copy yet: stubs read the file
++	cx.gslot = -1;
++	cx.gslot_live = false;
 +	emit_stubs();
 +	// Where its entry branches while it is marked: CR is whole and the pinned
 +	// registers live there, as at any exit
@@ -3372,13 +3550,14 @@ new file mode 100644
 +	return snprintf(buf, size,
 +		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
 +		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
-+		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu",
++		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
 +		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.links, stats.flushes,
 +		stats.invalidations, stats.inval_all, stats.inval_hits,
 +		stats.marks, stats.kept, stats.retranslated, stats.in_place, stats.unannounced,
 +		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
 +		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
-+		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead);
++		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
++		stats.gslot_blocks, stats.gslot_loads);
 +}
 +
 +bool ppc_jit_arm64_init(void)
@@ -3411,6 +3590,7 @@ new file mode 100644
 +	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
 +	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
 +	sw.crlive = env_ulong("PPC_JIT_CRLIVE", 1) != 0;
++	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
 +	sw.n_decline = 0;
 +	if (const char *d = getenv("PPC_JIT_DECLINE"))
 +		while (*d && sw.n_decline < 16) {

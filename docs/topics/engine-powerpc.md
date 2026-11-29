@@ -220,7 +220,12 @@ setting from `SPVolCtl` — see [Input](input.md).
           rules tried in the scan caught. Medians of four runs against four, 7.6.1 then 8.6: CoreMark +8 % and +9 %,
           Embench +12 % and +5 %, `cpu_sieve` +23 % and +31 %, `app_adpcm` and `app_jpeg_dec` +15 to +19 %;
           all timed tests +6 % and +1 %, no test slower beyond the runs' own spread (2026-11-29)
-    - [ ] Unpinned GPRs cached within a block
+    - [x] Unpinned GPRs: a block keeps the one it reads most in w29 (x29, saved at entry, kept by C calls),
+          loaded at the start of the first form that reads it and forgotten after any write not computed into
+          it and after any handler call; a result computed into it stays there as well as in the file
+          (`PPC_JIT_GCACHE=0` turns it off). 13 `gslot_` vectors; a write not seen, a missing load or the alias
+          rule removed is caught. 8.6 measured alone, A-B-B-A, four runs each: CoreMark +16 % (14,800 to 17,200),
+          all timed tests +2 to +3 % (59 of 75 faster); 7.6.1 beside 8.6: CoreMark +16 %, all +4 % (2026-11-29)
     - [ ] A shorter address check
     - [ ] CTR, LR and XER.CA in registers across a loop
   - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
