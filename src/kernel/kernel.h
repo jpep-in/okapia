@@ -35,7 +35,7 @@ public:
 
 private:
     void LoadPreferences (void);
-    void ApplyModelId (void);
+    void MatchMachineToSystem (void);
     void PrepareSharedFolder (void);
     void LoadKeycodes (void);
     bool StartMacintosh (void);

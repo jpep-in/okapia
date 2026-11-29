@@ -39,11 +39,11 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `ramsize` | `268435456` | Mac RAM in bytes; 256 MB is the ceiling. On the PowerPC engine a value ≤ 1000 is read as megabytes and the floor is 16 MB. Changing it needs an Okapia restart: the block is allocated before USB |
 | `rom` | `/okapia.rom` | the 68k ROM |
 | `romppc` | *(falls back to `rom`)* | the PowerPC ROM |
-| `modelidauto` | `true` | set `modelid` from the System on the boot volume |
+| `modelidauto` | `true` | set `modelid` and `addressing24` from the System on the boot volume, at every start |
 | `modelid` | `5` | `5` = Mac IIci, `14` = Quadra 900; used when `modelidauto` is off or detection fails — see [68k engine](topics/engine-68k.md#model-id) |
 | `cpu` | `4` | `0` = 68000 … `4` = 68040 |
 | `fpu` | `true` | FPU emulation |
-| `addressing24` | `false` | start in 24-bit mode, as System 6 needs: the Mac sees 8 MB at most (the block stays claimed at `ramsize`), the screen modes that fit 1 MB, and the 68k translator stays off. Set by hand until the System is detected — see [System 6 in 24-bit](notes/research/system6-24bit.md) |
+| `addressing24` | `false` | start in 24-bit mode, as System 6 needs: the Mac sees 8 MB at most (the block stays claimed at `ramsize`), the screen modes that fit 1 MB, and the 68k translator stays off. Set from the System under `modelidauto` (true for System 6), used as written when it is off — see [System 6 in 24-bit](notes/research/system6-24bit.md) |
 | `jit` | build/upstream default | 68k translation when the build includes a translator. The desktop arm64 build includes `OKAPIA_JIT_ARM64` by default; standard Pi kernels do not. The boot menu's JIT control is unavailable without that translator. See [68k engine](topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental) |
 | `engine` | — | multiple: `<path> 68k` or `<path> powerpc`, one per **universal** volume only. Written by the boot menu |
 
