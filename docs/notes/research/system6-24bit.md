@@ -391,7 +391,9 @@ It fits the 16 MB reservation (image 3,266 KB, `_end` 3,883 KB today).
 - **D. Detection and selection** — done, 2026-11-29 ([above](#detecting-system-6)): `zsys|ZSYS` + `boot` +
   `vers`, `addressing24` and the memory layout chosen from it at every start.
 - **E. Video** in slot E's window, mode filter, palette, mode change.
-- **F. The compact engine** (optional): the old core, FPU, seams, classic video, SE/Classic ROM selection.
+- **F. The compact engine** (optional): the old core, FPU, seams, classic video, SE/Classic ROM selection. The
+  [Mac II ROM probe](macii-rom.md) (2026-11-29) ran Systems 1.0 to 6.0.8 in `uae_cpu_2021` instead, 3.0 and later on
+  the Mac II ROM and 1.0 to 2.1 on the SE ROM, which may make this engine unnecessary.
 - **G. Validation**:
   - 6.0.8 and 6.0.7 to the Finder and back with Shut Down;
   - restarts crossing 6 → 7 → 6 (done on the desktop, 2026-11-29; on a Pi, not yet);
