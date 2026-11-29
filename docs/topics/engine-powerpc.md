@@ -231,7 +231,9 @@ setting from `SPVolCtl` — see [Input](input.md).
           branch, the cold path running the access again on the routed offset. Seven wrong variants each caught by
           the memory vectors. Best of four runs against four, one System at a time on a shared machine: all timed
           tests +2 % and +3 %, CoreMark +13 % and +24 % (2026-11-30)
-    - [ ] CTR, LR and XER.CA in registers across a loop
+    - [ ] CTR, LR and XER.CA in registers across a loop: no gain on the M3 (a `bdnz` loop runs as fast as one
+          counted in a pinned GPR, 0.60 ns an iteration; CA costs only in carry chains, which the workloads do not
+          have); to measure on a Pi 4 first ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29))
   - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
         difference beyond the run order on 7.6.1 or 8.6. Neither System has Gestalt `ppcf`, so nothing takes a
         vector path, and the default stays a 7400
