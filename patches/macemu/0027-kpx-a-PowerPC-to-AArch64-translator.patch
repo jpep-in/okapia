@@ -415,7 +415,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3383 @@
+@@ -0,0 +1,3408 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -610,7 +610,7 @@ new file mode 100644
 +// Registers with a role
 +enum {
 +	X_REGS = 19,		// &regs
-+	X_BASE = 20,		// host address of guest gGuestLow
++	X_BASE = 20,		// host address of guest address 0 (VMBaseDiff): an access is [x20, wEA, UXTW]
 +	X_SIZE = 21,		// gGuestSize
 +	W_CR = 22,			// the condition register, packed as kpx keeps it
 +	W_BUDGET = 23,		// backward transfers left before the loop gets control
@@ -843,7 +843,7 @@ new file mode 100644
 +uint32 *exit_nostore;				// the register file is already the truth
 +uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
 +uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
-+uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE
++uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
 +uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
 +uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
 +uint32 *fsave_thunk, *frestore_thunk;	// d16-d31 to fcache_save and back (a stub's call to C)
@@ -854,7 +854,7 @@ new file mode 100644
 +uint64 mem_cold_offset(uint32 off)
 +{
 +	const uint32 ea = off + guest_low();
-+	return (uint64)((uintptr)vm_do_get_real_address(ea) - ((uintptr)VMBaseDiff + guest_low()));
++	return (uint64)((uintptr)vm_do_get_real_address(ea) - (uintptr)VMBaseDiff);
 +}
 +// Whether the fast path holds: the block above the zero page and below both
 +// Kernel Data windows, so that one compare routes as vm.hpp does
@@ -908,7 +908,7 @@ new file mode 100644
 +	STP_x(25, 26, SP, 64);
 +	STP_x(27, 28, SP, 80);
 +	MOV_ximm(X_REGS, (uintptr)regs);
-+	MOV_ximm(X_BASE, (uintptr)VMBaseDiff + guest_low());
++	MOV_ximm(X_BASE, (uintptr)VMBaseDiff);
 +	MOV_ximm(X_SIZE, guest_size());
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
@@ -1365,6 +1365,7 @@ new file mode 100644
 +	bool fprf_single;
 +	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
 +	bool fcached;			// d16-d31 hold FPRs there
++	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
 +};
 +stub_t stubs[MAX_STUBS];
 +unsigned n_stubs;
@@ -2575,7 +2576,7 @@ new file mode 100644
 +	stub_t *t = add_stub(STUB_HANDLER, TBZ_fwd(false, IP1, 63), true);
 +	t->opcode = opcode;
 +	t->ii = ppc_jit_access::decode(cx.cpu, opcode);
-+	addsub_reg(true, false, false, IP1, X_BASE, IP0);	// x17 = host address
++	emit(0x8b204000 | (0 << 16) | (X_BASE << 5) | IP1);	// ADD x17, x20, w0, UXTW: the host address
 +	return t;
 +}
 +
@@ -2626,10 +2627,11 @@ new file mode 100644
 +	return T_NEXT;
 +}
 +
-+// Loads and stores, D-form and X-form: EA in w0, then x16 = EA - gGuestLow
-+// checked against gGuestSize with no flag set, and the access at X_BASE + x16.
-+// Outside the block, the cold thunk gives x16 the offset vm.hpp's routing
-+// gives. The byte-reversed forms are the host's own order: no REV.
++// Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
++// [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
++// gGuestSize with no flag set. Outside the block, a stub has the cold thunk
++// give x16 the offset vm.hpp's routing gives and runs the access again on
++// [X_BASE, x16]. The byte-reversed forms are the host's own order: no REV.
 +enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
 +       M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
 +
@@ -2677,6 +2679,9 @@ new file mode 100644
 +		emit_store_single(rd);
 +		REV_w(3, 3);
 +	}
++	// EA: in w0, or the base register itself (a D-form with no displacement
++	// and no update)
++	int ea = 0;
 +	if (indexed) {
 +		const int b = rget(rb, 2);
 +		if (ra == 0) MOV_ww(0, b);
@@ -2684,28 +2689,48 @@ new file mode 100644
 +	} else {
 +		const int32 d = (int16)(op & 0xffff);
 +		if (ra == 0) MOV_wimm(0, d);
++		else if (d == 0 && !update) ea = rget(ra, 1);
 +		else ADD_wimm(0, rget(ra, 1), d);
 +	}
++	// An integer store's value, in x3 (or its own register) before the check:
++	// the cold thunk keeps x0-x15, and the stub runs the store again
++	int v = 3;
++	if (kind == M_STW) REV_w(3, rget(rd, 3));
++	else if (kind == M_STH) REV16_w(3, rget(rd, 3));
++	else if (kind == M_STB || kind == M_STWBR || kind == M_STHBR) v = rget(rd, 3);
++	// The check beside the access, not before it: the access indexes x20 with
++	// the EA itself, and the check's branch, taken only outside the block, is
++	// predicted, so a load waits for its address and nothing else
 +	MOV_wimm(IP1, guest_low());
-+	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
++	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
 +	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
 +	uint32 *br = TBZ_fwd(false, IP1, 63);
-+	add_stub(STUB_MEM, br, true)->back = code_ptr;
++	stub_t *cold = add_stub(STUB_MEM, br, true);
++	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
++	uint32 word = 0;
++	int t = -1;										// a load's GPR
 +	switch (kind) {
-+	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR: {
-+		const int t = rdst(rd, 2);
-+		ldst_x(kind == M_LWZ || kind == M_LWBR ? LDR_W_X : kind == M_LBZ ? LDRB_W_X : LDRH_W_X, t, X_BASE, IP0);
++	case M_LWZ: case M_LWBR: t = rdst(rd, 2); word = LDR_W_X | (ea << 16) | (X_BASE << 5) | t; break;
++	case M_LBZ: t = rdst(rd, 2); word = LDRB_W_X | (ea << 16) | (X_BASE << 5) | t; break;
++	case M_LHZ: case M_LHA: case M_LHBR: t = rdst(rd, 2); word = LDRH_W_X | (ea << 16) | (X_BASE << 5) | t; break;
++	case M_LFD: word = 0xf8606800 | (ea << 16) | (X_BASE << 5) | 3; break;		// LDR x3
++	case M_LFS: word = LDR_W_X | (ea << 16) | (X_BASE << 5) | 3; break;
++	case M_STW: case M_STWBR: case M_STFS: word = STR_W_X | (ea << 16) | (X_BASE << 5) | v; break;
++	case M_STH: case M_STHBR: word = STRH_W_X | (ea << 16) | (X_BASE << 5) | v; break;
++	case M_STB: word = STRB_W_X | (ea << 16) | (X_BASE << 5) | v; break;
++	case M_STFD: word = 0xf8206800 | (ea << 16) | (X_BASE << 5) | 3; break;	// STR x3
++	}
++	emit(word ^ UXTW);
++	cold->access = word;
++	cold->back = code_ptr;
++	switch (kind) {
++	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
 +		if (kind == M_LWZ) REV_w(t, t);
 +		else if (kind == M_LHZ || kind == M_LHA) REV16_w(t, t);
 +		if (kind == M_LHA) SXTH_w(t, t);
 +		rput(rd, t);
 +		break;
-+	}
-+	case M_STW: REV_w(IP1, rget(rd, 2)); ldst_x(STR_W_X, IP1, X_BASE, IP0); break;
-+	case M_STH: REV16_w(IP1, rget(rd, 2)); ldst_x(STRH_W_X, IP1, X_BASE, IP0); break;
-+	case M_STB: ldst_x(STRB_W_X, rget(rd, 2), X_BASE, IP0); break;
 +	case M_LFD: {
-+		ldst_x(0xf8606800, 3, X_BASE, IP0);				// LDR x3, [x20, x16]
 +		emit(0xdac00c00 | (3 << 5) | 3);				// REV x3, x3
 +		STR_xi(3, X_REGS, fpr_off(rd));
 +		unsigned busy = 0;
@@ -2714,7 +2739,6 @@ new file mode 100644
 +	}
 +	case M_LFS: {
 +		// fp_load_single_convert is the host's float to double: FCVT
-+		ldst_x(LDR_W_X, 3, X_BASE, IP0);
 +		REV_w(3, 3);
 +		emit(0x1e270000 | (3 << 5) | 0);				// FMOV s0, w3
 +		unsigned busy = 0;
@@ -2723,10 +2747,8 @@ new file mode 100644
 +		STR_d(h, fpr_off(rd));
 +		break;
 +	}
-+	case M_STFD: ldst_x(0xf8206800, 3, X_BASE, IP0); break;	// STR x3, [x20, x16]
-+	case M_STFS: ldst_x(STR_W_X, 3, X_BASE, IP0); break;
-+	case M_STWBR: ldst_x(STR_W_X, rget(rd, 2), X_BASE, IP0); break;
-+	case M_STHBR: ldst_x(STRH_W_X, rget(rd, 2), X_BASE, IP0); break;
++	default:
++		break;
 +	}
 +	if (update) {
 +		const int a = rdst(ra, 1);
@@ -3208,7 +3230,10 @@ new file mode 100644
 +		else fix19(t.branch, code_ptr);
 +		switch (t.kind) {
 +		case STUB_MEM:
++			// The access again, as vm.hpp routes it: [x20, x16], x16 the
++			// thunk's offset; the block goes on after its own access
 +			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
++			emit((t.access & ~(0x1fu << 16) & ~0xe000u) | (IP0 << 16) | 0x6000);
 +			B_to(t.back);
 +			break;
 +		case STUB_EXIT:

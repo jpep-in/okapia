@@ -226,7 +226,11 @@ setting from `SPVolCtl` — see [Input](input.md).
           (`PPC_JIT_GCACHE=0` turns it off). 13 `gslot_` vectors; a write not seen, a missing load or the alias
           rule removed is caught. 8.6 measured alone, A-B-B-A, four runs each: CoreMark +16 % (14,800 to 17,200),
           all timed tests +2 to +3 % (59 of 75 faster); 7.6.1 beside 8.6: CoreMark +16 %, all +4 % (2026-11-29)
-    - [ ] A shorter address check
+    - [x] The address check off the critical path: an access indexes the host base of guest 0 with the EA itself
+          (`[x20, wEA, UXTW]`, rA directly when there is no displacement), the range check beside it on a predicted
+          branch, the cold path running the access again on the routed offset. Seven wrong variants each caught by
+          the memory vectors. Best of four runs against four, one System at a time on a shared machine: all timed
+          tests +2 % and +3 %, CoreMark +13 % and +24 % (2026-11-30)
     - [ ] CTR, LR and XER.CA in registers across a loop
   - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
         difference beyond the run order on 7.6.1 or 8.6. Neither System has Gestalt `ppcf`, so nothing takes a
