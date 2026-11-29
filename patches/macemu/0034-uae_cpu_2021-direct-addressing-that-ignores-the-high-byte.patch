@@ -1,0 +1,53 @@
+uae_cpu_2021: direct addressing that ignores the high byte
+
+In 24-bit mode the 68020 and 68030 decode only the low 24 bits of an
+address, and System 6, its applications and drivers keep flags in the
+high byte: master pointers carry lock, purge and resource bits. The
+68030 Macintoshes did it with the MMU, an initial shift of 8.
+
+With DIRECT_ADDRESSING_24BIT, every accessor goes through a translation
+that ANDs the guest address with MEMAddrMask before adding MEMBaseDiff:
+0x00ffffff in 24-bit mode, all ones otherwise. Every access is then
+folded into the 16 MB a 24-bit Mac addresses, the C++ side's
+Mac2HostAddr() included. The masked translation wraps
+do_get_real_address() under the same name, so that the function itself,
+which other patches extend, is left as it is. Builds without the define
+compile as before. One AND per access, in builds that ask for it.
+
+diff --git a/BasiliskII/src/uae_cpu_2021/memory.h b/BasiliskII/src/uae_cpu_2021/memory.h
+--- a/BasiliskII/src/uae_cpu_2021/memory.h
++++ b/BasiliskII/src/uae_cpu_2021/memory.h
+@@ -85,6 +85,20 @@
+ {
+ 	return (uintptr)addr - MEMBaseDiff;
+ }
++
++#if DIRECT_ADDRESSING_24BIT
++/* A 32-bit clean ROM started in 24-bit mode, as System 6 needs: the high byte
++   of every guest address is ignored, as the 68030's MMU did with an initial
++   shift of 8. MEMAddrMask is 0x00ffffff then, all ones in 32-bit mode; every
++   accessor below goes through the masked translation. One AND per access, in
++   builds that ask for it. */
++extern uae_u32 MEMAddrMask;
++static __inline__ uae_u8 *do_get_real_address_masked(uaecptr addr)
++{
++	return do_get_real_address(addr & MEMAddrMask);
++}
++#define do_get_real_address do_get_real_address_masked
++#endif
+ static __inline__ uae_u32 get_long(uaecptr addr)
+ {
+     uae_u32 * const m = (uae_u32 *)do_get_real_address(addr);
+diff --git a/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp b/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
+--- a/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
++++ b/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
+@@ -55,6 +55,9 @@
+ #if DIRECT_ADDRESSING
+ uintptr MEMBaseDiff;		// Global offset between a Mac address and its Host equivalent
+ #endif
++#if DIRECT_ADDRESSING_24BIT
++uae_u32 MEMAddrMask = 0xffffffff;	// 0x00ffffff in 24-bit mode (memory.h), set by InitAll()
++#endif
+ 
+ #if USE_JIT
+ bool UseJIT = false;

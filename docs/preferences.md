@@ -43,6 +43,7 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `modelid` | `5` | `5` = Mac IIci, `14` = Quadra 900; used when `modelidauto` is off or detection fails — see [68k engine](topics/engine-68k.md#model-id) |
 | `cpu` | `4` | `0` = 68000 … `4` = 68040 |
 | `fpu` | `true` | FPU emulation |
+| `addressing24` | `false` | start in 24-bit mode, as System 6 needs: the Mac sees 8 MB at most (the block stays claimed at `ramsize`), the screen modes that fit 1 MB, and the 68k translator stays off. Set by hand until the System is detected — see [System 6 in 24-bit](notes/research/system6-24bit.md) |
 | `jit` | build/upstream default | 68k translation when the build includes a translator. The desktop arm64 build includes `OKAPIA_JIT_ARM64` by default; standard Pi kernels do not. The boot menu's JIT control is unavailable without that translator. See [68k engine](topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental) |
 | `engine` | — | multiple: `<path> 68k` or `<path> powerpc`, one per **universal** volume only. Written by the boot menu |
 

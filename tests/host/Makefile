@@ -235,6 +235,14 @@ check_encoding.o: check_encoding.cpp
 check_encoding: check_encoding.o p_mac_encoding_okapia.o
 	$(CXX) -o $@ $^
 
+# System 6's 24-bit addressing (patches/macemu/0034-0036): the core's masked
+# accessors, and the ROM facts the 24-bit MMU globals patch relies on.
+check_addressing24.o: check_addressing24.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -DDIRECT_ADDRESSING_24BIT -MMD -MP -c -o $@ $<
+
+check_addressing24: check_addressing24.o
+	$(CXX) -o $@ $^
+
 # The network preferences and the supplicant's configuration. Pure on
 # purpose (net_config_okapia.h): no shim, no upstream table.
 check_net.o: check_net.cpp
@@ -292,7 +300,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_rom check_card \
        check_install check_blit \
-       check_encoding check_net check_clock check_fpu check_fpu_core
+       check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
 	./check_chooser
@@ -304,6 +312,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_install
 	./check_blit
 	./check_encoding
+	./check_addressing24
 	./check_net
 	./check_clock
 	./check_fpu
@@ -323,7 +332,7 @@ view: render_specimen
 clean:
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_rom check_card check_install check_blit \
-	      check_encoding check_fpu check_fpu_core make_large_volume \
+	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume \
 	      specimen*.ppm chooser*.ppm var*.ppm
 
 .PHONY: all view check clean

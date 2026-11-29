@@ -421,6 +421,12 @@ bool CKernel::StartMacintosh (void)
                     ROMBaseHost, (unsigned) ROMBaseMac);
     CLogger::Get ()->Write (FROM, LogNotice, "CPU type %d, FPU %d, 24-bit addressing %s",
                     CPUType, FPUType, TwentyFourBitAddressing ? "on" : "off");
+    if (TwentyFourBitAddressing && PrefsFindBool ("jit"))
+    {
+        // patches/macemu/0012: the translator adds MEMBaseDiff to an address
+        // as it stands, so it cannot ignore the high byte.
+        CLogger::Get ()->Write (FROM, LogNotice, "Translator off: 24-bit addressing");
+    }
 
     // USB devices are attached once, before the 68k loop takes over. Circle's
     // plug-and-play needs polling from core 0, which is not available while
