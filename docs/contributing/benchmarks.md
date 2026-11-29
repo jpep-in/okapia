@@ -47,6 +47,12 @@ Embench. A guest application is not linked with the emulator that runs it: the G
 | `app_` | `deflate` `unzip` `jpeg_enc` `jpeg_dec` `png_dec` `qt_jpeg` `text` `sheet` `adpcm` `raytrace` | real work: a ZIP archive made and extracted (miniz), JPEG and PNG (stb), QuickTime's own Photo-JPEG decompressor when QuickTime is installed, search and replace and a word count, a spreadsheet recalculated, IMA ADPCM sound, a ray tracer |
 | `emb_` | the 19 programs of [Embench-IoT](https://github.com/embench/embench-iot) 2.0 | `aha-mont64` `crc32` `depthconv` `edn` `huffbench` `matmult-int` `md5sum` `nettle-aes` `nettle-sha256` `nsichneu` `picojpeg` `qrduino` `sglib-combined` `slre` `statemate` `tarfind` `ud` `wikisort` `xgboost`: Embench's score against its official reference |
 
+**On System 6** (24-bit, [System 6 in 24-bit](../notes/research/system6-24bit.md)) there are no Startup Items:
+put it in the System Folder and its name in the boot blocks' startup application (`bbHelloName`, offset `$5A`,
+where `MultiFinder` or `Finder` stood). Calls System 6 lacks are checked with `benchHasTrap()`: `cqd_mask` is
+skipped as `no-copydeepmask`, the depth variants as `no-setdepth` without `PaletteDispatch`. The file is written
+next to the application, since ExtFS needs System 7's File System Manager.
+
 **What it writes.** A new file per run, **`OkapiaBench 2026-11-27 1432`** (` b`, ` c`… for another run in the same
 minute, by the Mac's clock), at the root of the shared folder when there is one (Basilisk II's and SheepShaver's
 ExtFS, whatever its name: `Unix` upstream, `Okapia` here), otherwise next to the application. Then a **recap on
