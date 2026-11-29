@@ -78,7 +78,21 @@ struct THfsSystemVersion
 
 // Read it without touching the volume. False when there is no blessed folder,
 // no System file in it, or no readable 'vers' resource.
+//
+// The System file is the one of creator 'MACS', type 'zsys' (System 7 on) or
+// 'ZSYS' (System 6 and before), that holds 'boot' resources: System 6's folder
+// has four ZSYS files, and MultiFinder's 'vers' says 6.0.8 too.
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion);
+
+// Does this System start only in 24-bit mode? System 6 and earlier cannot run
+// in 32-bit mode (6.0.8 says so in an alert); System 7 can do either, and
+// Okapia starts it in 32-bit. False for a version that could not be read.
+// Inline: hfs_volume_okapia.cpp is compiled once per engine, and a new symbol
+// there would need a place in the PowerPC rename list.
+static inline bool HfsSystemWants24Bit (const THfsSystemVersion *pVersion)
+{
+    return pVersion->nMajor != 0 && pVersion->nMajor < 7;
+}
 
 // Which emulator can boot this System — the question the boot menu has to
 // answer before it can offer anything.
