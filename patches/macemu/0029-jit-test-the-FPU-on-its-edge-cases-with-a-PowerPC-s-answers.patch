@@ -1,6 +1,6 @@
 jit-test: the FPU on its edge cases, with a PowerPC's answers
 
-gen-fpu.py writes vectors/fpu.txt, 28,102 vectors, each one FP
+gen-fpu.py writes vectors/fpu.txt, 28,162 vectors, each one FP
 instruction (or a short sequence) from seeded FPRs and FPSCR, with the
 answer a PowerPC gives computed in the generator from the architecture:
 exact rationals rounded in each of the four modes, tininess before
@@ -34,7 +34,9 @@ answer is taken from the interpreter. They cover:
   overwritten by lfd, fmr, fneg, fctiwz, read by fcmpu, mffs, mtfsf;
   VE and ZE leaving the block; RN changed inside a block; fctiw and
   fctiwz on the word's edges under each RN with VE; every arithmetic
-  form with its target on each operand, in each mode.
+  form with its target on each operand, in each mode; the FPR cache
+  with more FPRs than it holds, across each kind of call, and a NaN's
+  target read again after the handler made it.
 
 An expected value names FPSCR under a mask (0001f0ff: FPRF, the enables,
 NI, RN) where the exception bits do not belong: kpx is built with
@@ -63,7 +65,7 @@ diff --git a/SheepShaver/jit-test/gen-fpu.py b/SheepShaver/jit-test/gen-fpu.py
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/gen-fpu.py
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,783 @@
 +#!/usr/bin/env python3
 +# Copyright (C) 2026  Jonathan Pepin
 +# SPDX-License-Identifier: GPL-2.0-or-later
@@ -805,6 +807,28 @@ new file mode 100644
 +        seeds = {'FPR2': x, 'FPR3': y, 'FPR5': 0xfff8000000000001, 'FPSCR': f0, 'GPR6': k & 1,
 +                 'GPR10': 0x0fff0000 if name != 'stfd_cold' else 0x2ff8}
 +        lines.append(f'tr_{name}_{k}|{w(*words)}|' + ' '.join(f'{kk}={h(v)}' for kk, v in seeds.items()))
++# The FPR cache (d16-d31 within a block, written through): more FPRs than
++# it holds, evicted while a form still reads them; a cached FPR across a
++# light and a full handler call, a load's cold path, lmw's handler stub and a
++# NaN through STUB_FP; loads into a cached FPR and stores from one
++chain = [A(63, 21, (k * 7 + 1) % 32, (k * 5 + 2) % 32, (k * 3 + 4) % 32, 0) if k % 3 else
++         A(63, 29, (k * 7 + 1) % 32, (k * 11 + 3) % 32, (k * 13 + 5) % 32, (k * 2 + 6) % 32) for k in range(40)]
++fseeds = ' '.join(f'FPR{i}={h(d(1.0 + i / 8.0))}' for i in range(32))
++lines.append(f'tr_cache_evict|{w(*chain, mffs(0))}|{fseeds}')
++lines.append(f'tr_cache_evict_single|{w(*[x ^ (4 << 26) for x in chain], mffs(0))}|{fseeds}')	# opcode 59
++for k, between in enumerate([[XO31(491, 6, 7, 8, 1)], [0], [lfd(9, 0, 10)], [(46 << 26) | (28 << 21) | (10 << 16)],
++                             [A(63, 21, 12, 13, 13, 0)], [stfd(1, 0, 10)], [X63(15, 1, 0, 2)], [mffs(1)],
++                             [lfd(1, -8, 1)], [A(59, 24, 1, 0, 2, 0)]]):
++    words = [A(63, 21, 1, 2, 3, 0), A(63, 25, 4, 1, 0, 2)] + between + [A(63, 21, 5, 1, 4, 0), A(59, 29, 6, 1, 5, 2),
++                                                                       stfd(5, -16, 1), stfd(1, -24, 1), mffs(7)]
++    for j, r10 in enumerate((0x2ff0, 0x0fff0000, 0x10001000)):
++        lines.append(f'tr_cache_across_{k}_{j}|{w(*words)}|FPR2={h(d(1.5))} FPR3={h(d(0.25))} FPR13={h(QNAN_A)} GPR10={h(r10)}')
++# A NaN through STUB_FP, then FRT read again in the block: the handler's NaN
++# (frA's, sign kept), not the one the host's instruction made
++for k, (op, xo) in enumerate([(63, 21), (63, 25), (63, 28), (63, 31), (59, 21), (59, 30), (63, 18)]):
++    words = [A(op, xo, 1, 2, 3, 3), X63(72, 5, 0, 1), A(63, 21, 6, 1, 1, 0), stfd(1, -8, 1), mffs(7)]
++    for j, (x, y) in enumerate([(QNAN_A, SNAN_B), (d(1.0), SNAN_A), (QNAN_S, SNAN_S), (EXPM, SIGN | EXPM)]):
++        lines.append(f'tr_stub_reload_{k}_{j}|{w(*words)}|FPR2={h(x)} FPR3={h(y)}')
 +# fctiw and fctiwz on the range's edges under each RN, with VE
 +for rn in range(4):
 +    for i, b in enumerate(CONV):
@@ -829,7 +853,7 @@ diff --git a/SheepShaver/jit-test/vectors/fpu.txt b/SheepShaver/jit-test/vectors
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/vectors/fpu.txt
-@@ -0,0 +1,28108 @@
+@@ -0,0 +1,28168 @@
 +# The PowerPC FPU on its edge cases, with the answers a
 +# PowerPC gives, computed here from the architecture (exact rationals, each
 +# rounding mode), never taken from the interpreter.
@@ -28466,6 +28490,66 @@ new file mode 100644
 +tr_loop_5|39200032 7d2903a6 fc22182a fc41182a 4200fff8 fc80048e|FPR2=7ff0000000000ccc FPR3=3ff0000000000000 FPR5=fff8000000000001 FPSCR=80 GPR6=1 GPR10=fff0000
 +tr_loop_6|39200032 7d2903a6 fc22182a fc41182a 4200fff8 fc80048e|FPR2=3ff0000000000000 FPR3=0 FPR5=fff8000000000001 FPSCR=10 GPR6=0 GPR10=fff0000
 +tr_loop_7|39200032 7d2903a6 fc22182a fc41182a 4200fff8 fc80048e|FPR2=7fefffffffffffff FPR3=4008000000000000 FPR5=fff8000000000001 FPSCR=3 GPR6=1 GPR10=fff0000
++tr_cache_evict|fc2329ba fd07382a fdec502a fec4633a ffb6802a fc9b982a fd659cba fe45c82a ff2ae02a fc06d63a fcf4102a fdd9282a fea70fba ff83582a fc68702a fd48413a fe32a02a ff17b82a ffe97aba fcc1e82a fda6002a fe8ab43a ff70302a fc55482a fd2bedba fe1f782a fee4902a ffcc273a fcaec02a fd93d82a fe6d58ba ff5d082a fc22202a fd0e923a fdec502a fed1682a ffafcbba fc9b982a fd60b02a fe50053a fc00048e|FPR0=3ff0000000000000 FPR1=3ff2000000000000 FPR2=3ff4000000000000 FPR3=3ff6000000000000 FPR4=3ff8000000000000 FPR5=3ffa000000000000 FPR6=3ffc000000000000 FPR7=3ffe000000000000 FPR8=4000000000000000 FPR9=4001000000000000 FPR10=4002000000000000 FPR11=4003000000000000 FPR12=4004000000000000 FPR13=4005000000000000 FPR14=4006000000000000 FPR15=4007000000000000 FPR16=4008000000000000 FPR17=4009000000000000 FPR18=400a000000000000 FPR19=400b000000000000 FPR20=400c000000000000 FPR21=400d000000000000 FPR22=400e000000000000 FPR23=400f000000000000 FPR24=4010000000000000 FPR25=4010800000000000 FPR26=4011000000000000 FPR27=4011800000000000 FPR28=4012000000000000 FPR29=4012800000000000 FPR30=4013000000000000 FPR31=4013800000000000
++tr_cache_evict_single|ec2329ba ed07382a edec502a eec4633a efb6802a ec9b982a ed659cba ee45c82a ef2ae02a ec06d63a ecf4102a edd9282a eea70fba ef83582a ec68702a ed48413a ee32a02a ef17b82a efe97aba ecc1e82a eda6002a ee8ab43a ef70302a ec55482a ed2bedba ee1f782a eee4902a efcc273a ecaec02a ed93d82a ee6d58ba ef5d082a ec22202a ed0e923a edec502a eed1682a efafcbba ec9b982a ed60b02a ee50053a fc00048e|FPR0=3ff0000000000000 FPR1=3ff2000000000000 FPR2=3ff4000000000000 FPR3=3ff6000000000000 FPR4=3ff8000000000000 FPR5=3ffa000000000000 FPR6=3ffc000000000000 FPR7=3ffe000000000000 FPR8=4000000000000000 FPR9=4001000000000000 FPR10=4002000000000000 FPR11=4003000000000000 FPR12=4004000000000000 FPR13=4005000000000000 FPR14=4006000000000000 FPR15=4007000000000000 FPR16=4008000000000000 FPR17=4009000000000000 FPR18=400a000000000000 FPR19=400b000000000000 FPR20=400c000000000000 FPR21=400d000000000000 FPR22=400e000000000000 FPR23=400f000000000000 FPR24=4010000000000000 FPR25=4010800000000000 FPR26=4011000000000000 FPR27=4011800000000000 FPR28=4012000000000000 FPR29=4012800000000000 FPR30=4013000000000000 FPR31=4013800000000000
++tr_cache_across_0_0|fc22182a fc8100b2 7cc747d6 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_0_1|fc22182a fc8100b2 7cc747d6 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_0_2|fc22182a fc8100b2 7cc747d6 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_1_0|fc22182a fc8100b2 00000000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_1_1|fc22182a fc8100b2 00000000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_1_2|fc22182a fc8100b2 00000000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_2_0|fc22182a fc8100b2 c92a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_2_1|fc22182a fc8100b2 c92a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_2_2|fc22182a fc8100b2 c92a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_3_0|fc22182a fc8100b2 bb8a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_3_1|fc22182a fc8100b2 bb8a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_3_2|fc22182a fc8100b2 bb8a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_4_0|fc22182a fc8100b2 fd8d682a fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_4_1|fc22182a fc8100b2 fd8d682a fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_4_2|fc22182a fc8100b2 fd8d682a fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_5_0|fc22182a fc8100b2 d82a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_5_1|fc22182a fc8100b2 d82a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_5_2|fc22182a fc8100b2 d82a0000 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_6_0|fc22182a fc8100b2 fc20101e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_6_1|fc22182a fc8100b2 fc20101e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_6_2|fc22182a fc8100b2 fc20101e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_7_0|fc22182a fc8100b2 fc20048e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_7_1|fc22182a fc8100b2 fc20048e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_7_2|fc22182a fc8100b2 fc20048e fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_8_0|fc22182a fc8100b2 c821fff8 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_8_1|fc22182a fc8100b2 c821fff8 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_8_2|fc22182a fc8100b2 c821fff8 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_cache_across_9_0|fc22182a fc8100b2 ec201030 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=2ff0
++tr_cache_across_9_1|fc22182a fc8100b2 ec201030 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=fff0000
++tr_cache_across_9_2|fc22182a fc8100b2 ec201030 fca1202a ecc128ba d8a1fff0 d821ffe8 fce0048e|FPR2=3ff8000000000000 FPR3=3fd0000000000000 FPR13=7ff8000000000aaa GPR10=10001000
++tr_stub_reload_0_0|fc2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_0_1|fc2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_0_2|fc2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_0_3|fc2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_1_0|fc2218f2 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_1_1|fc2218f2 fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_1_2|fc2218f2 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_1_3|fc2218f2 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_2_0|fc2218f8 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_2_1|fc2218f8 fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_2_2|fc2218f8 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_2_3|fc2218f8 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_3_0|fc2218fe fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_3_1|fc2218fe fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_3_2|fc2218fe fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_3_3|fc2218fe fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_4_0|ec2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_4_1|ec2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_4_2|ec2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_4_3|ec2218ea fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_5_0|ec2218fc fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_5_1|ec2218fc fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_5_2|ec2218fc fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_5_3|ec2218fc fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
++tr_stub_reload_6_0|fc2218e4 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff8000000000aaa FPR3=fff400000dd00000
++tr_stub_reload_6_1|fc2218e4 fca00890 fcc1082a d821fff8 fce0048e|FPR2=3ff0000000000000 FPR3=7ff0000000000ccc
++tr_stub_reload_6_2|fc2218e4 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ffc000020000000 FPR3=fff0000040000000
++tr_stub_reload_6_3|fc2218e4 fca00890 fcc1082a d821fff8 fce0048e|FPR2=7ff0000000000000 FPR3=fff0000000000000
 +tr_fctiw_0_0_0|fc20181c fc40181e fc80048e|FPR3=0 FPSCR=0
 +tr_fctiw_0_0_80|fc20181c fc40181e fc80048e|FPR3=0 FPSCR=80
 +tr_fctiw_0_1_0|fc20181c fc40181e fc80048e|FPR3=8000000000000000 FPSCR=0

@@ -208,6 +208,8 @@ setting from `SPVolCtl` — see [Input](input.md).
           (`0032`); the exception bits, FI and FR stay out by choice (2026-11-29)
     - [x] The arithmetic, `frsp`, `fctiw(z)`, `fcmpu`/`fcmpo`, the moves, `mffs`, `mtfsf`, FPRF lazy: FP 4.65× and
           4.54× the interpreter (2.0× and 1.9× before), all 8.84× and 9.49× (2026-11-29)
+    - [x] FPRs cached in `d16`–`d31` within a block, written through: FP 8.46× and 8.46×, all 8.84× and 9.61×
+          (2026-11-29)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
