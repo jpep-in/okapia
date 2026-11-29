@@ -876,7 +876,8 @@ harness's timing kernels (V1). Every other form goes through its handler from da
   `reference/supermario/patchset/Custer/5-universal-interfaces-3.4.1-excluding-assembly.patch:146436-146442`). Nothing
   in SheepShaver writes that word, and `PatchROM` skips the ROM's own per-processor code (`SS/rom_patches.cpp:778-785`).
   7.6.1 on the TNT ROM has no `ppcf` at all (OkapiaBench's header, 2026-11-28), so on it no software takes a vector path
-  through Gestalt and the pair measures nothing; 8.6 is unchecked. OkapiaBench's header prints `ppcf` beside `cput`
+  through Gestalt and the pair measures nothing; nor on 8.6, which has no `ppcf` either (the pair read after Phase 4,
+  [Phase 5](#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter)). OkapiaBench's header prints `ppcf` beside `cput`
   (`tools/okapiabench/okapiabench.c:98`); the same word says whether `stfiwx` is announced, which kpx does not decode
   ([Calling the interpreter](#calling-the-interpreter)).
 - **With a New World ROM**, once one boots: SuperMario's start manager gives the ROM's 68k emulator an AltiVec buffer
@@ -1297,6 +1298,21 @@ file once an iteration); the exception bits, FI and FR, a decision with its cost
   Phase 4 on the application named for it, with OkapiaBench and Speedometer for the System's own vector use: whether
   the scalar path, translated, matches the vector one at the interpreter's cost. If it does, the default may become a
   750 (a decisions.md entry) and AltiVec stays with the interpreter.
+- **The pair after Phase 4 (2026-11-29, M3, desktop headless, canonical OkapiaBench `0e655fad…`, `--repeat 3`,
+  7.6.1 and 8.6 at once)**: every check of both models equals the interpreter's, and both Systems print
+  `ppcf none`. Interpreted, 7400/750 is 1.015 on 7.6.1 and 0.980 on 8.6 (geometric mean over the timed tests).
+  Translated, the 750 run first gives 0.962 and 0.964, and the 7400 run first gives 0.989 and 0.999; the median of
+  the six runs per model, pooled over both orders, gives 0.978 and 0.981. Pure integer tests such as `cpu_sieve`,
+  which cannot depend on the PVR, move by the same few percent. The first model run is the slower one, and no
+  difference is left beyond that order. This is what the [`cpuppc`](#the-guests-processor-cpuppc) analysis
+  expected: no software sees AltiVec through Gestalt, so the pair cannot answer this phase's question. The default
+  stays a 7400. The question waits for the `vec_` family and for something that announces vector instructions in
+  `ppcf`, which nothing in SheepShaver writes.
+- **Pitfall met on the way**: the desktop's `build/desktop` held objects built without `OKAPIA_JIT_PPC=1`, and
+  relinking with it produced a binary with no translator (`?jitppc: no PowerPC translator in this build`, which
+  `okapia-desktop.log` records). `run.py` does not check for `PowerPC translator running` behind a `jitppc true`
+  column, so it timed the interpreter in a column named for the translator. A change of that switch needs a clean
+  `OUT` (`src/hosts/desktop/Makefile:185-187`), or a fresh one: `OUT=<dir>`.
 - **Layout**: kpx keeps vector words in PowerPC order, byte i at host byte i ^ 3 and halfword i at i ^ 1 (`ev_mixed`,
   `ppc-operands.hpp:150-174`); `lvx` is four big-endian word reads at ea & ~15 (`ppc-execute.cpp:1314-1338`), so
   `LDR Q` then `REV32` matches the handlers. Lane-wise arithmetic needs no remapping; `vperm` (EOR #3 on indices and
@@ -1856,8 +1872,8 @@ what the interpreter loops ran (nested runs, declined blocks), since `record_ste
 - What Emu68's PowerPC translator serves (an Amiga PowerPC card, it seems) and what it took from its 68k side.
 - Whether the DR emulator announces its generated code, and what enabling it costs.
 - Whether the PowerPC engine boots 7.5.5.
-- Which application has both a vector and a scalar path and runs here, to time with each model; whether 7.6.1 and
-  8.6 answer Gestalt `ppcf` from the PVR; whether 7.6.1 boots with a 750.
+- Which application has both a vector and a scalar path and runs here, to time with each model; what writes Gestalt
+  `ppcf` on a real G4 under 8.6 (7.6.1 and 8.6 answer none here, whatever the PVR), and whether Okapia should.
 
 ## References
 
