@@ -1384,10 +1384,25 @@ What this points to, in the order of the time each costs:
        Keeping results in w29 is what gained: CoreMark +16 % on both Systems.
      - **Measured**: 8.6 alone, A-B-B-A, four runs each: all timed tests +2 to +3 % (59 of 75 faster).
      - **On a Pi 4**: the A72 is narrower than the M3, so the loads the read-only copy saved may count there.
-3. **A shorter address check**:
-   - Use the guest register as it is, without copying it to `w0`.
-   - Keep the guest RAM base in a register: no `mov #0x10000000` per access.
-   - That makes five instructions instead of seven.
+3. **A shorter address check**: done otherwise (2026-11-30).
+   - **What it waited on**: the access waited for `sub w16 = EA - low`, one cycle more on every hop of a pointer
+     walk.
+   - **Now**: X_BASE is the host address of guest 0, and the access is `[x20, wEA, UXTW]`, on rA itself when
+     there is no displacement. The check (`mov`, `sub`, `sub`, `tbz`) runs beside it, its branch taken only
+     outside the block.
+   - **Outside the block**: a stub has the cold thunk route the offset and runs the access again on
+     `[x20, x16]`.
+   - **Stores**: a store's value is made in x3 before the check, since the thunk keeps x0–x15 and x17 is the
+     check's.
+   - **The constant**: `mov #low` stays. No register is free for it, and an EOR with it equals the subtraction
+     only when the window is aligned to its own size, which RAM plus ROM is not.
+   - **Measured**: best of four, one System at a time, while another session ran two emulators (two runs of one
+     binary differed by up to 31 %). All timed tests +2 % and +3 %, CoreMark +13 % and +24 %. To read again on a
+     quiet machine.
+   - The original plan, for the record:
+     - Use the guest register as it is, without copying it to `w0` (done).
+     - Keep the guest RAM base in a register: no `mov #0x10000000` per access (no register free).
+     - That makes five instructions instead of seven.
 4. **CTR, LR and XER.CA kept in registers** across a loop rather than stored at every `bdnz`, `bl` or carry.
 5. **Smaller items**:
    - `spcflags` and the budget at backward transfers folded into one test;
