@@ -1276,6 +1276,21 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   (7.6.1) and 4.54× → 8.46× (8.6): `fp_fft` 11.2× and 11.1×, `fp_matrix` 6.5× and 6.5×, `fp_whet` 8.4× and 8.4×,
   `app_raytrace` 10.0× and 10.2×, `app_jpeg_enc` 6.2× and 6.8×; all 8.84× and 9.61×.
 
+Where Phase 4 leaves it (the run above, M3, 7.6.1 then 8.6, against the interpreter and against Phase 3's end):
+FP 8.46× and 8.46× (4.3× and 4.4× Phase 3), applications 9.7× and 9.7× (1.16×, 1.21×), Toolbox 9.8× and 9.7×,
+QuickDraw 9.4× and 11.0×, Color QuickDraw 9.7× and 10.5×, Embench 13.3× and 13.0×, CoreMark 14,303 and 13,866
+iterations a second (14,324 and 14,070 at Phase 3's end: the same within the noise), all 8.84× and 9.61×. No FP form
+is left to a handler; what is, in a whole run: 7.6.1 SheepShaver's opcode 5.4 M, `stswi` and `lswi` 5.1 M each,
+`isync` 2.2 M, `stswx`/`lswx` 0.09 M, `divwo.`, `divwuo.`, `icbi`, `mftb`, `twi`; 8.6 SheepShaver's opcode 5.2 M,
+`isync` 2.6 M, `stswx`/`lswx` 0.6 M, the rest under 0.05 M. Two runs made while other sessions loaded the machine
+(load average 22 to 27) measured 20 to 30 % less everywhere, and in one CoreMark on 8.6 read `FAIL`: under load its
+calibration chose 100,000 iterations, which ran 9.1 s, and CoreMark does not validate a run shorter than 10 s; the
+next run, every check equal. A check that differs with a halved CoreMark iteration count is that, not a translation.
+Not done: `fsel`, `fres`, `frsqrte` (no Mac OS run counted them); `fcmpu`'s field kept in NZCV for its branch
+(`fcmpu` 4.6 M and 8.1 M a run, about ten instructions each to save); FPRF kept pending across a chained exit (each
+block with an FP result classifies it once at its exit) and FPRs across blocks (a loop-carried value goes through the
+file once an iteration); the exception bits, FI and FR, a decision with its cost above; the Pi.
+
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
 - **Whether to start**: the pair `cpuppc 750` and `7400` ([Phase 2](#the-guests-processor-cpuppc)), read after
