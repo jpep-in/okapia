@@ -1,0 +1,36 @@
+ppc-cpu: a new CPU rounds to nearest, as its FPSCR says
+
+kpx keeps the host's rounding mode in step with FPSCR[RN], but only
+when an FPSCR move changes RN (mtfsf, mtfsfi, mtfsb0, mtfsb1).
+init_registers() set FPSCR to 0 and left the host mode alone, so a CPU
+made after another, as a port's restart does, rounded in whatever mode
+the last one left while its FPSCR said round to nearest; and the ROM's
+own mtfsfi 7,0, finding RN already 0, never put it right. It now sets
+FE_TONEAREST with FPSCR.
+
+jit-test's --restart-rounding (0017) holds it: the host rounding toward zero,
+a new CPU's fadd of 1 and 0.75 ulp must give 1 + 1 ulp. It failed
+before this patch in all three builds.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -25,6 +25,7 @@
+ #include "vm_alloc.h"
+ #include "cpu/vm.hpp"
+ #include "cpu/ppc/ppc-cpu.hpp"
++#include <fenv.h>
+ #ifndef SHEEPSHAVER
+ #include "basic-kernel.hpp"
+ #endif
+@@ -149,6 +150,10 @@
+ 	lr() = 0;
+ 	ctr() = 0;
+ 	pc() = 0;
++	// FPSCR was set to 0 above. The host's rounding mode follows FPSCR[RN]
++	// only when an FPSCR move changes RN, so a CPU made after another, as at a
++	// restart, would otherwise round in whatever mode the last one left.
++	fesetround(FE_TONEAREST);
+ }
+ 
+ void powerpc_cpu::init_flight_recorder()

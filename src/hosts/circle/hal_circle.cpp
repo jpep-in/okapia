@@ -160,6 +160,22 @@ bool COkapiaBoard::Start (const char *pName)
     m_Logger.Write (pName, LogNotice, "Okapia %s (%s), built " __DATE__ " " __TIME__,
                     OKAPIA_VERSION, OKAPIA_BUILD_FLAGS);
 
+    // FPCR as IEEE 754 and the PowerPC want it: round to nearest, denormals
+    // kept, NaNs propagated. The architecture leaves FZ, DN and RMode UNKNOWN
+    // after a reset and neither the firmware nor Circle writes them; kpx's
+    // interpreter and translator both compute in whatever FPCR holds, and with
+    // FZ set every denormal would become zero without a sign. QEMU always
+    // resets it to 0, so only a board can say what it held.
+    {
+        unsigned long nFPCR;
+        asm volatile ("mrs %0, fpcr" : "=r" (nFPCR));
+        if (nFPCR != 0)
+        {
+            m_Logger.Write (pName, LogWarning, "FPCR was %lx at boot; set to 0", nFPCR);
+        }
+        asm volatile ("msr fpcr, %0" :: "r" (0UL));
+    }
+
     if (!m_Interrupt.Initialize () || !m_Timer.Initialize ())
     {
         m_Logger.Write (pName, LogError, "Interrupt or timer failed");
