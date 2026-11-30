@@ -127,6 +127,7 @@ line, 370 a frame, 22,255 Hz. The routine (`$29EA` on the SE) fills the buffer w
 over 74 words, and repeats them with a period of 37 words: 601.5 Hz, its third harmonic fading. `rom_chime.cpp`
 matches the routine's code around the long, so it replays that code and no other. Checked against Snow's SE: same
 partials and decay (the third harmonic 33%, 13%, 7% of the fundamental at 0, 0.3 and 0.6 s), 0.70 s.
+Both the SE and the Mac II chimes were heard at power-on and on Restart on the desktop host (2026-11-30).
 
 **Validation**: the first three renders were compared with Mactracker's recordings — same duration and partials for the
 9600 (240, 286, 722 Hz) and the Quadra (G, C, G, C, E), partial-by-partial evolution for the Mac II, with the step
@@ -143,7 +144,7 @@ duration fitted by least squares — and approved by ear. See the
 - [x] Volume and mute applied to the samples (2026-09-14)
 - [x] Output switched from the boot menu without powering off (2026-09-14)
 - [x] Startup chime from the ROM, three forms, fallback ROM, replay at every restart (2026-09-14)
-- [x] The SE's boot beep and the Mac II's 256 KB ROM, both checked against Snow or the IIci render (2026-11-30)
+- [x] The SE's boot beep and the Mac II's 256 KB ROM, both checked against Snow or the IIci render, and heard on the desktop host (2026-11-30)
 - [x] System 7.1.2: sound with the Sound Manager 3 extension installed, on a Pi 4 (2026-11-11)
 - [ ] System 7.0.1 with QuickTime and Sound Manager 3: untried
 - [ ] System 7.1 crash with odd sound from the jack, then a restart to the boot menu (2026-09-14): leading
