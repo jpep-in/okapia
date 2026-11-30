@@ -72,7 +72,8 @@ the acceleration and the Mouse control panel are the Mac's own. But the ROM scal
 can learn otherwise. `TellMacTheMouseResolution()` calls `CursorDeviceDispatch` once the Macintosh is idle:
 selector 11 (`CrsrDevNextDevice`, walking the device list from NIL, `CrsrDev.a:516`) then selector 10
 (`CrsrDevSetUnitsPerInch`, which recomputes the tables, `CrsrDev.a:488`) with `mousedpi`. Verified on System 7.1:
-record found at `0x25680`, call accepted.
+record found at `0x25680`, call accepted. Once per Macintosh: a restart rebuilds the device list at 200 dpi, so
+`InputInit()`, which runs before every start, clears the flag (verified on 7.5.5 by a scripted Restart: told twice).
 
 ### Acceleration, PowerPC engine: the ROM's curve, applied here
 
@@ -119,6 +120,10 @@ from the emulation core every 512 drains and publishes it to the handler, which 
 - [ ] Mouse wheel (reported by Circle, ignored)
 
 ## Pitfalls
+
+- **Once per Macintosh is not once per Okapia.** `TellMacTheMouseResolution()` kept its "done" flag in a static
+  local until 2026-11-30, so after a restart from Mac OS the next Macintosh went back to assuming 200 dpi. Anything
+  told to the guest once belongs to that guest: clear it in `InputInit()`, which runs before every start.
 
 - **Never type the key table by hand.** The hand-written one had all four arrows wrong: `ADBKeyDown()` takes *raw ADB*
   codes, which agree with Mac virtual key codes for letters and digits and differ for the arrows. Up went out as
