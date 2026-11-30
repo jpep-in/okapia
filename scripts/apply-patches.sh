@@ -8,7 +8,9 @@
 # header, each a candidate to send upstream.
 #
 # Idempotent on purpose — bootstrap runs it, and so does anyone who is not sure.
-# A patch already applied is reported and skipped, never applied twice.
+# A patch already applied is reported and skipped, never applied twice. A series
+# may stack: a later patch may change the lines an earlier one changed or stands
+# beside, so which are in is asked of the series, not of each patch alone (below).
 #
 # --check applies nothing and answers with its exit status, which is what a
 # build rule wants: a kernel compiled against an unpatched tree would fail in
@@ -24,6 +26,8 @@ CHECK_ONLY=0
 
 missing=0
 found=0
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "${SCRATCH}"' EXIT
 for set in "${REPO_ROOT}"/patches/*/; do
     [ -d "${set}" ] || continue
     submodule="$(basename "${set}")"
@@ -33,14 +37,40 @@ for set in "${REPO_ROOT}"/patches/*/; do
         exit 1
     fi
 
+    series=()
     for patch in "${set}"*.patch; do
-        [ -e "${patch}" ] || continue
-        found=1
+        [ -e "${patch}" ] && series+=("${patch}")
+    done
+    [ "${#series[@]}" -gt 0 ] || continue
+    found=1
+
+    # Already in? git says so by accepting a patch in reverse, which is cheaper and
+    # more honest than a marker of our own. Taken off in reverse order, as a stack,
+    # from a scratch copy of the files the series touches, where git apply works as
+    # patch does (no repository there), nested submodules' files included: the work
+    # tree is not touched.
+    copy="${SCRATCH}/${submodule}"
+    mkdir -p "${copy}"
+    while read -r file; do
+        if [ -e "${TARGET}/${file}" ]; then
+            mkdir -p "${copy}/$(dirname "${file}")"
+            cp "${TARGET}/${file}" "${copy}/${file}"
+        fi
+    done < <(sed -n 's|^diff --git a/\([^ ]*\) b/.*|\1|p' "${series[@]}" | sort -u)
+    applied=()
+    for (( i = ${#series[@]} - 1; i >= 0; i-- )); do
+        if (cd "${copy}" && git apply --reverse "${series[i]}") 2>/dev/null; then
+            applied[i]=1
+        else
+            applied[i]=0
+        fi
+    done
+
+    for (( i = 0; i < ${#series[@]}; i++ )); do
+        patch="${series[i]}"
         name="${submodule}/$(basename "${patch}")"
 
-        # Already in? git says so by refusing to apply it forwards and accepting it
-        # in reverse. That is cheaper and more honest than a marker of our own.
-        if git -C "${TARGET}" apply --reverse --check "${patch}" 2>/dev/null; then
+        if [ "${applied[i]}" -eq 1 ]; then
             [ "${CHECK_ONLY}" -eq 1 ] || echo "  already applied  ${name}"
             continue
         fi
