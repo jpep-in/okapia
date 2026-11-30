@@ -213,8 +213,13 @@ void ChooserSettleEngines (TChooser *pChooser)
 // what something looks like.
 static const TGlyphImage *EraIcon (const char *pSystem)
 {
+    // System 5's System Folder carries the same little Macintosh as System 6's;
+    // before it the Finder drew a folder like any other.
     switch (pSystem[0])
     {
+    case '1': case '2': case '3': case '4':
+                return &OkapiaIconFolder;
+    case '5':
     case '6':   return &OkapiaIconSystem6;
     case '7':   return &OkapiaIconSystem7;
     case '8':   return &OkapiaIconMacOS8;

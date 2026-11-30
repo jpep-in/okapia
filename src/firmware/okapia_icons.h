@@ -86,6 +86,9 @@ extern const TGlyphImage OkapiaIconSystem6;
 extern const TGlyphImage OkapiaIconSystem7;
 extern const TGlyphImage OkapiaIconMacOS8;
 extern const TGlyphImage OkapiaIconMacOS9;
+// A plain folder: the System Folder before System 5, which the Finder did not
+// mark (scripts/gen-icons.py takes System 6's little Macintosh out).
+extern const TGlyphImage OkapiaIconFolder;
 
 // Okapia's own, and the only one here that is drawn rather than traced: a
 // CD-ROM is a medium, not an era. assets/icons/cdrom.svg is the drawing and
