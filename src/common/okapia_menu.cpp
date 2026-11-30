@@ -2399,6 +2399,12 @@ static bool PrefsFileSet (const char *pName, const char *pValue, bool bAdd)
 
 static bool PrefsFileGet (const char *pName, char *pOut, unsigned nSize);
 
+// Each line of the welcome page's ROMs: the preference that names it, and what
+// to say when there is none.
+static const char *const WELCOME_ROM_KEYS[WelcomeRomCount] = { "romse", "romii", "rom", "romppc" };
+static const TStringId WELCOME_ROM_NONE[WelcomeRomCount] =
+    { StrWelcomeRomNoneSe, StrWelcomeRomNoneMacii, StrWelcomeRomNone68k, StrWelcomeRomNonePpc };
+
 // What the workspace holds, read again after every change.
 static void WelcomeGather (void)
 {
@@ -2434,20 +2440,22 @@ static void WelcomeGather (void)
         {
             memset (&W.Rom[e], 0, sizeof W.Rom[e]);
             snprintf (W.Rom[e].Line, sizeof W.Rom[e].Line, "%s", Str (StrWelcomeRomNone));
-            snprintf (W.Rom[e].Note, sizeof W.Rom[e].Note, "%s",
-                      Str (e == WelcomeRom68k ? StrWelcomeRomNone68k : StrWelcomeRomNonePpc));
+            snprintf (W.Rom[e].Note, sizeof W.Rom[e].Note, "%s", Str (WELCOME_ROM_NONE[e]));
         }
         W.bNothingStarts = false;
         return;
     }
 
-    // The ROMs: for each engine, the one the preferences name, else the first
-    // usable one of its family, as the installer chose (card_rom).
+    // The ROMs: for each family, the one the preferences name, else the first
+    // usable one, as the installer chose (card_rom) and as each start does for
+    // the SE's and the Mac II's (FirmwareRom68kFor).
     char Named[WelcomeRomCount][64];
-    PrefsFileGet ("rom", Named[WelcomeRom68k], sizeof Named[0]);
-    PrefsFileGet ("romppc", Named[WelcomeRomPowerPC], sizeof Named[0]);
+    for (unsigned e = 0; e < WelcomeRomCount; e++)
+    {
+        PrefsFileGet (WELCOME_ROM_KEYS[e], Named[e], sizeof Named[0]);
+    }
     TRomFacts Chosen[WelcomeRomCount];
-    char ChosenCard[WelcomeRomCount][64] = { "", "" };
+    char ChosenCard[WelcomeRomCount][64] = { "", "", "", "" };
     DIR *pDir = opendir (CardPath ("/"));
     if (pDir != 0)
     {
@@ -2474,13 +2482,9 @@ static void WelcomeGather (void)
             {
                 continue;
             }
-            // The SE's and the Mac II's go with the 68k ROM, not instead of it:
-            // each start finds them on the card itself (kernel.cpp, ChooseRom).
-            if (Facts.Kind == Rom68kSE || Facts.Kind == Rom68kMacII)
-            {
-                continue;
-            }
-            const unsigned e = Facts.Kind == Rom68k ? WelcomeRom68k : WelcomeRomPowerPC;
+            const unsigned e = Facts.Kind == Rom68kSE    ? WelcomeRomSE
+                             : Facts.Kind == Rom68kMacII ? WelcomeRomMacII
+                             : Facts.Kind == Rom68k      ? WelcomeRom68k : WelcomeRomPowerPC;
             const bool bNamed = strcmp (Named[e], Card) == 0;
             if (ChosenCard[e][0] == '\0' || (bNamed && strcmp (Named[e], ChosenCard[e]) != 0))
             {
@@ -2497,23 +2501,24 @@ static void WelcomeGather (void)
         if (ChosenCard[e][0] == '\0')
         {
             snprintf (R.Line, sizeof R.Line, "%s", Str (StrWelcomeRomNone));
-            snprintf (R.Note, sizeof R.Note, "%s",
-                      Str (e == WelcomeRom68k ? StrWelcomeRomNone68k : StrWelcomeRomNonePpc));
+            snprintf (R.Note, sizeof R.Note, "%s", Str (WELCOME_ROM_NONE[e]));
             continue;
         }
         R.bThere = true;
         snprintf (R.CardPath, sizeof R.CardPath, "%s", ChosenCard[e]);
         snprintf (R.Line, sizeof R.Line, "%s · %s", Chosen[e].Identity, ChosenCard[e] + 1);
         snprintf (R.Note, sizeof R.Note, "%s",
-                  Str (e == WelcomeRom68k ? (Chosen[e].bRecommended ? StrWelcomeRomStarts68k
-                                                                     : StrWelcomeRomNotQuadra)
-                       : Chosen[e].nFirstSystem >= 810 ? StrWelcomeRomStartsNew
-                                                       : StrWelcomeRomStartsOld));
+                  Str (e == WelcomeRomSE    ? StrWelcomeRomStartsSe
+                     : e == WelcomeRomMacII ? StrWelcomeRomStartsMacii
+                     : e == WelcomeRom68k   ? (Chosen[e].bRecommended ? StrWelcomeRomStarts68k
+                                                                      : StrWelcomeRomNotQuadra)
+                     : Chosen[e].nFirstSystem >= 810 ? StrWelcomeRomStartsNew
+                                                     : StrWelcomeRomStartsOld));
         R.bChime = HostChimeKnown (ChosenCard[e]);
     }
 
-    // The disks, each with what the ROMs at hand make of it.
-    const TRomFacts *p68k = W.Rom[WelcomeRom68k].bThere ? &Chosen[WelcomeRom68k] : 0;
+    // The disks, each with what the ROMs at hand make of it: for a 68k System,
+    // the ROM its start would take (RomForSystem).
     const TRomFacts *pPpc = W.Rom[WelcomeRomPowerPC].bThere ? &Chosen[WelcomeRomPowerPC] : 0;
     W.bNothingStarts = false;
     bool bAnyStarts = false;
@@ -2537,6 +2542,11 @@ static void WelcomeGather (void)
             default:                  break;
             }
         }
+        const TRomKind Kind68k = RomForSystem (nCode, false, W.Rom[WelcomeRomSE].bThere,
+                                               W.Rom[WelcomeRomMacII].bThere);
+        const unsigned e68k = Kind68k == Rom68kSE ? WelcomeRomSE
+                            : Kind68k == Rom68kMacII ? WelcomeRomMacII : WelcomeRom68k;
+        const TRomFacts *p68k = W.Rom[e68k].bThere ? &Chosen[e68k] : 0;
         const TDiskJudgement J = DiskJudge (true, bBlessed, nCode, Flavour, p68k, pPpc);
         bAnyStarts = bAnyStarts || DiskJudgementStarts (J);
         if (W.nSystems < WELCOME_LINES)
@@ -2994,12 +3004,11 @@ static int WelcomeAdapter (int nIndex)
         WelcomeAdd (true);
         break;
 
-    case WelcomeListen68k:
-    case WelcomeListenPowerPC:
+    case WelcomeListen:
     {
         // Played as the board plays it; the page does not change.
-        const TWelcomeRom &R = s_Welcome.Rom[WelcomeOperate (&s_Welcome, nIndex) == WelcomeListen68k
-                                             ? WelcomeRom68k : WelcomeRomPowerPC];
+        const TWelcomeRom &R = s_Welcome.Rom[s_Welcome.nListen < WelcomeRomCount ? s_Welcome.nListen
+                                                                                  : WelcomeRom68k];
         if (R.bThere)
         {
             HostChimeListen (R.CardPath);
@@ -3092,7 +3101,7 @@ bool FirmwareWelcome (void)
     }
     // A ROM copied in by hand is shown on the page; the engine reads only the
     // one the preferences name, so the page's choice is written down.
-    static const char *const Keys[WelcomeRomCount] = { "rom", "romppc" };
+    const char *const *Keys = WELCOME_ROM_KEYS;
     for (unsigned e = 0; e < WelcomeRomCount; e++)
     {
         char Named[64] = "";

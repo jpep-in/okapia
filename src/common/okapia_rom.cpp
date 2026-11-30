@@ -126,8 +126,8 @@ void RomIdentifyBytes (const unsigned char *pData, unsigned long nBytes, TRomFac
     // version word alone.
     if (nStored == QUADRA_CHECKSUM)     pIdentity = "Quadra/Centris 610, 650, 800 ROM (1993)";
     else if (nStored == 0x368CADFEu)    pIdentity = "Mac IIci ROM";
-    else if (nStored == SE_CHECKSUM)    pIdentity = "Mac SE ROM";
-    else if (nStored == MACII_CHECKSUM) pIdentity = "Mac II ROM";
+    else if (nStored == SE_CHECKSUM)    pIdentity = "Macintosh SE ROM (1987)";
+    else if (nStored == MACII_CHECKSUM) pIdentity = "Macintosh II ROM (1987)";
     Say (pFacts->Identity, sizeof pFacts->Identity, pIdentity);
 
     // The two that are not 32-bit clean and still start, on the 24-bit mask:
