@@ -179,7 +179,7 @@ static TKernelTimerHandle s_hChimeTimer;
 // serves at its full rate — and searched in memory. Both buffers are taken once
 // and kept: a restart renders into the same ones.
 static const u32 CHIME_ROM_MAX   = 0x400000;       // the largest ROM image
-static const u32 CHIME_ROM_MIN   = 0x80000;        // the smallest that has a chime
+static const u32 CHIME_ROM_MIN   = 0x40000;        // the SE's and the Mac II's, the smallest that chime
 
 static u8 *s_pChimeRom;
 

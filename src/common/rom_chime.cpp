@@ -8,6 +8,8 @@
 
 #include "rom_chime.h"
 
+#include <string.h>
+
 static u32 BE32 (const u8 *p)
 {
     return (u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3];
@@ -216,6 +218,87 @@ static bool FindSynthesised (const u8 *pRom, u32 nRomBytes, TRomChime *pOut)
     return false;
 }
 
+/*
+ *  The compacts' boot beep (SE ROM, the routine at $29EA)
+ *
+ *  No sound chip: the video circuit reads one word of the sound buffer per scan
+ *  line, 370 a frame at 22,254.5 Hz, and plays its high byte. The routine fills
+ *  the buffer with stairs of 19 samples taken from a long, lowest byte first
+ *  ($C006FA40 on the SE), lets one frame play, then at every frame smooths it,
+ *  (x[i-1] + 2 x[i] + x[i+1] + 3) / 4 written to words 0-73 from words 73-148,
+ *  and repeats those words through the buffer with a period of 37: 601 Hz, whose
+ *  overtones each frame's smoothing takes away. The caller's moveq gives the
+ *  number of smoothing frames (40 on the SE, at $68). The code around the long
+ *  is matched whole: the renderer replays that code and no other.
+ */
+
+static const u8 COMPACT_FILL[]   = { 0x70, 0x04, 0x22, 0x3C };       // moveq #4,d0; move.l #fill,d1
+static const u8 COMPACT_STAIRS[] = { 0x74, 0x13, 0x10, 0x81, 0x54, 0x48, 0x53, 0x42, 0x66, 0xF8,
+                                     0xE0, 0x89, 0x66, 0xF2, 0x51, 0xC8, 0xFF, 0xEA };
+static const u8 COMPACT_SMOOTH[] = { 0x43, 0xE8, 0x00, 0x92, 0x70, 0x49 };   // lea 146(a0),a1; moveq #73,d0
+static const u8 COMPACT_REPEAT[] = { 0x30, 0x3C, 0x01, 0x27, 0x10, 0xA8, 0xFF, 0xB6 };  // move.w #295,d0; move.b -74(a0),(a0)
+static const u8 COMPACT_ENTRY[]  = { 0x36, 0x00, 0x4B, 0xF9 };       // move.w d0,d3; lea VIA,a5
+static const u32 COMPACT_REACH   = 0x60;    // how far apart the pieces may be
+
+static bool Matches (const u8 *pRom, u32 nRomBytes, u32 nOffset, const u8 *pWhat, u32 nBytes)
+{
+    return Inside (nRomBytes, nOffset, nBytes) && memcmp (pRom + nOffset, pWhat, nBytes) == 0;
+}
+
+// The first offset in [nFrom, nFrom + nReach) where pWhat is, or ~0u.
+static u32 Near (const u8 *pRom, u32 nRomBytes, u32 nFrom, u32 nReach, const u8 *pWhat, u32 nBytes)
+{
+    for (u32 o = nFrom & ~1u; o < nFrom + nReach; o += 2)
+    {
+        if (Matches (pRom, nRomBytes, o, pWhat, nBytes))
+        {
+            return o;
+        }
+    }
+    return ~0u;
+}
+
+static bool FindCompact (const u8 *pRom, u32 nRomBytes, TRomChime *pOut)
+{
+    for (u32 o = 0; o + sizeof COMPACT_FILL + 4 + sizeof COMPACT_STAIRS <= nRomBytes; o += 2)
+    {
+        if (   !Matches (pRom, nRomBytes, o, COMPACT_FILL, sizeof COMPACT_FILL)
+            || !Matches (pRom, nRomBytes, o + 8, COMPACT_STAIRS, sizeof COMPACT_STAIRS)
+            || Near (pRom, nRomBytes, o, COMPACT_REACH, COMPACT_SMOOTH, sizeof COMPACT_SMOOTH) == ~0u
+            || Near (pRom, nRomBytes, o, COMPACT_REACH * 2, COMPACT_REPEAT, sizeof COMPACT_REPEAT) == ~0u)
+        {
+            continue;
+        }
+        const u32 nEntry = Near (pRom, nRomBytes, o > COMPACT_REACH ? o - COMPACT_REACH : 0,
+                                 COMPACT_REACH, COMPACT_ENTRY, sizeof COMPACT_ENTRY);
+        if (nEntry == ~0u)
+        {
+            continue;
+        }
+        // The boot's call: moveq #frames,d0; bsr.w entry.
+        for (u32 c = 0; c + 6 <= nRomBytes; c += 2)
+        {
+            const u8 *q = pRom + c;
+            if (q[0] != 0x70 || q[2] != 0x61 || q[3] != 0x00
+                || c + 4 + (u32) (s32) (s16) BE16 (q + 4) != nEntry)
+            {
+                continue;
+            }
+            const int nCount = (int) (signed char) q[1];
+            if (nCount < 1 || nCount > 120)
+            {
+                continue;
+            }
+            pOut->Kind    = RomChimeCompact;
+            pOut->nOffset = o + 4;
+            pOut->nFrames = (u32) nCount;
+            pOut->nRate   = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
 TRomChimeResult RomChimeFind (const u8 *pRom, u32 nRomBytes, TRomChime *pOut)
 {
     const TRomChimeResult Beep = FindBeep (pRom, nRomBytes, pOut);
@@ -223,7 +306,8 @@ TRomChimeResult RomChimeFind (const u8 *pRom, u32 nRomBytes, TRomChime *pOut)
     {
         return Beep;
     }
-    if (FindSampled (pRom, nRomBytes, pOut) || FindSynthesised (pRom, nRomBytes, pOut))
+    if (   FindSampled (pRom, nRomBytes, pOut) || FindSynthesised (pRom, nRomBytes, pOut)
+        || FindCompact (pRom, nRomBytes, pOut))
     {
         return RomChimeFound;
     }
@@ -378,11 +462,95 @@ static unsigned RenderSynthesised (const u8 *pRom, const TRomChime *pChime,
     return j;
 }
 
+// The video circuit's rate on the compacts: 7.8336 MHz / 352.
+static const u32 COMPACT_RATE   = 22255;
+static const unsigned COMPACT_WORDS = 370;      // one per scan line, a frame
+
+static unsigned RenderCompact (const u8 *pRom, const TRomChime *pChime,
+                               s16 *pStereo, unsigned nMaxFrames)
+{
+    u8 Buffer[COMPACT_WORDS];
+    {
+        u32 nFill = BE32 (pRom + pChime->nOffset);
+        unsigned n = 0;
+        for (unsigned nPass = 0; nPass < 5; nPass++)
+        {
+            for (u32 d = nFill; d != 0; d >>= 8)
+            {
+                for (unsigned k = 0; k < 19; k++, n++)
+                {
+                    if (n < COMPACT_WORDS)
+                    {
+                        Buffer[n] = (u8) d;
+                    }
+                }
+            }
+        }
+        for (; n < COMPACT_WORDS; n++)
+        {
+            Buffer[n] = 0x80;
+        }
+    }
+
+    u64 nChip = 0;
+    s32 nPrevious = 0, nCurrent = 0;
+    unsigned j = 0;
+    double fIn = 0.0, fOut = 0.0;
+    const double fPole = 0.99715;           // 20 Hz at 44 100 Hz
+    s32 nPeak = 1;
+    const unsigned nPlayed = pChime->nFrames + 2;   // the stairs, then each smoothing
+
+    for (unsigned nFrame = 0; nFrame < nPlayed && j < nMaxFrames; nFrame++)
+    {
+        if (nFrame > 0)
+        {
+            for (unsigned i = 0; i < 74; i++)
+            {
+                Buffer[i] = (u8) (((unsigned) Buffer[73 + i] + 2u * Buffer[74 + i] + Buffer[75 + i] + 3) >> 2);
+            }
+            for (unsigned i = 74; i < COMPACT_WORDS; i++)
+            {
+                Buffer[i] = Buffer[i - 37];
+            }
+        }
+        for (unsigned w = 0; w < COMPACT_WORDS && j < nMaxFrames; w++)
+        {
+            nPrevious = nCurrent;
+            nCurrent = Buffer[w];
+            nChip++;
+            while ((u64) j * COMPACT_RATE <= nChip * ROM_CHIME_OUTPUT_RATE && j < nMaxFrames)
+            {
+                const double fT = (double) ((u64) j * COMPACT_RATE) / ROM_CHIME_OUTPUT_RATE
+                                - (double) (nChip - 1);
+                const double fX = nPrevious + (nCurrent - nPrevious) * fT;
+                const double fY = fX - fIn + fPole * fOut;
+                fIn = fX;
+                fOut = j == 0 ? 0.0 : fY;
+                const s32 nY = (s32) (fOut * 64.0);
+                nPeak = nY > nPeak ? nY : (-nY > nPeak ? -nY : nPeak);
+                pStereo[j * 2] = (s16) (nY > 32767 ? 32767 : nY < -32767 ? -32767 : nY);
+                j++;
+            }
+        }
+    }
+
+    for (unsigned k = 0; k < j; k++)
+    {
+        const s16 v = (s16) ((s32) pStereo[k * 2] * HALF_SCALE / nPeak);
+        pStereo[k * 2] = v;
+        pStereo[k * 2 + 1] = v;
+    }
+    return j;
+}
+
 unsigned RomChimeRender (const u8 *pRom, u32 nRomBytes, const TRomChime *pChime,
                          s16 *pStereo, unsigned nMaxFrames)
 {
     (void) nRomBytes;
-    return pChime->Kind == RomChimeSynthesised
-               ? RenderSynthesised (pRom, pChime, pStereo, nMaxFrames)
-               : RenderSamples (pRom, pChime, pStereo, nMaxFrames);
+    switch (pChime->Kind)
+    {
+    case RomChimeSynthesised:   return RenderSynthesised (pRom, pChime, pStereo, nMaxFrames);
+    case RomChimeCompact:       return RenderCompact (pRom, pChime, pStereo, nMaxFrames);
+    default:                    return RenderSamples (pRom, pChime, pStereo, nMaxFrames);
+    }
 }
