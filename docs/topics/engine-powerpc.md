@@ -16,9 +16,12 @@
   | `macosrom16.rom` | `<CHRP-BOOT>`, 1,900 KB, LZSS | `NewWorld v1.0` | **8.1 → 9.0.4** — refuses anything older |
 
   `scripts/check-rom.py` recognises both forms, decompresses in memory, names the type and the Mac OS range it
-  allows.
+  allows. Only the New World files 1.1 to 1.6 start, with NanoKernel v1.02. Every file from 1.7.1 on carries a
+  NanoKernel 2, including all those shipped with 9.0.2 and later, and stops at "Unsupported ROM type" — see
+  [Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md).
 - **Systems**: 7.5.2, 7.5.3, 7.5.5, 7.6, 7.6.1, 8.0, 8.1, 8.5, 8.6, 9.0 and 9.0.4 are the versions upstream
-  patches (`SheepShaver/src/rsrc_patches.cpp`, `NEWS`). Nothing beyond 9.0.4.
+  patches (`SheepShaver/src/rsrc_patches.cpp`, `NEWS`). Nothing beyond 9.0.4: 9.1 and later need the NanoKernel 2
+  interface, not an MMU ([study](../notes/research/macos9-nanokernel2.md)).
 - **Which engine starts a System**: 8.5 and later only SheepShaver; before 7.5.2 only Basilisk; a universal
   System in between, what its `engine` line says — see [Boot menu](boot-menu.md#engines).
 - **Restart** is instant when the startup does not change — see [Startup and shutdown](startup-and-shutdown.md).
@@ -144,6 +147,8 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [ ] Evaluate `jit68k`, the ROM's own 68k recompiler
 - [ ] Boot-finished signal; a boot from a New World ROM file recorded
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
+- [ ] Mac OS 9.1 to 9.2.2: a native NanoKernel 2 interface, as Classic and Blue provide
+      ([study](../notes/research/macos9-nanokernel2.md#routes-none-chosen)); no route chosen
 
 ## Pitfalls
 
@@ -164,6 +169,11 @@ setting from `SPVolCtl` — see [Input](input.md).
   [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).
 - **The Basilisk ROM check does not apply**: the `0x067C` word and the leading checksum are 68k properties;
   PowerPC ROMs are identified by the nanokernel string (`rom_patches.cpp:682-694`), six accepted.
+- **A New World file is called usable before the engine sees it.** `src/common/okapia_rom.cpp:60-72` and
+  `scripts/check-rom.py` accept every `<CHRP-BOOT>` file as "Mac OS 8.1 to 9.0.4", but `PatchROM()` refuses every
+  file with a NanoKernel 2 (1.7.1 and later), checked on the desktop host with 1.7.1, 3.7, 6.1 and 10.2.1. The
+  NanoKernel's version, at the ConfigInfo's `KernelCodeOffset`, tells them apart
+  ([study](../notes/research/macos9-nanokernel2.md#pitfalls)).
 - **`set -o pipefail` with `strings f | grep -q pattern`** answers "no" when the pattern is there: `grep -q` exits
   early, `strings` dies of SIGPIPE, and that is the pipeline's status. Use `grep -qa` on the file.
 
@@ -180,10 +190,14 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **2026-09-07** — Chain boot replaced by the merged image.
 - **2026-09-13** — Pi 4 Speedometer after the first performance changes: benchmark average 5.17 → 11.08, CPU
   1.24 → 2.96 (95% of a Power Mac 6100/60).
+- **2026-11-30** — Study of Mac OS 9.1 to 9.2.2. The 44 New World files were compared with `rom_patches.cpp`, and
+  five of them booted. Classic and Blue show that the barrier is the NanoKernel 2 interface, not an MMU
+  ([Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md)).
 
 ## References
 
 - `SheepShaver/src/rom_patches.cpp:148-199`, `:674-694`, `:728`; `emul_op.cpp:286`, `:426-434`;
   `kpx_cpu/src/cpu/vm.hpp:27`, `:192-218`; `kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:619-700`;
   `Unix/main_unix.cpp:183-189`, `:1011-1140`, `:1473`; `Unix/configure.ac:1580-1618`
-- [infinite-mac study](../notes/research/infinite-mac.md), [PowerPC mouse note](../notes/dev/2026-09-09-powerpc-mouse.md)
+- [infinite-mac study](../notes/research/infinite-mac.md), [PowerPC mouse note](../notes/dev/2026-09-09-powerpc-mouse.md),
+  [Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md)

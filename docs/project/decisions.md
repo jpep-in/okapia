@@ -129,7 +129,9 @@ validated default, and it does not change the interpreted PowerPC engine.
 ### PowerPC ROMs: Old World TNT or New World
 
 - **Decision**: a 4 MB Old World ROM (such as `powermac9600v1.rom`, TNT) for Mac OS 7.5.2 → 9.0.4, or a
-  New World `<CHRP-BOOT>` file for 8.1 → 9.0.4. Checked by `scripts/check-rom.py`.
+  New World `<CHRP-BOOT>` file for 8.1 → 9.0.4. Checked by `scripts/check-rom.py`. Only New World files 1.1 to 1.6
+  (NanoKernel 1) start; later ones carry a NanoKernel 2 that the engine refuses
+  ([Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md)).
 
 ## Display
 
