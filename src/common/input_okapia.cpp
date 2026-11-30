@@ -674,14 +674,19 @@ static void ReadMouseSettings (void)
 extern bool MacIsExecuting (void);
 extern bool MacHasBeenIdle (void);
 
+// Once per Macintosh, not once per Okapia: a restart from Mac OS rebuilds the
+// cursor device list at 200 dpi (CrsrDev.a:2045), so InputInit(), which runs
+// before every start, clears it. Until 2026-11-30 it was a static local, and
+// every Macintosh after the first was left assuming 200.
+static bool s_bResolutionTold;
+
 void TellMacTheMouseResolution (void)
 {
-    static bool s_bDone;
-    if (s_bDone || !MacIsExecuting ())
+    if (s_bResolutionTold || !MacIsExecuting ())
     {
         return;
     }
-    s_bDone = true;
+    s_bResolutionTold = true;
 
     /*
      *  Called from idle_wait(), and the call site is not a detail.
@@ -882,6 +887,7 @@ void InputInit (void)
 #else
     s_nPendingDX = 0;
     s_nPendingDY = 0;
+    s_bResolutionTold = false;          // the next Macintosh is told again
 #endif
 #ifdef SHEEPSHAVER
     s_nCarryX = 0;
