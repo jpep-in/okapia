@@ -27,10 +27,10 @@ static int s_nPrepare  = -1;
 static int s_nCard     = -1;
 static int s_nOpen     = -1;
 static int s_nCreate   = -1;
-static int s_nChoose[WelcomeRomCount] = { -1, -1 };
-static int s_nListen[WelcomeRomCount] = { -1, -1 };
-static int s_nRomLine[WelcomeRomCount] = { -1, -1 };
-static int s_nRomNote[WelcomeRomCount] = { -1, -1 };
+static int s_nChoose[WelcomeRomCount] = { -1, -1, -1, -1 };
+static int s_nListen[WelcomeRomCount] = { -1, -1, -1, -1 };
+static int s_nRomLine[WelcomeRomCount] = { -1, -1, -1, -1 };
+static int s_nRomNote[WelcomeRomCount] = { -1, -1, -1, -1 };
 static int s_nAddSys   = -1;
 static int s_nContinue = -1;
 static int s_nQuit     = -1;
@@ -293,12 +293,13 @@ void WelcomeDraw (TSurface *pSurface, TWelcome *pWelcome)
         LayoutSectionGap (&Layout);
     }
 
-    // The ROMs, one line an engine: its name in a column of its own, what it
-    // is beside it with its two buttons, and under it what it starts.
+    // The ROMs, one line a family, oldest first: its name in a column of its
+    // own, what it is beside it with its two buttons, and under it what it starts.
     {
         TPageGroup Group;
         PageGroupBegin (&s_Page, &Group, Str (StrWelcomeStepRom));
-        static const TStringId Engines[WelcomeRomCount] = { StrWelcomeFl68k, StrWelcomeFlPpc };
+        static const TStringId Engines[WelcomeRomCount] =
+            { StrWelcomeFlSe, StrWelcomeFlMacii, StrWelcomeFlQuadra, StrWelcomeFlPpc };
         const unsigned nEngineW = GfxTextWidth (pTheme->pBodyBoldFont, Str (StrWelcomeFlPpc));
         for (unsigned e = 0; e < WelcomeRomCount; e++)
         {
@@ -468,7 +469,11 @@ TWelcomeAction WelcomeOperate (TWelcome *pWelcome, int nIndex)
     for (unsigned e = 0; e < WelcomeRomCount; e++)
     {
         if (nIndex == s_nChoose[e]) return WelcomeAddRom;
-        if (nIndex == s_nListen[e]) return e == WelcomeRom68k ? WelcomeListen68k : WelcomeListenPowerPC;
+        if (nIndex == s_nListen[e])
+        {
+            pWelcome->nListen = e;
+            return WelcomeListen;
+        }
     }
     if (nIndex == s_nAddSys)   return WelcomeAddSystem;
     if (nIndex == s_nContinue) return WelcomeContinue;

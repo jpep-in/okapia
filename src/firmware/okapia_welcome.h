@@ -20,9 +20,11 @@ static const unsigned WELCOME_PATH  = 256;
 static const unsigned WELCOME_LINE  = 112;
 static const unsigned WELCOME_LINES = 12;      // per step; more are counted
 
-// One engine's ROM, as the installer shows it: one line for each, 68K and
-// PowerPC, whatever the workspace holds — the one the preferences name, else a
-// usable one; and when there is none, which one to look for.
+// One family's ROM, as the installer shows it: one line for each, whatever the
+// workspace holds — three for the 68K engine (the SE's for Systems 1.0 to 4.0,
+// the Mac II's for 4.1 to 6.x, the Quadra's from 7.0, which the System on the
+// startup volume chooses between) and the PowerPC's; the one the preferences
+// name, else a usable one; and when there is none, which one to look for.
 struct TWelcomeRom
 {
     bool     bThere;
@@ -32,7 +34,7 @@ struct TWelcomeRom
     char     CardPath[64];              // "/okapia.rom"
 };
 
-enum { WelcomeRom68k, WelcomeRomPowerPC, WelcomeRomCount };
+enum { WelcomeRomSE, WelcomeRomMacII, WelcomeRom68k, WelcomeRomPowerPC, WelcomeRomCount };
 
 // Whom the workspace is prepared for, as the installer's "For" menu: this
 // computer (a folder Okapia runs from here), or one of the boards the release's
@@ -55,6 +57,7 @@ struct TWelcome
     // free · Okapia 261121-…", or what is wrong with it for a Pi.
     char        WorkspaceNote[WELCOME_LINE * 2];
     TWelcomeRom Rom[WelcomeRomCount];
+    unsigned    nListen;                        // the line whose Listen was pressed
     // "Mac HD 7.1 — System 7.1.2, 68K: starts with the 68K ROM"
     char        System[WELCOME_LINES][WELCOME_LINE];
     unsigned    nSystems;                       // all of them, shown or not
@@ -83,9 +86,8 @@ enum TWelcomeAction
     WelcomeCard,                        // an SD card, from the list of those inserted
     WelcomeOpen,                        // an existing workspace
     WelcomeCreate,                      // a new one
-    WelcomeAddRom,                      // either line's Choose: the file goes to its family
-    WelcomeListen68k,
-    WelcomeListenPowerPC,
+    WelcomeAddRom,                      // any line's Choose: the file goes to its family
+    WelcomeListen,                      // a line's Listen: nListen says which
     WelcomeAddSystem,
     WelcomePrepare,                     // put the release on the card
     WelcomeContinue,                    // to the boot menu
