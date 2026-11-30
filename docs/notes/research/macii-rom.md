@@ -88,6 +88,12 @@ reach the Finder, coloured by the ROM's Color QuickDraw, but `SndPlay` answers `
 they have the beep and the Sound Driver ([Sound before Sound Manager 3](sound-before-sm3.md)). The Mac II colour
 belongs to 4.1 and later. Not implemented: the probe takes the ROM it is given.
 
+**From 7.0, the Quadra ROM** (decided 2026-11-30): announced as a IIci (model 5) before Mac OS 8, as today. System
+6 stays on the Mac II ROM, though it also runs on the Quadra ROM in 24-bit mode ([System 6](system6-24bit.md)): there
+it is silent (`SndPlay` `-201`), its `PTCH $67C` patches target the IIci ROM's layout, which `F1ACAD13` does not
+share, and a larger screen gains nothing, since in 24-bit mode both ROMs put the frame buffer in slot E's 1 MB
+window. The 24-bit path on the Quadra ROM remains for a card without a Mac II ROM.
+
 The Systems before 3.0 are MFS volumes, which the SE ROM reads (it carries both file systems) and the card inventory
 does not (libhfs). Copied onto an HFS volume (`mfs2bin.py`, in the probe's folder, reads MFS), they start from it on
 the SE ROM: 1.1 and 2.1 reach their Finder (2.1's Finder 5.0 came with the Hard Disk 20, the first HFS disk), 2.0's
@@ -105,9 +111,19 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
   when it leaves the 16 MB, per instruction, which is only a probe's price.
 - **MFS volumes are invisible to the card inventory** (libhfs reads HFS only): the boot menu opens on "Nothing to
   start". The probe lets the start go on with the `disk` line as written.
-- **The Mac II reads its extended PRAM itself**: `ReadXPRam` (`$DD78`) and `WriteXPRam` bit-bang the RTC through
-  `$DD52` rather than `ClkNoMem`, so those reads are not emulated (XPRAM `$81` came back `$08`). The default video and
-  depth are forced instead; settings kept in XPRAM (startup disk, mouse, sound volume) are not.
+- **Every XPRAM byte after the first went to `$01`**: `ReadXPRam` (`$DD78`) and `WriteXPRam` (`$DD82`) do go through
+  `ClkNoMem` (`$DD52` jumps through its vector, `$54C`), one byte a call, and keep the next byte's command in `d0`
+  across it (`$DDB4`: `ori.b #$80`, `addq.w #4`, `ori.w #$3800`). Basilisk's `CLKNOMEM` clears `d0`, so the second
+  byte's command became `$3884`, XPRAM `$01`, and so did every one after it: settings of more than one byte were lost
+  (System 6's alert sound among them: every beep the same), and XPRAM `$81` came back `$08`. The SE (`$A29E`) and
+  IIci (`$B1C2`) ROMs have the same loop. The real `ClkNoMem` (`$DDD6`) leaves `d0` alone; the probe does too on
+  these two ROMs (2026-11-30). Basilisk also masks the volume out of XPRAM `$08` on every ROM but `$067C`, so the
+  Sound control panel opened at 0; the probe keeps it when a sound model is on. The default video and depth stay
+  forced.
+- **The mouse's acceleration is the Macintosh's own setting**: `SPVolCtl` bits 3 to 5 choose the `'mcky'` table
+  (`Mouse.a`), and the Mouse control panel sets them. Measured on 6.0.8 (2026-11-30): with the workspace's `$09`
+  (table 1), a move of 2 or 5 per report goes through as it is, 10 to 40 come out doubled; with bits 3 to 5 at 0
+  (the slowest setting) every move goes through as it is.
 - **32-Bit QuickDraw** re-reads the device base from the Slot Manager; with the card in slot E it is right.
 - **No `'vers'` before 6.0, so the boot menu says "No system"**: `HfsSystemVersion()` reads only `'vers'`. Every System
   from 1.0 to 5.1 on hand states its version in `'STR '` 0 instead: "Version 3.2   2-Jun-86" up to 4.0, then
