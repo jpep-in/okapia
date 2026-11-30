@@ -28,7 +28,8 @@ restart. What the pages change is written to the card when the Macintosh starts 
 control panel keeps what was set in it; there is no Cancel.
 
 **System** lists every volume on the card with its name, System version and era icon (System 6, 7,
-Mac OS 8, 9), its processor, "24-bit" for a System 6 (the Mac it starts sees 8 MB at most), free space, and
+Mac OS 8, 9; System 5 has System 6's, whose Finder marked the System Folder the same way, and 1.x to 4.x a
+plain folder, as their Finder drew it, derived from System 6's by `scripts/gen-icons.py`), its processor, "24-bit" for a System 6 (the Mac it starts sees 8 MB at most), free space, and
 state (ready or in use). Per line:
 
 | Column / control | Meaning |
