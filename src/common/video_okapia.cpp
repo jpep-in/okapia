@@ -25,6 +25,7 @@
 #include "video_shared_okapia.h"
 
 #include "cpu_emulation.h"
+#include "rom_patches.h"
 #include "main.h"
 #include "user_strings.h"
 #include "video.h"
@@ -183,8 +184,27 @@ bool VideoInit (bool classic)
                                               &nWantW, &nWantH);
 
     vector<video_mode> modes;
-    VideoScreenEnumerate (Sizes, nSizes, TwentyFourBitAddressing ? MAC24_FRAME_MAX : VIDEO_SCREEN_BUFFER,
-                          AddMode, &modes);
+    if (classic)
+    {
+        // A compact's own screen, the only one its ROM knows: 512x342 in one bit
+        video_mode Mode;
+        Mode.x = 512;
+        Mode.y = 342;
+        Mode.resolution_id = 0x80;
+        Mode.depth = VDEPTH_1BIT;
+        Mode.bytes_per_row = 64;
+        Mode.user_data = 0;
+        modes.push_back (Mode);
+    }
+    // The Mac II's slot E window ends with the declaration ROM (rom_patches.cpp, patch_rom_II):
+    // its last 64 KB are left to it.
+    const uint32 nFrameMax = !TwentyFourBitAddressing        ? VIDEO_SCREEN_BUFFER
+                           : ROMVersion == ROM_VERSION_II    ? MAC24_FRAME_MAX - 0x10000
+                                                             : MAC24_FRAME_MAX;
+    if (!classic)
+    {
+        VideoScreenEnumerate (Sizes, nSizes, nFrameMax, AddMode, &modes);
+    }
     if (modes.empty ())
     {
         CLogger::Get ()->Write (FROM, LogError, "No Mac mode fits this output");
@@ -202,7 +222,12 @@ bool VideoInit (bool classic)
 
     // Once for the life of the board, like the shadow: a restart from Mac OS
     // comes back through here, in either addressing mode.
-    if (TwentyFourBitAddressing)
+    if (classic)
+    {
+        // Where the SE ROM puts the screen: MemTop - $5900 (ScrnBase)
+        s_pMacPixels = RAMBaseHost + RAMSize - 0x5900;
+    }
+    else if (TwentyFourBitAddressing)
     {
         s_pMacPixels = RAMBaseHost + MAC24_FRAME_BASE;
     }
@@ -238,7 +263,7 @@ bool VideoInit (bool classic)
         if (Mode.resolution_id == 0x81)
             pDefault = &Mode;
     }
-    if (!bRequested)
+    if (!bRequested && !classic)
     {
         CLogger::Get ()->Write (FROM, LogWarning,
                                 "screen asks for %ux%u, which this display cannot "
@@ -248,6 +273,12 @@ bool VideoInit (bool classic)
     s_pMonitor = new Circle_monitor_desc (modes, pDefault->depth, pDefault->resolution_id);
     VideoMonitors.push_back (s_pMonitor);
     s_pMonitor->switch_to_current_mode ();
+    if (classic)
+    {
+        // No video driver sets a palette on a compact: bit 0 white, bit 1 black
+        static const uint8 Mono[6] = { 0xff, 0xff, 0xff, 0x00, 0x00, 0x00 };
+        VideoScreenPalette (Mono, 2);
+    }
     return true;
 }
 

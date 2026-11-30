@@ -1,0 +1,691 @@
+asc: the Mac II's Apple Sound Chip
+
+System 6 and earlier drive the Mac II's Apple Sound Chip through the
+Sound Manager's synthesizers; there was nothing at $F14000 to hear
+them. asc.cpp models the discrete chip (version $00), after Snow's
+(core/src/mac/sound/asc.rs, MIT): its FIFOs, their interrupts on the
+write that fills one and on the drain's half-way mark, the status
+flags written back, the four wave-table voices, the rate (C16M/704,
+22254.5 Hz). Its interrupt goes through VIA2's CB1 to level 2
+(intlev), and Sound Manager 1.0 times its notes on VIA1's timer 1,
+whose registers the model answers too.
+
+The core routes the chip's window to it while ASCBus is set, with the
+Mac II ROM: one test of a flag in each accessor, in builds with
+DIRECT_ADDRESSING_24BIT. The chip plays continuously: before each
+access and at each 60 Hz interrupt it catches up to now, resampled to
+44.1 kHz for the port's AudioWriteFrames(). The .Sound open our
+drivers replace leaves the Sound Driver's globals as the System expects
+them, the volume from PRAM, which XPRAM $08 now keeps on this ROM. The
+ROM's BootBeep ($5E4A) plays the chime long before the first
+interrupt, so one tick of it, a click: it returns at once, and the
+port plays the chime itself, or not at all.
+
+diff --git a/BasiliskII/src/Unix/Makefile.in b/BasiliskII/src/Unix/Makefile.in
+index 3e565c61..a3a5771e 100644
+--- a/BasiliskII/src/Unix/Makefile.in
++++ b/BasiliskII/src/Unix/Makefile.in
+@@ -53,7 +53,7 @@ XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../Cross
+ 
+ ## Files
+ SRCS = ../main.cpp ../prefs.cpp ../prefs_items.cpp \
+-    sys_unix.cpp ../rom_patches.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
++    sys_unix.cpp ../rom_patches.cpp ../asc.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
+     ../emul_op.cpp ../macos_util.cpp ../xpram.cpp xpram_unix.cpp ../timer.cpp \
+     timer_unix.cpp ../adb.cpp ../serial.cpp ../ether.cpp \
+     ../sony.cpp ../disk.cpp ../cdrom.cpp ../scsi.cpp ../video.cpp \
+diff --git a/BasiliskII/src/Windows/Makefile.in b/BasiliskII/src/Windows/Makefile.in
+index 46a26bf3..e7106015 100644
+--- a/BasiliskII/src/Windows/Makefile.in
++++ b/BasiliskII/src/Windows/Makefile.in
+@@ -62,7 +62,7 @@ ROUTERSRCS =  router/arp.cpp router/dump.cpp router/dynsockets.cpp router/ftp.cp
+ 	router/mib/mibaccess.cpp router/router.cpp router/tcp.cpp router/udp.cpp b2ether/packet32.cpp
+ 
+ SRCS = ../main.cpp main_windows.cpp ../prefs.cpp ../prefs_items.cpp prefs_windows.cpp \
+-    sys_windows.cpp ../rom_patches.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
++    sys_windows.cpp ../rom_patches.cpp ../asc.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
+     ../emul_op.cpp ../macos_util.cpp ../xpram.cpp xpram_windows.cpp ../timer.cpp \
+     timer_windows.cpp ../adb.cpp ../serial.cpp serial_windows.cpp \
+     ../ether.cpp ether_windows.cpp ../sony.cpp ../disk.cpp ../cdrom.cpp \
+diff --git a/BasiliskII/src/asc.cpp b/BasiliskII/src/asc.cpp
+new file mode 100644
+index 00000000..2be2897f
+--- /dev/null
++++ b/BasiliskII/src/asc.cpp
+@@ -0,0 +1,416 @@
++/*
++ *  asc.cpp - the Mac II's Apple Sound Chip (the discrete cell, version $00),
++ *  and the VIA lines its interrupt and Sound Manager 1.0's timer go through
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *
++ *  Behaviour after Snow (core/src/mac/sound/asc.rs, MIT, Thomas W., d3e5c8b):
++ *  an interrupt on the write that fills a FIFO and on the drain's half-way
++ *  mark, none on an empty FIFO; the status flags written back raise it again;
++ *  FIFO B taking writes in mono without playing them; a mode change leaving the
++ *  FIFOs as they are; the wave-table voices; the rate, C16M/704 (22254.5 Hz,
++ *  the Sound Manager's rate22khz). Systems 6.0.8 and 5.0 play the same with an
++ *  empty-FIFO interrupt or without it.
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
++ */
++
++/*
++ *  Everything here runs in the emulation's context: the bus accesses from the
++ *  68k, the drain from the 60 Hz interrupt. The chip plays continuously; before
++ *  any access to it, and at each tick, it catches up to now, resampled to the
++ *  port's 44.1 kHz. Nothing is allocated.
++ */
++
++#include <string.h>
++#include <math.h>
++
++#include "sysdeps.h"
++#include "cpu_emulation.h"
++#include "main.h"
++#include "timer.h"
++#include "asc.h"
++
++#define DEBUG 0
++#include "debug.h"
++
++bool ASCBus;
++
++#if DIRECT_ADDRESSING_24BIT	// the only core that routes the chip's window here (uae_cpu_2021/memory.h)
++
++namespace {
++
++const unsigned FIFO = 0x400;
++enum { HALF_A = 0x01, FULL_A = 0x02, HALF_B = 0x04, FULL_B = 0x08 };
++
++struct Fifo {
++	uint8 data[FIFO];
++	unsigned rd, wr, count;
++	uint8 last;
++	void clear() { rd = wr = count = 0; }
++	bool push(uint8 v) {		// true when this write fills it
++		if (count == FIFO) return false;
++		data[wr] = v; wr = (wr + 1) % FIFO; count++;
++		return count == FIFO;
++	}
++	uint8 pop() {
++		if (count) { last = data[rd]; rd = (rd + 1) % FIFO; count--; }
++		return last;
++	}
++};
++
++struct Asc {
++	Fifo a, b;
++	uint8 mode, ctrl, fifomode, status, wtctrl, volume, clock;
++	uint32 phase[4], incr[4];
++	bool irq;
++} asc;
++
++// The chip's interrupt goes through VIA2's CB1; Sound Manager 1.0 times its notes on VIA1's
++// timer 1, whose counter it reads to tell how late an interrupt is. Neither VIA is emulated
++// otherwise, so the registers these use are answered here.
++uint8 via2_ier;
++uint8 via1_ier;
++
++// VIA1's timer 1: a down-counter at the VIA's 783.36 kHz, its interrupts handled at the tick,
++// each at its own time.
++const double VIA_HZ = 783360.0;
++struct Timer1 {
++	uint16 latch;
++	uint16 count;		// loaded at ref
++	double ref;		// VIA time the counter held count
++	double next;		// VIA time of the next interrupt, < 0 for none
++} t1;
++double via_clock;		// VIA time at the last tick
++double burst_time = -1;		// while a timer interrupt runs: its time
++uint64 via_host_us;		// host time at the last tick
++
++// The drain: 22254.5 Hz against the Mac's tick (the port's 60.15 Hz) and the output's 44.1 kHz,
++// both fractional, carried over from tick to tick.
++const double ASC_RATE = 15667200.0 / 704.0;
++const double TICK_SECONDS = 0.016625;
++const double OUT_RATE = 44100.0;
++double asc_done;		// samples played since the start, on the VIA's clock
++double out_phase;		// position between the previous sample and the next
++int16 prev_l, prev_r;
++const unsigned OUT_MAX = 4096;
++int16 out_buf[OUT_MAX * 2];
++unsigned out_n;
++
++uint64 host_us(void)
++{
++	uint32 hi, lo;
++	Microseconds(hi, lo);
++	return ((uint64)hi << 32) | lo;
++}
++
++void set_irq(bool on)
++{
++	if (on && !asc.irq) {
++		asc.irq = true;
++		TriggerInterrupt();	// intlev() is sampled again before the next instruction
++	} else if (!on)
++		asc.irq = false;
++}
++
++void reset_fifos() { asc.a.clear(); asc.b.clear(); }
++
++uint8 reg_read(uint32 off)
++{
++	if (off < 0x400) return asc.a.data[off];
++	if (off < 0x800) return asc.b.data[off - 0x400];
++	switch (off) {
++	case 0x800: return 0x00;				// version: the Mac II's discrete ASC
++	case 0x801: return asc.mode;
++	case 0x802: return asc.ctrl;
++	case 0x803: return asc.fifomode;
++	case 0x804: {						// a read clears the flags and the interrupt
++		uint8 v = asc.status;
++		asc.status = 0;
++		set_irq(false);
++		return v;
++	}
++	case 0x805: return asc.wtctrl;
++	case 0x806: return asc.volume;
++	case 0x807: return asc.clock;
++	}
++	if (off >= 0x810 && off < 0x830) {			// the voices' phase and increment
++		unsigned v = (off - 0x810) >> 3, byte = off & 3;
++		uint32 x = (off & 4) ? asc.incr[v] : asc.phase[v];
++		return (uint8) (x >> (8 * (3 - byte)));
++	}
++	return 0;
++}
++
++void reg_write(uint32 off, uint8 v)
++{
++	if (off < 0x800) {
++		const bool is_b = off >= 0x400;
++		if (asc.mode == 1) {
++			if ((is_b ? asc.b : asc.a).push(v)) {
++				asc.status |= is_b ? FULL_B : FULL_A;
++				set_irq(true);
++			}
++		} else
++			(is_b ? asc.b.data[off - 0x400] : asc.a.data[off]) = v;	// wave tables, or idle
++		return;
++	}
++	switch (off) {
++	case 0x801: asc.mode = v & 3; return;
++	case 0x802: asc.ctrl = v; return;
++	case 0x803:
++		if (v & 0x80) reset_fifos();
++		asc.fifomode = v;
++		return;
++	case 0x804:						// pending flags written back raise it again
++		asc.status = v & 0x0f;
++		if (asc.status) set_irq(true);
++		return;
++	case 0x805: asc.wtctrl = v; return;
++	case 0x806: asc.volume = v; return;
++	case 0x807: asc.clock = v; return;
++	}
++	if (off >= 0x810 && off < 0x830) {
++		unsigned voice = (off - 0x810) >> 3, shift = 8 * (3 - (off & 3));
++		uint32 &x = (off & 4) ? asc.incr[voice] : asc.phase[voice];
++		x = ((x & ~(0xffu << shift)) | ((uint32) v << shift)) & 0xffffff;
++	}
++}
++
++// One sample of the chip, signed 16-bit left and right
++void sample(int16 &l, int16 &r)
++{
++	if (asc.mode == 1) {					// FIFO
++		const bool stereo = asc.ctrl & 2;
++		uint8 sa = asc.a.pop();
++		if (asc.a.count == FIFO / 2) { asc.status |= HALF_A; set_irq(true); }
++		uint8 sb = sa;
++		if (stereo) {
++			sb = asc.b.pop();
++			if (asc.b.count == FIFO / 2) { asc.status |= HALF_B; set_irq(true); }
++		}
++		l = (int16) ((sa ^ 0x80) << 8);
++		r = (int16) ((sb ^ 0x80) << 8);
++		return;
++	}
++	if (asc.mode == 2) {					// four wave-table voices
++		int sum = 0;
++		for (int v = 0; v < 4; v++) {
++			asc.phase[v] = (asc.phase[v] + asc.incr[v]) & 0xffffff;
++			const uint8 *table = v < 2 ? asc.a.data : asc.b.data;
++			sum += (int8) (table[((asc.phase[v] >> 15) & 0x1ff) + (v & 1) * 0x200] ^ 0x80);
++		}
++		l = r = (int16) ((sum / 4) << 8);
++		return;
++	}
++	l = r = 0;
++}
++
++void flush_out(void)
++{
++	if (out_n)
++		AudioWriteFrames(out_buf, out_n);
++	out_n = 0;
++}
++
++// The chip played up to a VIA time, resampled to the output's rate
++void drain_to(double via_t)
++{
++	const double target = via_t * ASC_RATE / VIA_HZ;
++	const double step = ASC_RATE / OUT_RATE;		// source samples per output frame
++	while (asc_done + 1.0 <= target) {
++		asc_done += 1.0;
++		int16 l, r;
++		sample(l, r);
++		while (out_phase < 1.0) {
++			if (out_n == OUT_MAX) flush_out();
++			out_buf[out_n * 2] = (int16) (prev_l + (l - prev_l) * out_phase);
++			out_buf[out_n * 2 + 1] = (int16) (prev_r + (r - prev_r) * out_phase);
++			out_n++;
++			out_phase += step;
++		}
++		out_phase -= 1.0;
++		prev_l = l; prev_r = r;
++	}
++}
++
++// Now, in VIA cycles: a timer interrupt's own time while it runs, else the last tick plus the
++// host time since, at most a tick
++double via_now(void)
++{
++	if (burst_time >= 0) return burst_time;
++	double dt = (double) (host_us() - via_host_us) / 1e6;
++	if (dt > TICK_SECONDS) dt = TICK_SECONDS;
++	if (dt < 0) dt = 0;
++	return via_clock + dt * VIA_HZ;
++}
++
++bool t1_free_running(void) { return ReadMacInt8(ReadMacInt32(0x1d4) + 0x1600) & 0x40; }	// VIA1 ACR bit 6
++
++uint16 t1_value(double now)
++{
++	const double el = now - t1.ref;
++	if (el <= t1.count) return (uint16) (t1.count - el);
++	if (t1_free_running()) {
++		const double over = fmod(el - t1.count - 1, (double) t1.latch + 2);
++		return (uint16) (int32) (t1.latch - over + 1);
++	}
++	return (uint16) (int32) (t1.count - el);		// one-shot: on down past zero
++}
++
++uint32 window(uint32 addr) { return addr & 0x0fffffff & MEMAddrMask; }
++
++} // namespace
++
++
++/*
++ *  At each start of the Macintosh: the chip and the VIA lines as after a reset
++ */
++
++void ASCInit(void)
++{
++	memset(&asc, 0, sizeof asc);
++	asc.a.last = asc.b.last = 0x80;		// an empty FIFO repeats its last byte: silence until one comes
++	via2_ier = via1_ier = 0;
++	memset(&t1, 0, sizeof t1);
++	t1.next = -1;
++	via_clock = 0;
++	burst_time = -1;
++	asc_done = out_phase = 0;
++	prev_l = prev_r = 0;
++	out_n = 0;
++	via_host_us = host_us();
++}
++
++
++/*
++ *  The level-2 line: the chip's interrupt through VIA2 CB1, when enabled there
++ */
++
++int ASCInterruptLevel(void)
++{
++	return ASCBus && asc.irq && (via2_ier & 0x10) ? 2 : 0;
++}
++
++
++/*
++ *  The bus: the chip at $F14000 and the VIA registers above, in either addressing mode; size 1, 2 or 4
++ */
++
++bool ASCBusHit(uint32 addr)
++{
++	const uint32 m = window(addr);
++	return (m & 0xffffe000) == 0x00f14000
++	    || m == 0x00f03a00 || m == 0x00f03c00			// VIA2 IFR, IER
++	    || m == 0x00f01c00						// VIA1 IER
++	    || m == 0x00f00800 || m == 0x00f00a00 || m == 0x00f00c00 || m == 0x00f00e00;	// VIA1 T1
++}
++
++uint32 ASCBusRead(uint32 addr, int size)
++{
++	const uint32 m = window(addr);
++	switch (m) {
++	case 0x00f03a00: {					// VIA2 IFR: CB1 follows the chip's line
++		uint8 ifr = asc.irq ? 0x10 : 0;
++		if (ifr & via2_ier) ifr |= 0x80;
++		return ifr;
++	}
++	case 0x00f03c00: return via2_ier | 0x80;
++	case 0x00f01c00: return via1_ier | 0x80;
++	case 0x00f00800: return t1_value(via_now()) & 0xff;	// T1 counter
++	case 0x00f00a00: return t1_value(via_now()) >> 8;
++	case 0x00f00c00: return t1.latch & 0xff;		// T1 latch
++	case 0x00f00e00: return t1.latch >> 8;
++	}
++	drain_to(via_now());
++	uint32 v = 0;
++	for (int i = 0; i < size; i++) v = (v << 8) | reg_read((m + i) & 0x1fff);
++	return v;
++}
++
++void ASCBusWrite(uint32 addr, int size, uint32 v)
++{
++	const uint32 m = window(addr);
++	switch (m) {
++	case 0x00f03a00: return;				// IFR: the line is a level, cleared at the chip
++	case 0x00f03c00:
++		if (v & 0x80) via2_ier |= v & 0x7f; else via2_ier &= ~v & 0x7f;
++		if (asc.irq && (via2_ier & 0x10)) TriggerInterrupt();
++		return;
++	case 0x00f01c00:
++		if (v & 0x80) via1_ier |= v & 0x7f; else via1_ier &= ~v & 0x7f;
++		return;
++	case 0x00f00800:
++	case 0x00f00c00: t1.latch = (t1.latch & 0xff00) | (v & 0xff); return;
++	case 0x00f00e00: t1.latch = (t1.latch & 0x00ff) | ((v & 0xff) << 8); return;
++	case 0x00f00a00:					// the counter's high byte loads and starts it
++		t1.latch = (t1.latch & 0x00ff) | ((v & 0xff) << 8);
++		t1.count = t1.latch;
++		t1.ref = via_now();
++		t1.next = t1.ref + t1.latch + 1;
++		return;
++	}
++	drain_to(via_now());
++	for (int i = 0; i < size; i++) reg_write((m + i) & 0x1fff, (uint8) (v >> (8 * (size - 1 - i))));
++}
++
++
++/*
++ *  One Mac tick of the chip and of VIA1's timer 1
++ */
++
++void ASCTick60(void)
++{
++	if (!ASCBus)
++		return;
++
++	// Every timer interrupt due before the end of this tick, at its own time, its handler
++	// (Lvl1DT+$18) called when the interrupt is enabled
++	const double tick_end = via_clock + VIA_HZ * TICK_SECONDS;
++	const uint32 handler = ReadMacInt32(0x192 + 0x18);
++	for (int n = 0; t1.next >= 0 && t1.next <= tick_end && n < 2000; n++) {
++		const double at = t1.next;
++		if (t1_free_running()) {			// reload, a period of latch + 2
++			t1.count = t1.latch;
++			t1.ref = at + 1;
++			t1.next = t1.ref + t1.latch + 1;
++		} else
++			t1.next = -1;				// one-shot: once, counting on down
++		if ((via1_ier & 0x40) && handler) {
++			drain_to(at);
++			burst_time = at;
++			M68kRegisters r;
++			memset(&r, 0, sizeof r);
++			r.a[0] = ReadMacInt32(0x1d4);		// VIA
++			Execute68k(handler, &r);
++			burst_time = -1;
++		}
++	}
++	drain_to(tick_end);
++	via_clock = tick_end;
++	via_host_us = host_us();
++	flush_out();
++}
++
++#else
++
++void ASCInit(void) {}
++void ASCTick60(void) {}
++int ASCInterruptLevel(void) { return 0; }
++bool ASCBusHit(uint32 addr) { return false; }
++uint32 ASCBusRead(uint32 addr, int size) { return 0; }
++void ASCBusWrite(uint32 addr, int size, uint32 v) {}
++
++#endif
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+index 49c400a9..e92e8a87 100644
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -28,6 +28,7 @@
+ #include "rom_patches.h"
+ #include "rsrc_patches.h"
+ #include "xpram.h"
++#include "asc.h"
+ #include "adb.h"
+ #include "timer.h"
+ #include "clip.h"
+@@ -128,6 +129,8 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 				QuitEmulator();
+ 			}
+ 			power_off_asked = restart_asked = false;
++			if (ROMVersion == ROM_VERSION_II)
++				ASCInit();
+ 			break;
+ 
+ 		case M68K_EMUL_OP_RESET: {			// MacOS reset
+@@ -173,8 +176,8 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 					r->d[2] = XPRAM[reg];
+ 					bool localtalk = !(XPRAM[0xe0] || XPRAM[0xe1]);	// LocalTalk enabled?
+ 					switch (reg) {
+-						case 0x08:
+-							if (ROMVersion != ROM_VERSION_32)
++						case 0x08:	// SPVolCtl: the volume in bits 0-2, kept where there is sound
++							if (ROMVersion != ROM_VERSION_32 && ROMVersion != ROM_VERSION_II)
+ 								r->d[2] &= 0xf8;
+ 							break;
+ 						case 0x8a:
+@@ -316,6 +319,17 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			D(bug("InstallDrivers\n"));
+ 			InstallDrivers(r->a[0]);
+ 
++			// The .Sound open this replaces sets the Sound Driver's globals; left at $FF,
++			// SoundActive < 0 makes the Sound Manager of System 6 answer -201. What it leaves:
++			// no request active, the silent level, no DCE (there is no driver), and the volume
++			// from PRAM.
++			if (ROMVersion == ROM_VERSION_II) {
++				WriteMacInt8(0x27e, 0);				// SoundActive
++				WriteMacInt8(0x27f, 0x80);			// SoundLevel
++				WriteMacInt32(0x27a, 0);			// SoundDCE
++				WriteMacInt8(0x260, ReadMacInt8(0x208) & 7);	// SdVolume, from SPVolCtl
++			}
++
+ 			// Install PutScrap() patch
+ 			M68kRegisters r;
+ 			if (PutScrapPatch) {
+@@ -528,6 +542,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 
+ 			if (InterruptFlags & INTFLAG_60HZ) {
+ 				ClearInterruptFlag(INTFLAG_60HZ);
++				ASCTick60();	// the Mac II's sound chip, played up to now
+ 
+ 				// Increment Ticks variable
+ 				WriteMacInt32(0x16a, ReadMacInt32(0x16a) + 1);
+diff --git a/BasiliskII/src/include/asc.h b/BasiliskII/src/include/asc.h
+new file mode 100644
+index 00000000..cea3ea86
+--- /dev/null
++++ b/BasiliskII/src/include/asc.h
+@@ -0,0 +1,36 @@
++/*
++ *  asc.h - the Mac II's Apple Sound Chip
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
++ */
++
++#ifndef ASC_H
++#define ASC_H
++
++// The Apple Sound Chip of the Mac II ROM (asc.cpp), on a core that routes its window to it
++extern bool ASCBus;				// on with the Mac II ROM: the window is the chip's
++extern void ASCInit(void);			// at each start of the Macintosh
++extern void ASCTick60(void);			// at each 60 Hz interrupt, in the emulation's context
++extern int ASCInterruptLevel(void);		// 2 while the chip asks for an interrupt
++extern bool ASCBusHit(uint32 addr);		// whether a guest address is the chip's or its VIA2 lines'
++extern uint32 ASCBusRead(uint32 addr, int size);
++extern void ASCBusWrite(uint32 addr, int size, uint32 v);
++
++// What the port plays: 44.1 kHz, 16-bit, stereo, interleaved, from the emulation's context
++extern void AudioWriteFrames(const int16 *frames, unsigned count);
++
++#endif
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+index 96d50fa3..7807e1b8 100644
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -38,6 +38,7 @@
+ #endif
+ 
+ #include "rom_patches.h"
++#include "asc.h"
+ 
+ #define DEBUG 0
+ #include "debug.h"
+@@ -1752,6 +1753,15 @@ static bool patch_rom_II(void)
+ 	*wp = htons(M68K_EMUL_OP_WARMSTART);
+ 	WatchShutDownTraps = true;
+ 
++	// The sound chip at $F14000, in either mode, is the model's (asc.cpp). BootBeep ($5E4A,
++	// bsr from $D0) plays the chime on it long before the 60 Hz interrupt that drains it: one
++	// tick of it, a click. The port plays the chime itself, or not at all.
++	ASCBus = true;
++	if (ntohs(*(uint16 *)(ROMBaseHost + 0x5e4a)) == 0x2c0e) {	// move.l a6,d6
++		wp = (uint16 *)(ROMBaseHost + 0x5e4a);
++		*wp = htons(M68K_RTS);
++	}
++
+ 	// StartTest ($2A14): skip the power-on tests and leave as they do when all pass, at $2B88:
+ 	// the stack at the top of RAM, d7 clear, the vectors copied, then STARTINIT1.
+ 	wp = (uint16 *)(ROMBaseHost + 0x2a14);
+@@ -1942,6 +1952,7 @@ bool PatchROM(void)
+ 	// Patch ROM depending on version. What a patcher turns on stays off for the next ROM, a
+ 	// port that starts the Macintosh again possibly starting another.
+ 	WatchShutDownTraps = false;
++	ASCBus = false;
+ 	switch (ROMVersion) {
+ 		case ROM_VERSION_CLASSIC:
+ 			if (!patch_rom_classic())
+diff --git a/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp b/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
+index 74c01029..ee95902f 100644
+--- a/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
++++ b/BasiliskII/src/uae_cpu_2021/basilisk_glue.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "cpu_emulation.h"
+ #include "main.h"
++#include "asc.h"
+ #include "prefs.h"
+ #include "emul_op.h"
+ #include "rom_patches.h"
+@@ -193,6 +194,10 @@ void TriggerNMI(void)
+ 
+ int intlev(void)
+ {
++#if DIRECT_ADDRESSING_24BIT
++	if (ASCBus && ASCInterruptLevel())	// the Mac II's sound chip, level 2 (asc.cpp)
++		return 2;
++#endif
+ 	return InterruptFlags ? 1 : 0;
+ }
+ 
+diff --git a/BasiliskII/src/uae_cpu_2021/memory.h b/BasiliskII/src/uae_cpu_2021/memory.h
+index b403a0b7..d6cc721f 100644
+--- a/BasiliskII/src/uae_cpu_2021/memory.h
++++ b/BasiliskII/src/uae_cpu_2021/memory.h
+@@ -98,39 +98,56 @@ static __inline__ uae_u8 *do_get_real_address_masked(uaecptr addr)
+ 	return do_get_real_address(addr & MEMAddrMask);
+ }
+ #define do_get_real_address do_get_real_address_masked
++/* The Mac II ROM's sound chip, whose window is not memory (asc.cpp). Off with
++   any other ROM: one test of a flag that never changes, predicted. */
++extern bool ASCBus;
++extern bool ASCBusHit(uae_u32 addr);
++extern uae_u32 ASCBusRead(uae_u32 addr, int size);
++extern void ASCBusWrite(uae_u32 addr, int size, uae_u32 v);
++#define ASC_READ(a, sz) do { if (__builtin_expect(ASCBus, 0) && ASCBusHit(a)) return ASCBusRead((a), (sz)); } while (0)
++#define ASC_WRITE(a, sz, v) do { if (__builtin_expect(ASCBus, 0) && ASCBusHit(a)) { ASCBusWrite((a), (sz), (v)); return; } } while (0)
++#else
++#define ASC_READ(a, sz) do { } while (0)
++#define ASC_WRITE(a, sz, v) do { } while (0)
+ #endif
+ static __inline__ uae_u32 get_long(uaecptr addr)
+ {
++    ASC_READ(addr, 4);
+     uae_u32 * const m = (uae_u32 *)do_get_real_address(addr);
+     return do_get_mem_long(m);
+ }
+ #define phys_get_long get_long
+ static __inline__ uae_u32 get_word(uaecptr addr)
+ {
++    ASC_READ(addr, 2);
+     uae_u16 * const m = (uae_u16 *)do_get_real_address(addr);
+     return do_get_mem_word(m);
+ }
+ #define phys_get_word get_word
+ static __inline__ uae_u32 get_byte(uaecptr addr)
+ {
++    ASC_READ(addr, 1);
+     uae_u8 * const m = (uae_u8 *)do_get_real_address(addr);
+     return do_get_mem_byte(m);
+ }
+ #define phys_get_byte get_byte
+ static __inline__ void put_long(uaecptr addr, uae_u32 l)
+ {
++    ASC_WRITE(addr, 4, l);
+     uae_u32 * const m = (uae_u32 *)do_get_real_address(addr);
+     do_put_mem_long(m, l);
+ }
+ #define phys_put_long put_long
+ static __inline__ void put_word(uaecptr addr, uae_u32 w)
+ {
++    ASC_WRITE(addr, 2, w);
+     uae_u16 * const m = (uae_u16 *)do_get_real_address(addr);
+     do_put_mem_word(m, w);
+ }
+ #define phys_put_word put_word
+ static __inline__ void put_byte(uaecptr addr, uae_u32 b)
+ {
++    ASC_WRITE(addr, 1, b);
+     uae_u8 * const m = (uae_u8 *)do_get_real_address(addr);
+     do_put_mem_byte(m, b);
+ }

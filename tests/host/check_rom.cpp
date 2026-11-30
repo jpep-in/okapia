@@ -44,6 +44,33 @@ static std::vector<unsigned char> Make68k (unsigned nVersion, size_t nSize, bool
     return D;
 }
 
+// A 256 KB ROM of this version word whose stored checksum is a given one, and
+// right (its words made to sum to it), unless damaged: the SE's and the Mac
+// II's are recognised by theirs.
+static std::vector<unsigned char> MakeKnown (unsigned nVersion, unsigned nChecksum, bool bDamaged = false)
+{
+    std::vector<unsigned char> D (256 * 1024, 0);
+    D[8] = (unsigned char) (nVersion >> 8);
+    D[9] = (unsigned char) nVersion;
+    unsigned nLeft = nChecksum - nVersion;
+    size_t i = 16;
+    while (nLeft >= 0xFFFF)
+    {
+        D[i] = D[i + 1] = 0xFF;
+        nLeft -= 0xFFFF;
+        i += 2;
+    }
+    D[i] = (unsigned char) (nLeft >> 8);
+    D[i + 1] = (unsigned char) nLeft;
+    if (bDamaged)
+        D[i + 3] ^= 1;
+    D[0] = (unsigned char) (nChecksum >> 24);
+    D[1] = (unsigned char) (nChecksum >> 16);
+    D[2] = (unsigned char) (nChecksum >> 8);
+    D[3] = (unsigned char) nChecksum;
+    return D;
+}
+
 static TRomFacts Facts (const std::vector<unsigned char> &D)
 {
     TRomFacts F;
@@ -62,7 +89,18 @@ int main ()
     }
     {
         const TRomFacts F = Facts (Make68k (0x0178, 256 * 1024));
-        Expect (F.Kind == RomUnusable && F.Verdict == RomNot32BitClean, "a Mac II ROM is refused, not 32-bit clean");
+        Expect (F.Kind == RomUnusable && F.Verdict == RomNot32BitClean,
+                "a $0178 ROM other than the Mac II's (the IIx's) is refused: its patches are at fixed offsets");
+    }
+    {
+        const TRomFacts F = Facts (MakeKnown (0x0276, 0xB2E362A8u));
+        Expect (F.Kind == Rom68kSE && F.Verdict == RomUsable && F.nFirstSystem == 100 && F.nLastSystem == 400,
+                "the SE's ROM (B2E362A8) is usable, for Systems 1.0 to 4.0");
+        const TRomFacts G = Facts (MakeKnown (0x0178, 0x9779D2C4u));
+        Expect (G.Kind == Rom68kMacII && G.Verdict == RomUsable && G.nFirstSystem == 410 && G.nLastSystem == 608,
+                "the Mac II's (9779D2C4), for Systems 4.1 to 6.0.8");
+        const TRomFacts H = Facts (MakeKnown (0x0178, 0x9779D2C4u, true));
+        Expect (H.Kind == RomUnusable && H.Verdict == RomChecksumMismatch, "a damaged one is refused by its checksum");
     }
     {
         const TRomFacts F = Facts (Make68k (0x067C, 512 * 1024, true));
@@ -133,12 +171,24 @@ int main ()
     Expect (DiskJudge (true, true, 761, FlavourUniversal, 0, 0).Verdict == DiskNeedsAny,
             "with no ROM at all it needs one or the other");
 
+    printf ("=== which 68k ROM starts a System ===\n");
+    Expect (RomForSystem (330, false, true, true) == Rom68kSE, "3.3: the SE's, with both at hand");
+    Expect (RomForSystem (330, false, false, true) == Rom68kMacII, "3.3 without it: the Mac II's, which starts 3.0 and later");
+    Expect (RomForSystem (210, false, false, true) == Rom68k, "2.1 without it: not the Mac II's, whose QuickDraw stops 1.x and 2.x");
+    Expect (RomForSystem (410, false, true, true) == Rom68kMacII, "4.1, the first Mac II System: the Mac II's");
+    Expect (RomForSystem (608, false, true, true) == Rom68kMacII, "6.0.8: the Mac II's");
+    Expect (RomForSystem (608, false, true, false) == Rom68k, "6.0.8 without it: the 32-bit clean one, in 24-bit mode");
+    Expect (RomForSystem (603, false, true, false) == Rom68kSE, "6.0.3 without it: the SE's (no PTCH $67C before 6.0.4)");
+    Expect (RomForSystem (701, false, true, true) == Rom68k, "7.0.1: the 32-bit clean one");
+    Expect (RomForSystem (0, true, true, true) == Rom68kSE, "an MFS volume: the SE's, which reads MFS");
+    Expect (RomForSystem (0, false, true, true) == Rom68k, "an unknown System: what the preferences name");
+
     printf ("=== the ROMs of qemu/sd-contents, when present ===\n");
     static const struct { const char *pFile; TRomKind Kind; } Real[] =
     {
         { "../../qemu/sd-contents/okapia.rom", Rom68k },
         { "../../qemu/sd-contents/macIIci.rom", Rom68k },
-        { "../../qemu/sd-contents/macse.rom", RomUnusable },
+        { "../../qemu/sd-contents/macse.rom", Rom68kSE },
         { "../../qemu/sd-contents/powermac9600v1.rom", RomPowerPCOldWorld },
         { "../../qemu/sd-contents/macosrom16.rom", RomPowerPCNewWorld },
     };

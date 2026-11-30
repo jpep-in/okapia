@@ -1,0 +1,69 @@
+rsrc_patches: System 6's Mac II patches, on the Mac II ROM
+
+System 6's PTCH 376, its patches for the Mac II ROM, installs the
+extended Time Manager on VIA1's timer 2, which nothing emulates: its
+tasks would never fire, the Sound Manager's note durations among them.
+Ours (InsTime, RmvTime, PrimeTime) stay: right after interrupts are
+masked, a branch over the three SetOSTrapAddress calls and the move of
+the old queue, found by pattern.
+
+Its ptch 34 replaces the ADB Manager with one that drives the VIA by
+hand and waits on its state bits. Its init returns an empty table
+instead, and the ROM's ADB, patched, stays.
+
+diff --git a/BasiliskII/src/rsrc_patches.cpp b/BasiliskII/src/rsrc_patches.cpp
+index 27ff8f64..1c939913 100644
+--- a/BasiliskII/src/rsrc_patches.cpp
++++ b/BasiliskII/src/rsrc_patches.cpp
+@@ -29,6 +29,7 @@
+ #include "audio.h"
+ #include "audio_defs.h"
+ #include "rsrc_patches.h"
++#include "rom_patches.h"
+ 
+ #if ENABLE_MON
+ #include "mon.h"
+@@ -101,6 +102,43 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
+ 	uint16 *p16;
+ 	uint32 base;
+ 	D(bug("vCheckLoad %c%c%c%c (%08x) ID %d, data %p, size %d\n", (char)(type >> 24), (char)((type >> 16) & 0xff), (char )((type >> 8) & 0xff), (char )(type & 0xff), type, id, p, size));
++
++	if (ROMVersion == ROM_VERSION_II && type == FOURCC('P','T','C','H') && id == 376) {
++		// System 6's patches for the Mac II ROM install a Time Manager of their own (the extended
++		// one, which this ROM lacks) on VIA1's timer 2, which nothing emulates: its tasks would never
++		// fire, the Sound Manager's note durations among them. Keep ours (InsTime, RmvTime and
++		// PrimeTime, rom_patches.cpp): right after interrupts are masked, branch over the three
++		// SetOSTrapAddress calls and the move of the old queue, to the move.w (sp)+,sr.
++		static const uint8 dat[] = {0x40, 0xe7, 0x00, 0x7c, 0x07, 0x00, 0x41, 0xfa};	// move sr,-(sp); ori #$700,sr; lea
++		static const uint8 ins[] = {0x70, 0x58, 0xa2, 0x47};				// moveq #$58,d0; _SetOSTrapAddress
++		base = find_rsrc_data(p, size, dat, sizeof(dat));
++		if (base && base + 16 < size && memcmp(p + base + 10, ins, sizeof(ins)) == 0) {
++			uint32 end = 0;
++			for (uint32 k = base + 14; k + 1 < size && k < base + 0x200; k += 2)
++				if (p[k] == 0x46 && p[k + 1] == 0xdf) {			// move.w (sp)+,sr
++					end = k;
++					break;
++				}
++			if (end) {
++				const uint32 from = base + 6, disp = end - (from + 2);
++				p[from] = 0x60; p[from + 1] = 0x00;			// bra.w
++				p[from + 2] = disp >> 8; p[from + 3] = disp;
++				FlushCodeCache(p + from, 4);
++				D(bug(" PTCH 376: Time Manager left out\n"));
++			}
++		}
++	}
++
++	if (ROMVersion == ROM_VERSION_II && type == FOURCC('p','t','c','h') && id == 34 && size >= 10) {
++		// System 6's ptch 34, loaded by PTCH 376, replaces the ADB Manager with one that drives the
++		// VIA by hand and waits on its state bits. Install nothing from it: its init returns an empty
++		// table, and the ROM's ADB, patched (rom_patches.cpp), stays.
++		static const uint8 empty[] = {0x41, 0xfa, 0x00, 0x04, 0x4e, 0x75, 0x00, 0x00, 0x00, 0x00};	// lea 4(pc),a0; rts; dc.l 0
++		memcpy(p, empty, sizeof(empty));
++		FlushCodeCache(p, sizeof(empty));
++		D(bug(" ptch 34: ADB Manager left out\n"));
++		return;
++	}
+ 	
+ 	if (type == FOURCC('b','o','o','t') && id == 3) {
+ 		D(bug(" boot 3 found\n"));

@@ -13,6 +13,7 @@
 #include <circle/memory.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <string.h>
 
 // Basilisk II headers. sysdeps.h must come first, as everywhere in that tree.
 #include "sysdeps.h"
@@ -22,6 +23,7 @@
 #include "xpram.h"
 #include "spcflags.h"
 #include "hfs_volume_okapia.h"
+#include "okapia_rom.h"
 #include "card_okapia.h"
 #include "clock_okapia.h"
 
@@ -29,7 +31,7 @@
 
 // From src/common/main_okapia.cpp
 extern bool MacMemoryAllocate (uint32 nRAMSize);
-extern void MacMemoryLayout (bool b24Bit);
+extern void MacMemoryLayoutFor (const char *pFileName, bool b24Bit);
 extern bool MacROMLoad (const char *pFileName);
 extern bool QuitRequested (void);
 
@@ -72,6 +74,7 @@ static const uint32 MIN_MAC_RAM = 4 * 1024 * 1024;
 
 CKernel::CKernel (void)
 {
+    m_StartROM[0] = '\0';
 }
 
 CKernel::~CKernel (void)
@@ -182,6 +185,25 @@ void CKernel::LoadPreferences (void)
 }
 
 /*
+ *  The 68k ROM for the System on the boot volume (FirmwareRom68kFor): the SE's
+ *  before 4.1, the Mac II's to 6.x, "rom" from 7.0, each when the card has it.
+ *  Every start, as the model: a restart may change the System, and the ROM
+ *  with it, which the layout and the patches follow (MacMemoryLayoutFor).
+ */
+void CKernel::ChooseRom (const char *pBootVolume, const THfsSystemVersion *pVersion)
+{
+    const bool bMFS = pBootVolume[0] != '\0' && pVersion->nMajor == 0 && HfsIsMFS (CardPath (pBootVolume));
+    const unsigned nCode = pVersion->nMajor * 100 + pVersion->nMinor * 10 + pVersion->nBugfix;
+    const TRomKind Kind = FirmwareRom68kFor (nCode, bMFS, m_StartROM, sizeof m_StartROM);
+    if (Kind != Rom68k)
+    {
+        CLogger::Get ()->Write (FROM, LogNotice, "%s: the %s ROM, %s",
+                                bMFS ? "An MFS volume" : pVersion->Short[0] != '\0' ? pVersion->Short : "this System",
+                                Kind == Rom68kSE ? "SE's" : "Mac II's", m_StartROM);
+    }
+}
+
+/*
  *  Match the model id to the System that is actually installed
  *
  *  The lesson of 2026-08-29: a System 7.1 carrying its enabler checks the
@@ -203,6 +225,18 @@ void CKernel::LoadPreferences (void)
 
 void CKernel::MatchMachineToSystem (void)
 {
+    {
+        // The ROM first, whatever modelidauto says: a card that has the SE's
+        // or the Mac II's asks for it by having it.
+        const char *pBoot = CardBootVolume ();
+        THfsSystemVersion Version;
+        if (pBoot[0] == '\0' || !HfsSystemVersion (pBoot, &Version))
+        {
+            memset (&Version, 0, sizeof Version);
+        }
+        ChooseRom (pBoot, &Version);
+    }
+
     if (!PrefsFindBool ("modelidauto"))
     {
         CLogger::Get ()->Write (FROM, LogNotice,
@@ -366,9 +400,14 @@ bool CKernel::StartMacintosh (void)
 
     // Laid out for this start's addressing mode, then the ROM loaded where that
     // puts it: every start, since a restart may change the System.
-    MacMemoryLayout (PrefsFindBool ("addressing24"));
-    const char *pROM = PrefsFindString ("rom");
-    if (pROM == 0 || !MacROMLoad (pROM))
+    const char *pROM = m_StartROM;
+    if (pROM[0] == '\0')
+    {
+        CLogger::Get ()->Write (FROM, LogError, "No 68k ROM: the preferences name none (rom)");
+        return false;
+    }
+    MacMemoryLayoutFor (pROM, PrefsFindBool ("addressing24"));
+    if (!MacROMLoad (pROM))
     {
         return false;
     }

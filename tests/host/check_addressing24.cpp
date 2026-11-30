@@ -22,6 +22,27 @@
 uintptr MEMBaseDiff;
 uae_u32 MEMAddrMask = 0xffffffff;
 
+// The Mac II's sound chip, which the accessors route while ASCBus is set
+// (patches/macemu/0043): asc.cpp stood in for by a recorder of what reaches it.
+bool ASCBus;
+static unsigned s_nAscReads, s_nAscWrites;
+static uint32 s_nAscLast;
+bool ASCBusHit (uint32 addr)
+{
+    return ((addr & 0x0fffffff & MEMAddrMask) & 0xffffe000) == 0x00f14000;
+}
+uint32 ASCBusRead (uint32 addr, int size)
+{
+    s_nAscReads++;
+    s_nAscLast = addr;
+    return 0xA5;
+}
+void ASCBusWrite (uint32 addr, int size, uint32 v)
+{
+    s_nAscWrites++;
+    s_nAscLast = addr;
+}
+
 static unsigned s_nFailures;
 
 static void Expect (bool bOk, const char *pWhat)
@@ -64,6 +85,19 @@ static void CheckMap (void)
     Expect (Mac2HostAddr (0x80123456) == pSpace + 0x123456, "Mac2HostAddr() of a dirty pointer lands in the space");
     Expect (get_virtual_address (pSpace + 0x123456) == 0x123456, "and back, a clean Mac address");
     Expect (get_real_address (0xFFFFFFFC) == pSpace + 0xFFFFFC, "nothing leaves the 16 MB: the last long is $FFFFFC");
+
+    printf ("=== the Mac II's sound chip, routed ===\n");
+    put_byte (0x00f14000, 0x11);
+    Expect (s_nAscWrites == 0 && pSpace[0xf14000] == 0x11, "with ASCBus off its window is memory, as before");
+    ASCBus = true;
+    put_byte (0x00f14000, 0x22);
+    Expect (s_nAscWrites == 1 && pSpace[0xf14000] == 0x11, "on: a write to FIFO A reaches the chip, not memory");
+    Expect (get_byte (0x50f14804) == 0xA5 && s_nAscReads == 1 && s_nAscLast == 0x50f14804,
+            "a read of its status, by the IIci's 32-bit form, reaches it too");
+    put_long (0x00123456, 0x0BADF00D);
+    Expect (get_long (0x00123456) == 0x0BADF00D && s_nAscReads == 1 && s_nAscWrites == 1,
+            "anything else is memory still");
+    ASCBus = false;
 
     MEMAddrMask = 0xffffffff;
     Expect (do_get_real_address (0xAB123456) == (uint8 *) MEMBaseDiff + 0xAB123456u,

@@ -75,6 +75,11 @@ selector 11 (`CrsrDevNextDevice`, walking the device list from NIL, `CrsrDev.a:5
 record found at `0x25680`, call accepted. Once per Macintosh: a restart rebuilds the device list at 200 dpi, so
 `InputInit()`, which runs before every start, clears the flag (verified on 7.5.5 by a scripted Restart: told twice).
 
+The SE and Mac II ROMs have no Cursor Device Manager to be told anything: their ADB handler doubles a move past
+`CrsrThresh` whatever the mouse is. `InputDrain()` divides the moves by the compositor's scale on those two ROMs, so
+that a point of hand is a point on the screen before the Macintosh's own acceleration, which the Mouse control panel
+sets (`SPVolCtl` bits 3-5, the `'mcky'` table; [Mac II ROM](../notes/research/macii-rom.md)).
+
 ### Acceleration, PowerPC engine: the ROM's curve, applied here
 
 SheepShaver feeds the Mac a **position** through `CursorDeviceDispatch` selector 1, `MoveTo` (`adb.cpp:405`), which

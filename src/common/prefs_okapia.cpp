@@ -106,6 +106,10 @@ prefs_desc platform_prefs_items[] = {
 	// to `rom` when absent, so a card written before this keyword existed still
 	// starts the engine it was written for.
 	{"romppc", TYPE_STRING, false, "the PowerMac ROM, for the PowerPC engine"},
+	// The 68k engine's two older ROMs, chosen by the System on the boot volume
+	// (kernel.cpp, ChooseRom); without them, the first such ROM on the card.
+	{"romse", TYPE_STRING, false, "the SE ROM, for Systems 1.0 to 4.0"},
+	{"romii", TYPE_STRING, false, "the Mac II ROM, for Systems 4.1 to 6.x"},
 	// Declared here and not only defaulted: an item missing from this table is
 	// parsed off the card and dropped, so the line reads correctly, changes
 	// nothing, and says nothing about it. That cost one whole measurement.

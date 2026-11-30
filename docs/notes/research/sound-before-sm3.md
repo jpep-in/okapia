@@ -1,13 +1,13 @@
 # Sound before Sound Manager 3: the ASC, Sound Manager 2 and the Quadra ROM
 
-> Study and probe, 2026-11-29, on the desktop host with the [Mac II ROM probe](macii-rom.md) (outside the repository)
-> and the Quadra ROM build. **Nothing of it is in the repository's code.** Goal: sound for System 6, and for System 7.0
-> and 7.1 without Sound Manager 3, Mac II first. Probe files, SndTest, the tools and two recordings:
-> `compat-assets/probes-63591/asc/`.
+> Study and probe, 2026-11-29, on the desktop host with the [Mac II ROM probe](macii-rom.md) and the Quadra ROM
+> build; **integrated on 2026-11-30**: the ASC model and the compacts' sound buffer are `patches/macemu/0043` and
+> `0044` (`asc.cpp`, `sound_compact.cpp`). Goal: sound for System 6, and for System 7.0 and 7.1 without Sound Manager
+> 3, Mac II first. Probe files, SndTest, the tools and two recordings: `compat-assets/probes-63591/asc/`.
 
 ## Where it stands
 
-**With the probe's ASC model, on the Mac II ROM** ([below](#the-model-in-the-probe)):
+**With the ASC model, on the Mac II ROM** ([below](#the-model)):
 
 | System | Sound Manager | Result |
 |---|---|---|
@@ -17,7 +17,7 @@
 | 4.0, 3.3, 3.2, 3.0 | none for this machine | `SndPlay` answers `-204` (`resProblem`): these Systems predate the Mac II, with no `PTCH` 376, no `'snth'`, no `'snd '`; Apple required 4.1 on it |
 | 2.1 to 1.0 | none | they run on the SE ROM only (below) |
 
-**With the probe's sound buffer, on the SE ROM** ([below](#the-compacts-sound-buffer)):
+**With the sound buffer, on the SE ROM** ([below](#the-compacts-sound-buffer)):
 
 | System | Sound | Result |
 |---|---|---|
@@ -105,7 +105,7 @@ The probe's model follows Snow throughout. The two disagree on:
   Manager's own `rate22khz` is `$56EE8BA3`, 22,254.545 Hz: Snow's.
 - **An empty FIFO.** pom68k raises a periodic interrupt while FIFO mode runs empty (from QEMU: "or Sound Manager
   freezes"); Snow raises none. Snow also re-raises the interrupt when the status flags are written back, "which
-  SwapMMUMode on the Mac II relies on". Settled for Snow ([below](#the-model-in-the-probe)).
+  SwapMMUMode on the Mac II relies on". Settled for Snow ([below](#the-model)).
 - **Mono and mode changes.** pom68k drops FIFO B writes in mono and resets the FIFOs on a mode change; Snow takes the
   writes without playing them and leaves the FIFOs. The probe follows Snow, with the same results on 6.0.8 and 5.0.
 
@@ -123,9 +123,9 @@ the 1987 Mac II ROM, whose names come from `MacIIROM.map`. Those were read from 
 2. **A bus.** A test of the ASC window in the accessors, then the model sees every access. Covers everything; its
    cost is to measure on OkapiaBench first (the 24-bit mask, one AND, cost +0.5 %).
 
-## The model in the probe
+## The model
 
-Direction 2, for the probe: the 24-bit accessors route the ASC window (`$F14000`-`$F15FFF`), VIA2's IFR and IER
+Direction 2: the 24-bit accessors route the ASC window (`$F14000`-`$F15FFF`), VIA2's IFR and IER
 (`$F03A00`, `$F03C00`) and VIA1's IER (`$F01C00`) to `asc.cpp`, in either addressing mode; everything runs in the
 emulation's context. Five things were needed, each found by tracing a hang:
 
@@ -134,7 +134,7 @@ emulation's context. Five things were needed, each found by tracing a hang:
    44.1 kHz.
 2. **The Sound Driver's globals**, set where Basilisk's driver installation replaced the `.Sound` open, with the
    values the SE ROM's `E_Sound_Open` gives: `SoundActive` 0, `SoundLevel` `$80`, `SoundDCE` nil, `SdVolume` from
-   `SPVolCtl` (7 when that reads 0: the Mac II's PRAM is not emulated). Without them, `-201`.
+   `SPVolCtl`, which XPRAM now keeps (`0037`). Without them, `-201`.
 3. **The level-2 interrupt**: `intlev()` answers 2 while the ASC's line is up and CB1 enabled; the ROM's `VIA2INT`
    (`$622E`) reads IFR and IER at `$50F02000` and jumps through `jASCInt`. IFR's CB1 follows the line as a level.
 4. **Basilisk's Time Manager kept**: from 6.0.4, `PTCH` 376 installs System 6's own extended Time Manager on VIA1's
@@ -197,7 +197,7 @@ After Snow (`core/src/mac/compact/bus.rs`): 370 words at `SoundBase`, the end of
 Plus's alternate buffer at `$5F00` is not the SE's), one word read a scan line, so 22.25 kHz; the sample is the word's
 high byte, the low one drives the floppy's PWM. VIA1 port B bit 7 low enables the sound, port A bits 0-2 set the
 volume (Snow's gains, 0 to 1 in eight steps). The VIA is not emulated, but its port registers keep the bytes written,
-which is all this needs. The probe reads the buffer whole at each Mac tick, in the emulation's context, before the
+which is all this needs. `sound_compact.cpp` reads the buffer whole at each Mac tick, in the emulation's context, before the
 VBL tasks that refill it.
 
 - **Read from word 50.** From one VBL to the next the stream runs 50 to 369, then 0 to 49: the buffer's contents,
@@ -206,13 +206,14 @@ VBL tasks that refill it.
   position from `SoundBase` + 100 bytes (`'snth'` `$1005` of 6.0.8, `$113E`). The ROM's Sound Driver writes to the
   same phase.
 - **`.Sound`'s Open, done for it.** On the compacts Basilisk's patch sits inside the driver's own Open (`$36CAA` on
-  the SE, `E_Sound_Open`'s first instruction), so the driver is installed but never initialised: the probe gives it
-  its DCE, fills the buffer with silence (`$80`), sets `SdVolume` from `SPVolCtl` and writes it to port A, and clears
+  the SE, `E_Sound_Open`'s first instruction), so the driver is installed but never initialised: `emul_op.cpp` gives
+  it its DCE, fills the buffer with silence (`$80`), sets `SdVolume` from `SPVolCtl` and writes it to port A, and clears
   `SoundActive`. Without that, the ROM's `SysBeep` (`$29B4`) flashes the menu bar instead.
 - **Not `MemTop`**: MultiFinder points it at the current partition's top, so the buffer is checked against the RAM's
   real end.
 
-Basilisk also skips the SE's boot beep (`$6A`); Okapia plays its own chime.
+Basilisk also skips the SE's boot beep (`$6A`), and `0043` the Mac II's (`BootBeep`, `$5E4A`, a click
+through the model before the first interrupt); Okapia plays its own chime.
 
 ## Tools
 
@@ -235,7 +236,6 @@ Basilisk also skips the SE's boot beep (`$6A`); Okapia plays its own chime.
 - The Quadra ROM's component for 7.0 and 7.1.
 - The Sound Driver on the Mac II ROM: Basilisk's patch there replaces the `_Open` of `.Sound` itself, so no `.Sound`
   driver is installed and a program of the time that writes to it (rather than to the Sound Manager) gets no sound.
-- Integration: the probe's bus test in the accessors is direction 2; its cost, or direction 1's patches instead.
 - System 7.0.1 on the Mac II ROM.
 - The 7.1 crash with odd sound from the jack ([68k engine](../../topics/engine-68k.md)), which an unredirected ASC
   write still explains best.

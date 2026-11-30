@@ -67,7 +67,12 @@ devices return to the firmware, the chime replays, and the loop opens the firmwa
 `MacRestartArm()` clears `quit_program`, which stays set after the interpreter leaves
 (`newcpu.cpp:1562`) — otherwise the next `Start680x0()` returns at once. `MacStoppedExecuting()`
 (`kernel.cpp`) clears what `MacIsExecuting()` answers, for the same reason: `InitAll()` runs again before
-the processor ([Shared folder](shared-folder.md#pitfalls)).
+the processor ([Shared folder](shared-folder.md#pitfalls)). The SE and Mac II ROMs never reach
+`M68K_EMUL_OP_RESET`: their cold and warm entries meet where `patches/macemu/0042` puts
+`M68K_EMUL_OP_WARMSTART` (SE `$40`, Mac II `$94`), which the hook counts the same way, `OldROMStarts` cleared with
+the rest. With no soft power, their Shut Down ends in `_PowerOff`, in `_SysError` 42 or 20001 ("you may now switch
+off"), or, System 3.x's Finder, in a warm start with every volume unmounted: `ShutDownTrap()` and the warm start
+quit there, after the unmount, and a quit is not counted as a restart.
 
 **PowerPC.** SheepShaver has no restart path upstream: a Restart resets the nanokernel *inside* the emulator
 and reloads the same System. `OP_RESET` calls `ether_reset()` (`emul_op.cpp:286`), which is ours. An ordinary

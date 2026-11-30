@@ -1,0 +1,240 @@
+asc: the compacts' sound buffer
+
+A compact Macintosh has no sound chip: its video circuit reads a
+buffer of 370 words at SoundBase, one a scan line, 22.25 kHz, and
+plays each word's high byte, VIA1 port B bit 7 low enabling the sound
+and port A bits 0-2 setting its volume. sound_compact.cpp reads the
+buffer whole at each 60 Hz interrupt, before the VBL tasks refill it,
+from word 50, where the hardware is at the VBL, and resamples it for
+the port (after Snow, core/src/mac/compact/bus.rs, MIT).
+
+With the SE ROM our drivers are installed inside .Sound's own Open:
+the driver gets its DCE, the buffer its silence, port A the volume
+from PRAM, which XPRAM $08 now keeps on this ROM too.
+
+diff --git a/BasiliskII/src/Unix/Makefile.in b/BasiliskII/src/Unix/Makefile.in
+index a3a5771e..4dc1f41a 100644
+--- a/BasiliskII/src/Unix/Makefile.in
++++ b/BasiliskII/src/Unix/Makefile.in
+@@ -53,7 +53,7 @@ XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../Cross
+ 
+ ## Files
+ SRCS = ../main.cpp ../prefs.cpp ../prefs_items.cpp \
+-    sys_unix.cpp ../rom_patches.cpp ../asc.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
++    sys_unix.cpp ../rom_patches.cpp ../asc.cpp ../sound_compact.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
+     ../emul_op.cpp ../macos_util.cpp ../xpram.cpp xpram_unix.cpp ../timer.cpp \
+     timer_unix.cpp ../adb.cpp ../serial.cpp ../ether.cpp \
+     ../sony.cpp ../disk.cpp ../cdrom.cpp ../scsi.cpp ../video.cpp \
+diff --git a/BasiliskII/src/Windows/Makefile.in b/BasiliskII/src/Windows/Makefile.in
+index e7106015..113b006d 100644
+--- a/BasiliskII/src/Windows/Makefile.in
++++ b/BasiliskII/src/Windows/Makefile.in
+@@ -62,7 +62,7 @@ ROUTERSRCS =  router/arp.cpp router/dump.cpp router/dynsockets.cpp router/ftp.cp
+ 	router/mib/mibaccess.cpp router/router.cpp router/tcp.cpp router/udp.cpp b2ether/packet32.cpp
+ 
+ SRCS = ../main.cpp main_windows.cpp ../prefs.cpp ../prefs_items.cpp prefs_windows.cpp \
+-    sys_windows.cpp ../rom_patches.cpp ../asc.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
++    sys_windows.cpp ../rom_patches.cpp ../asc.cpp ../sound_compact.cpp ../slot_rom.cpp ../rsrc_patches.cpp \
+     ../emul_op.cpp ../macos_util.cpp ../xpram.cpp xpram_windows.cpp ../timer.cpp \
+     timer_windows.cpp ../adb.cpp ../serial.cpp serial_windows.cpp \
+     ../ether.cpp ether_windows.cpp ../sony.cpp ../disk.cpp ../cdrom.cpp \
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+index e92e8a87..2355c38b 100644
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -131,6 +131,8 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			power_off_asked = restart_asked = false;
+ 			if (ROMVersion == ROM_VERSION_II)
+ 				ASCInit();
++			else
++				SoundBufferInit();
+ 			break;
+ 
+ 		case M68K_EMUL_OP_RESET: {			// MacOS reset
+@@ -177,7 +179,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 					bool localtalk = !(XPRAM[0xe0] || XPRAM[0xe1]);	// LocalTalk enabled?
+ 					switch (reg) {
+ 						case 0x08:	// SPVolCtl: the volume in bits 0-2, kept where there is sound
+-							if (ROMVersion != ROM_VERSION_32 && ROMVersion != ROM_VERSION_II)
++							if (ROMVersion != ROM_VERSION_32 && ROMVersion != ROM_VERSION_II && ROMVersion != ROM_VERSION_CLASSIC)
+ 								r->d[2] &= 0xf8;
+ 							break;
+ 						case 0x8a:
+@@ -323,11 +325,23 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			// SoundActive < 0 makes the Sound Manager of System 6 answer -201. What it leaves:
+ 			// no request active, the silent level, no DCE (there is no driver), and the volume
+ 			// from PRAM.
+-			if (ROMVersion == ROM_VERSION_II) {
++			if (ROMVersion == ROM_VERSION_II || ROMVersion == ROM_VERSION_CLASSIC) {
++				const uint8 volume = ReadMacInt8(0x208) & 7;	// SPVolCtl
+ 				WriteMacInt8(0x27e, 0);				// SoundActive
+ 				WriteMacInt8(0x27f, 0x80);			// SoundLevel
+ 				WriteMacInt32(0x27a, 0);			// SoundDCE
+-				WriteMacInt8(0x260, ReadMacInt8(0x208) & 7);	// SdVolume, from SPVolCtl
++				WriteMacInt8(0x260, volume);			// SdVolume
++				if (ROMVersion == ROM_VERSION_CLASSIC) {
++					// On the compacts this runs inside .Sound's own Open (E_Sound_Open, $36CAA on
++					// the SE): the driver is real, so it gets its DCE, the buffer its silence and
++					// the VIA's port A the volume
++					WriteMacInt32(0x27a, r->a[1]);
++					const uint32 buf = ReadMacInt32(0x266);	// SoundBase
++					for (int i = 0; i < 370; i++)
++						WriteMacInt8(buf + 2 * i, 0x80);
++					const uint32 via = ReadMacInt32(0x1d4);
++					WriteMacInt8(via + 0x1e00, (ReadMacInt8(via + 0x1e00) & ~7) | volume);	// vBufA
++				}
+ 			}
+ 
+ 			// Install PutScrap() patch
+@@ -543,6 +557,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			if (InterruptFlags & INTFLAG_60HZ) {
+ 				ClearInterruptFlag(INTFLAG_60HZ);
+ 				ASCTick60();	// the Mac II's sound chip, played up to now
++				SoundBufferTick60();	// the compacts' sound buffer, before the VBL tasks refill it
+ 
+ 				// Increment Ticks variable
+ 				WriteMacInt32(0x16a, ReadMacInt32(0x16a) + 1);
+diff --git a/BasiliskII/src/include/asc.h b/BasiliskII/src/include/asc.h
+index cea3ea86..84188912 100644
+--- a/BasiliskII/src/include/asc.h
++++ b/BasiliskII/src/include/asc.h
+@@ -1,5 +1,5 @@
+ /*
+- *  asc.h - the Mac II's Apple Sound Chip
++ *  asc.h - the old Macintoshes' sound: the Mac II's Apple Sound Chip, the compacts' buffer
+  *
+  *  Copyright (C) 2026  Jonathan Pepin
+  *
+@@ -30,6 +30,11 @@ extern bool ASCBusHit(uint32 addr);		// whether a guest address is the chip's or
+ extern uint32 ASCBusRead(uint32 addr, int size);
+ extern void ASCBusWrite(uint32 addr, int size, uint32 v);
+ 
++// The compacts' sound buffer, played by their video circuit (sound_compact.cpp)
++extern bool SoundBufferOn;			// on with the SE ROM
++extern void SoundBufferInit(void);		// at each start of the Macintosh
++extern void SoundBufferTick60(void);		// at each 60 Hz interrupt, before the VBL tasks
++
+ // What the port plays: 44.1 kHz, 16-bit, stereo, interleaved, from the emulation's context
+ extern void AudioWriteFrames(const int16 *frames, unsigned count);
+ 
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+index 7807e1b8..cce3f226 100644
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -871,6 +871,9 @@ static bool patch_rom_classic(void)
+ 		WatchShutDownTraps = true;
+ 	}
+ 
++	// The sound buffer, which the video circuit plays (sound_compact.cpp)
++	SoundBufferOn = true;
++
+ #if DIRECT_ADDRESSING_24BIT
+ 	// SETUPTIMEK ($41C) calibrates its delay loops on a VIA timer with interrupts unmasked; one
+ 	// of our 60 Hz interrupts taken there may stop the boot in the memory test that follows.
+@@ -1953,6 +1956,7 @@ bool PatchROM(void)
+ 	// port that starts the Macintosh again possibly starting another.
+ 	WatchShutDownTraps = false;
+ 	ASCBus = false;
++	SoundBufferOn = false;
+ 	switch (ROMVersion) {
+ 		case ROM_VERSION_CLASSIC:
+ 			if (!patch_rom_classic())
+diff --git a/BasiliskII/src/sound_compact.cpp b/BasiliskII/src/sound_compact.cpp
+new file mode 100644
+index 00000000..9713f824
+--- /dev/null
++++ b/BasiliskII/src/sound_compact.cpp
+@@ -0,0 +1,93 @@
++/*
++ *  sound_compact.cpp - the compact Macintoshes' sound: a buffer the video circuit plays
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *
++ *  After Snow (core/src/mac/compact/bus.rs, MIT, Thomas W., d3e5c8b): a buffer of 370 words at
++ *  SoundBase (the end of RAM less $300 on the SE), read one word a scan line, 370 lines a frame,
++ *  so 22.25 kHz; the sample is the word's high byte, the low one drives the floppy's PWM. VIA1
++ *  port B bit 7 low enables the sound, port A bits 0-2 set its volume (Snow's gains). The VIA is
++ *  not emulated, but its port registers keep the bytes the Macintosh writes there.
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
++ */
++
++#include "sysdeps.h"
++#include "cpu_emulation.h"
++#include "main.h"
++#include "asc.h"
++
++bool SoundBufferOn;
++
++static const float GAINS[8] = { 0.0f, 0.166f, 0.3428f, 0.4266f, 0.6607f, 0.7413f, 0.9226f, 1.0f };
++static const int WORDS = 370;
++static const double STEP = 22254.5 / 44100.0;	// source samples per output frame
++
++static double out_phase;
++static int16 prev;
++static const unsigned OUT_MAX = 1024;		// a tick is 735 frames
++static int16 out_buf[OUT_MAX * 2];
++
++
++/*
++ *  At each start: no sample played yet
++ */
++
++void SoundBufferInit(void)
++{
++	out_phase = 0;
++	prev = 0;
++}
++
++
++/*
++ *  One frame of the buffer, read whole at each Mac tick, in the emulation's context and before the
++ *  VBL tasks that refill it
++ */
++
++void SoundBufferTick60(void)
++{
++	if (!SoundBufferOn)
++		return;
++	const uint32 via = ReadMacInt32(0x1d4);			// VIA
++	const uint32 buf = ReadMacInt32(0x266);			// SoundBase
++	// Against the RAM's end, not MemTop, which MultiFinder points at the current partition's top
++	if (via == 0 || buf == 0 || buf + 2 * WORDS > RAMBaseMac + RAMSize)
++		return;
++	const uint8 pa = ReadMacInt8(via + 0x1e00);		// vBufA
++	const uint8 pb = ReadMacInt8(via);			// vBufB
++	const bool on = !(pb & 0x80);				// vSndEnb, active low
++	const float gain = GAINS[pa & 7];
++
++	// At the VBL the hardware is reading word 50: from one VBL to the next it reads words 50 to
++	// 369, then 0 to 49. The Sound Manager's synthesizer for the compacts ('snth' $1005 in 6.0.8,
++	// $113E) counts its position from SoundBase + 100 bytes: the snapshots taken at each tick
++	// form one unbroken stream in that order, and no other.
++	unsigned n = 0;
++	for (int k = 0; k < WORDS; k++) {
++		const int i = (k + 50) % WORDS;
++		const uint8 b = on ? ReadMacInt8(buf + 2 * i) : 0x80;
++		const int16 v = (int16) (((int8) (b ^ 0x80)) * 256 * gain);
++		while (out_phase < 1.0 && n < OUT_MAX) {
++			const int16 s = (int16) (prev + (v - prev) * out_phase);
++			out_buf[n * 2] = out_buf[n * 2 + 1] = s;
++			n++;
++			out_phase += STEP;
++		}
++		out_phase -= 1.0;
++		prev = v;
++	}
++	AudioWriteFrames(out_buf, n);
++}

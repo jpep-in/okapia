@@ -1,0 +1,26 @@
+extfs: no Gestalt before System 6.0.4
+
+Gestalt came with System 6.0.4. Before it the trap is unimplemented,
+and InstallExtFS asking it for the File System Manager is system error
+12 (dsCoreErr), over the Finder. The FSM needs System 7 anyway: a
+System older than 6.0.4, read from SysVersion ($15A), has no ExtFS and
+says so.
+
+diff --git a/BasiliskII/src/extfs.cpp b/BasiliskII/src/extfs.cpp
+index adc8d4a0..200a572a 100644
+--- a/BasiliskII/src/extfs.cpp
++++ b/BasiliskII/src/extfs.cpp
+@@ -483,6 +483,13 @@ void InstallExtFS(void)
+ 	if (!ready)
+ 		return;
+ 
++	// Gestalt came with System 6.0.4: before it the trap is unimplemented, and calling it is
++	// system error 12 (dsCoreErr) over the Finder. The FSM needs System 7 anyway.
++	if (ReadMacInt16(0x15a) < 0x0604) {	// SysVersion
++		printf("WARNING: System %x has no Gestalt, disabling ExtFS\n", ReadMacInt16(0x15a));
++		return;
++	}
++
+ 	// FSM present?
+ 	r.d[0] = gestaltFSAttr;
+ 	Execute68kTrap(0xa1ad, &r);	// Gestalt()

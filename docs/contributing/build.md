@@ -205,7 +205,9 @@ the one upstream file that defines each name, plus `src/hosts/desktop/wraps_desk
 Upstream changes live in `patches/<submodule>/` as minimal patches, each explaining itself in its header, each a
 candidate to send upstream — never a fork, because a patch that stops applying is an immediate and readable signal
 where a fork silently accumulates rebase debt. `apply-patches.sh` is idempotent (bootstrap runs it); a patch already
-applied is skipped.
+applied is skipped. A series may stack, a later patch changing the lines an earlier one changed or stands beside
+(`0043` adds a line to the accessors `0034` wraps): which patches are in is asked of the series, taken off in reverse
+order from a scratch copy of the files it touches, not of each patch alone.
 
 | Patch | What it does |
 |---|---|
@@ -227,6 +229,14 @@ applied is skipped.
 | macemu `0034` uae_cpu_2021: direct addressing that ignores the high byte | `DIRECT_ADDRESSING_24BIT`: every accessor ANDs the guest address with `MEMAddrMask` (`0x00ffffff` in 24-bit mode) before adding `MEMBaseDiff`, through a wrapper of `do_get_real_address()` so that `0007` stays as it is; one AND per access: 29 KB of image, +0.5 % on OkapiaBench on the desktop, within noise ([System 6 in 24-bit](../notes/research/system6-24bit.md)) |
 | macemu `0035` main: a 32-bit clean ROM may start in 24-bit mode | the `addressing24` preference, honoured when the port puts at most 8 MB of RAM and the ROM at `$800000`; XPRAM `$8A` reads give the session's mode; `PATCH_BOOT_GLOBS` no longer forces the 32-bit start mode (bit 0 of `sgMMFlags`, commented "No MMU") |
 | macemu `0036` rom_patches: a 24-bit start with no MMU | InitMMUGlobals found by pattern: `MMU32bit` starts false32b and "No MMU" gets a swap that always answers 24-bit; without it System 6's Finder stops on "Finder is older version" |
+| macemu `0037` emul_op: ClkNoMem keeps d0 for the old ROMs' XPRAM loop | the SE's and the Mac II's `ReadXPRam`/`WriteXPRam` keep the next byte's command in `d0` across `ClkNoMem`; cleared, every byte after the first went to XPRAM `$01` (identical beeps, volume 0) ([Mac II ROM](../notes/research/macii-rom.md)) |
+| macemu `0038` extfs: no Gestalt before System 6.0.4 | asking Gestalt for the FSM is system error 12 before 6.0.4; ExtFS says so and stays off |
+| macemu `0039` rom_patches: the Mac II ROM on a core that ignores the high byte | `patch_rom_II()` for `9779D2C4` only: tests skipped, our drivers and traps, video in slot E (`SlotROMToSlot`, `SlotROMHost`), `_SwapMMUMode` as the mask (`EMUL_OP_SWAP_MMU_MODE`, `$0FFFFFFF` in 32-bit mode); the port's block spans 256 MB |
+| macemu `0040` rsrc_patches: System 6's Mac II patches, on the Mac II ROM | `PTCH` 376's own Time Manager branched over, `ptch` 34's ADB Manager not installed |
+| macemu `0041` rom_patches: the SE ROM on a core that ignores the high byte | `$0276` accepted with the 24-bit mask in the compacts' map (4 MB, ROM at `$400000`); `SETUPTIMEK` with fixed timings |
+| macemu `0042` emul_op: restart and switch-off on ROMs with no soft power | `EMUL_OP_WARMSTART` where the cold and warm entries meet (SE `$40`, Mac II `$94`), counted in `OldROMStarts`; `ShutDownTrap()` from `Exception()` for an A-line trap while `WatchShutDownTraps`: `_PowerOff`, `_SysError` 42 and 20001 quit, `_ShutDown`'s selector decides a warm start |
+| macemu `0043` asc: the Mac II's Apple Sound Chip | `asc.cpp`, after Snow: FIFOs, wave tables, interrupt on level 2, VIA1's timer 1 for Sound Manager 1.0; the window routed to it while `ASCBus` (one predicted test per access, `DIRECT_ADDRESSING_24BIT` only); the ROM's `BootBeep` returns at once, the port plays the chime |
+| macemu `0044` asc: the compacts' sound buffer | `sound_compact.cpp`: SoundBase's 370 words read at each tick from word 50, VIA1 port B bit 7 and port A volume; the `.Sound` open done for the SE |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 

@@ -39,6 +39,8 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `ramsize` | `268435456` | Mac RAM in bytes; 256 MB is the ceiling. On the PowerPC engine a value ≤ 1000 is read as megabytes and the floor is 16 MB. Changing it needs an Okapia restart: the block is allocated before USB |
 | `rom` | `/okapia.rom` | the 68k ROM |
 | `romppc` | *(falls back to `rom`)* | the PowerPC ROM |
+| `romse` | *(the first SE ROM on the card)* | the SE's ROM (`B2E362A8`), for Systems 1.0 to 4.0 and MFS volumes |
+| `romii` | *(the first Mac II ROM on the card)* | the Mac II's ROM (`9779D2C4`), for Systems 4.1 to 6.x |
 | `modelidauto` | `true` | set `modelid` and `addressing24` from the System on the boot volume, at every start |
 | `modelid` | `5` | `5` = Mac IIci, `14` = Quadra 900; used when `modelidauto` is off or detection fails — see [68k engine](topics/engine-68k.md#model-id) |
 | `cpu` | `4` | `0` = 68000 … `4` = 68040 |

@@ -245,6 +245,8 @@ build/desktop/okapia --headless --work-dir /tmp/card --option --click 593,82,150
 | `--option` | hold Option through the power-on window |
 | `--keys MS,SEQ` | type at MS: letters, digits, `{return}` `{tab}` `{escape}` `{up}` `{down}` `{left}` `{right}` `{space}` `{delete}` `{backspace}` `{home}` `{end}` `{pageup}` `{pagedown}` `{cmd-X}`; to the menu or to the Macintosh, whichever has the keyboard |
 | `--click X,Y,MS` | press and release in the menu, in its points |
+| `--mac-move DX,DY,MS` | from MS, move the Macintosh's mouse by DX,DY, one point every 20 ms: slower than any Mouse setting's acceleration, so that a test can aim at a menu item (open it with `--mac-button`, screenshot, then move down) |
+| `--mac-button 1\|0,MS` | press (1) or release (0) the Macintosh's mouse button at MS |
 | `--screenshot FILE`, `--screenshot-at MS` | PNG of the screen at the end, and at MS (`FILE-MS.png`) |
 | `--datetime "YYYY-MM-DD HH:MM:SS"` | the clock, fixed at start and running from there |
 | `--seconds N` | end the run after N seconds |

@@ -22,7 +22,7 @@
 
 // Enough for any card worth booting from, and the same ceiling the kernel's own
 // inventory uses.
-static const unsigned CHOOSER_MAX = 8;
+static const unsigned CHOOSER_MAX = 16;   // a card of Systems 1.0 to 6.0.8 holds a dozen
 
 // One volume, as the chooser needs it. The strings are copied in rather than
 // pointed at: the caller's inventory is free to go away, and a screen that
