@@ -79,6 +79,20 @@ Mac's own screen: 512×342 in one bit at `MemTop - $5900` (shown at 2×), with a
 driver sets one. `SETUPTIMEK` (`$41C`, `MacSEROM.map`) needs the same fixed timings as on the Mac II. The SE ROM takes
 the 68040 core for a 68020 (its `MOVEC` test at `$3EE`-`$41A` passes); that turned out harmless.
 
+## Which ROM for which System
+
+**Before 4.1, the SE ROM; from 4.1, the Mac II ROM.** 4.1 is the first System for the Macintosh II, and its System
+file says so: `PTCH` 376 (the patches for ROM `$0178`), synthesizers and sounds appear in it, where 4.0 and 3.x carry
+only `PTCH` 105, 117 and 630 (the 64K, Plus and SE ROMs) and no `'snth'` or `'snd '`. On the Mac II ROM 3.0 to 4.0
+reach the Finder, coloured by the ROM's Color QuickDraw, but `SndPlay` answers `-204` and nothing plays; on the SE ROM
+they have the beep and the Sound Driver ([Sound before Sound Manager 3](sound-before-sm3.md)). The Mac II colour
+belongs to 4.1 and later. Not implemented: the probe takes the ROM it is given.
+
+The Systems before 3.0 are MFS volumes, which the SE ROM reads (it carries both file systems) and the card inventory
+does not (libhfs). Copied onto an HFS volume (`mfs2bin.py`, in the probe's folder, reads MFS), they start from it on
+the SE ROM: 1.1 and 2.1 reach their Finder (2.1's Finder 5.0 came with the Hard Disk 20, the first HFS disk), 2.0's
+Finder 4.1 runs off into memory; all three run an application set as the shell.
+
 ## What the probe found in the engine
 
 - **ExtFS calls Gestalt unconditionally** (`extfs.cpp`, `InstallExtFS()`): Gestalt came with System 6.0.4, and the
@@ -95,16 +109,62 @@ the 68040 core for a 68020 (its `MOVEC` test at `$3EE`-`$41A` passes); that turn
   `$DD52` rather than `ClkNoMem`, so those reads are not emulated (XPRAM `$81` came back `$08`). The default video and
   depth are forced instead; settings kept in XPRAM (startup disk, mouse, sound volume) are not.
 - **32-Bit QuickDraw** re-reads the device base from the Slot Manager; with the card in slot E it is right.
+- **No `'vers'` before 6.0, so the boot menu says "No system"**: `HfsSystemVersion()` reads only `'vers'`. Every System
+  from 1.0 to 5.1 on hand states its version in `'STR '` 0 instead: "Version 3.2   2-Jun-86" up to 4.0, then
+  "Macintosh System File Version 4.1". That is the System file's version, not the package's: System Software 1.0
+  carries System .97, 5.0 and 5.1 carry 4.2 and 4.3; `'vers'` gives the package's from 6.0 on. The probe falls back on
+  `'STR '` 0 and reports the package's (1.0, 5.0, 5.1).
+- **The boot menu and the card inventory stop at 8 volumes** (`CHOOSER_MAX`, `okapia_chooser.h`; `MAX_VOLUMES`,
+  `card_okapia.cpp`): a ninth is not listed, and when it is the `disk` to start, the start falls to "Nothing to start".
+  The probe raises both to 16 for the test workspaces, which hold nine and eleven.
+- **The Mac II's cursor stood still** while clicks worked: the ADB handler updates `MTemp` and the button, but only
+  the cursor task draws, and `DoVBLTask` runs it for the main screen's queue alone (`VerticalRetraceMgr.a:384`).
+  Basilisk calls `DoVBLTask(0)` for the 32-bit ROMs' slot 0; a real card calls it from its slot interrupt, which
+  nothing raises here. The probe calls it for slot `$E` at 60 Hz.
+- **The SE's pointer was far too fast**: the host's points were Mac pixels at a 2x scale, and these ROMs accelerate
+  at the VBL, from `MTemp - RawMouse` (`Mouse.a:170`), with no Cursor Device Manager to be told the resolution. The
+  probe divides the moves by the compositor's scale on the `$0276` and `$0178` ROMs. Basilisk's absolute mode writes
+  `MTemp` and `RawMouse` together, so on these ROMs it moves nothing.
+- **Switching off an SE**: it has no soft power. System 4.0's Shutdown Manager ends in `_SysError` 42,
+  `shutDownAlert` ("you may now switch off", `ShutDownMgr.a:634`); 3.0 to 3.3's Finder unmounts every volume and
+  restarts through the ROM; 2.1's Finder 5.0 does nothing from a hard disk; 1.x has no Shut Down. The probe quits on
+  that `_SysError` (a stub chained at `InstallDrivers`) and on a warm start (`$40`, `'WLSC'` at `$CFC`) that follows
+  `_ShutDown(sdPowerOff)` or finds the volume queue empty with no `sdRestart` asked. A crash's Restart still
+  restarts. Measured on 3.0, 3.2, 3.3 and 4.0 by driving the Special menu.
+- **Switching off a Mac II**: it has soft power, so the Shutdown Manager calls `_PowerOff` once the volumes are
+  unmounted (`ShutPower`, `ShutDownMgr.a`). Basilisk turns the ROM's `_PowerOff` into a quit, but System 5 and 6
+  replace it with one that drives VIA2: 6.0.4 and 6.0.8's returns, and the Shutdown Manager goes on to its alert,
+  which hung; 6.0's waits for the power to fail, with the watch cursor. The probe quits on the `_PowerOff` trap itself
+  on the `$0178` and `$0276` ROMs (`newcpu.cpp`), and chains the switch-off stub on the Mac II too. Measured on 5.0,
+  5.1, 6.0, 6.0.4 and 6.0.8. System 4.1's Finder 5.5 does nothing on Shut Down (no `_ShutDown`, back to its event
+  loop), like 2.1's on the SE.
+- **A restart from Mac OS never reached the boot menu on these ROMs**: Okapia hears of one through
+  `M68K_EMUL_OP_RESET` (`emul_op_hook_okapia.cpp`), which only the 32-bit ROMs' patches place. The SE's cold and warm
+  entries meet at `$40`, the Mac II's at `$90`; the probe's opcode there (the Mac II's is the `NOP` that replaced
+  `RESET` at `$94`) counts as one, so the second in a run is a restart and goes back to the firmware, which shows the
+  menu when it is asked for or Option is held. The RAM block outlives the run, `'WLSC'` and an empty volume queue
+  with it, so the switch-off test skips a run's first.
+- **The second start after a restart hung in `ExtFSInit`** (System 4.0 on the SE): `MacIsExecuting()` stayed true
+  once the interpreter had run, so the encoding converter asked the Macintosh its script by running 68k code before
+  the new one had started, in the last one's RAM. On the Quadra the answer is cached from the first run, once the
+  shared volume has been used; a 68k run that never asked (a System that cannot mount it) was followed by the same
+  hang. Fixed in the repository on 2026-11-30: `mac_executing_okapia.cpp`, cleared in `kernel.cpp` when
+  `Start680x0()` returns, held by `tests/host/check_encoding.cpp` ([Shared folder](../../topics/shared-folder.md#pitfalls)).
+- **A System 7 or 8 Finder spoils a System 6 volume it mounts**: Mac OS 8.1, started with 6.0.8's volume mounted,
+  cleared its blessed folder (`drFndrInfo[0]` 19 to 0) and moved its desktop into a new Desktop Folder; the volume
+  no longer starts. Likely because System 6's System file is `ZSYS` and a System 7 Finder looks for `zsys`. The test
+  workspace leaves 6.0.8 unmounted beside 7.x and 8.1; a card that mixes them would need the same care.
 
 ## Not done
 
-- **Sound**: Basilisk plays through a Sound Manager 3 component, which needs System 7's Component Manager; System 6
-  writes samples to the Apple Sound Chip's FIFO (`$50F14000`) itself. It needs an ASC emulation or a patched Sound
-  Driver; nothing plays today, on any ROM, under System 6.
+- **Sound**: Basilisk plays through a Sound Manager 3 component, which System 6 does not have; its Sound Manager
+  drives the Apple Sound Chip through a synthesizer, and first refuses (`-201`) because Basilisk's driver
+  installation leaves the Sound Driver's globals unset. The ASC writes seen at boot are the ROM's chime. Nothing
+  plays today, on any ROM, under System 6: [Sound before Sound Manager 3](sound-before-sm3.md).
 - **1.x and 2.x on the Mac II**: they patch QuickDraw for the 64K and 128K ROMs' fixed addresses; the SE ROM runs them.
-- **The 24-bit layout for a `$0178` or `$0276` ROM** is still chosen by `addressing24` (System 3.3 has no `vers`
-  resource, so detection cannot): the layout is set before the ROM is read.
-- **The PRAM path above**, the mask on relative branches, restarts, and everything on a real Pi.
+- **The 24-bit layout for a `$0178` or `$0276` ROM** is still chosen by `addressing24`: the layout is set before the
+  ROM is read. The version is readable, though (below), so the ROM rule above could be applied from the volume.
+- **The PRAM path above**, the mask on relative branches, and everything on a real Pi, restarts included.
 
 ## References
 
