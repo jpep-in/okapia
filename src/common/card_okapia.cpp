@@ -34,8 +34,9 @@
  *  volumes, it does not touch them.
  */
 
-// Enough for any card worth booting from, and it costs 8 KB of stack-free BSS.
-static const unsigned MAX_VOLUMES = 8;
+// Enough for any card worth booting from, a dozen Systems from 1.0 to 6.0.8
+// among them, and it costs 16 KB of stack-free BSS.
+static const unsigned MAX_VOLUMES = 16;
 static THfsVolumeInfo s_Volumes[MAX_VOLUMES];
 static unsigned s_nVolumes = 0;
 

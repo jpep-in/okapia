@@ -1,0 +1,31 @@
+emul_op: ClkNoMem keeps d0 for the old ROMs' XPRAM loop
+
+The SE's and the Mac II's ReadXPRam and WriteXPRam (SE $A29E, Mac II
+$DDB4) call ClkNoMem once a byte and keep the next byte's command in
+d0 across the call: ori.b #$80, addq.w #4, ori.w #$3800. The real
+ClkNoMem leaves d0 alone. Basilisk's clears it, so every byte after
+the first went to XPRAM $01: a setting of more than one byte was lost,
+the alert sound among them (every beep the same), and XPRAM $81, read
+back, was $08.
+
+d0 is left alone on these two ROMs. The IIci's ROM has the same loop
+($B1C2), but 32-bit clean ROMs keep the clearing they have always had
+here.
+
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+index 869d5cc5..45b69258 100644
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -184,7 +184,11 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 				} else
+ 					D(bug("RTC %s op %d, d1 %08lx d2 %08lx\n", is_read ? "read" : "write", reg, r->d[1], r->d[2]));
+ 			}
+-			r->d[0] = 0;
++			// The SE's and the Mac II's ReadXPRam/WriteXPRam call ClkNoMem once a byte and keep the
++			// next byte's command in d0 across it (SE $A29E, Mac II $DDB4); the real ClkNoMem leaves
++			// d0 alone. Cleared, every byte after the first goes to XPRAM $01.
++			if (ROMVersion != ROM_VERSION_CLASSIC && ROMVersion != ROM_VERSION_II)
++				r->d[0] = 0;
+ 			r->d[1] = r->d[2];
+ 			break;
+ 		}

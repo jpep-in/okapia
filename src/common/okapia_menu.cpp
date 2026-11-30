@@ -1056,6 +1056,83 @@ TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running)
     ChooserSettleEngines (&s_Startup);
     return ChooserStartupEngine (&s_Startup) == CPUPowerPC ? FirmwareEnginePowerPC : FirmwareEngine68k;
 }
+
+/*
+ *  A ROM of one kind on the card: the one the preferences name under pKey, else
+ *  the first in the card's root. Read at every start: a ROM copied onto the card
+ *  is used at the next, as the welcome page finds it.
+ */
+static bool CardRomOfKind (const char *pKey, TRomKind Kind, char *pOut, size_t nSize)
+{
+    TRomFacts Facts;
+    const char *pNamed = PrefsFindString (pKey);
+    if (   pNamed != 0 && pNamed[0] != '\0' && RomIdentify (CardPath (pNamed), &Facts)
+        && Facts.Kind == Kind && Facts.Verdict == RomUsable)
+    {
+        snprintf (pOut, nSize, "%s", pNamed);
+        return true;
+    }
+    bool bFound = false;
+    DIR *pDir = opendir (CardPath ("/"));
+    if (pDir == 0)
+    {
+        return false;
+    }
+    while (const struct dirent *pEntry = readdir (pDir))
+    {
+        char Card[64];
+        struct stat Info;
+        if (   pEntry->d_name[0] == '.'
+            || snprintf (Card, sizeof Card, "/%s", pEntry->d_name) >= (int) sizeof Card
+            || stat (CardPath (Card), &Info) != 0 || !S_ISREG (Info.st_mode)
+            || !RomLooksLikeOne (pEntry->d_name, (unsigned long) Info.st_size))
+        {
+            continue;
+        }
+        if (RomIdentify (CardPath (Card), &Facts) && Facts.Kind == Kind && Facts.Verdict == RomUsable)
+        {
+            snprintf (pOut, nSize, "%s", Card);
+            bFound = true;
+            break;
+        }
+    }
+    closedir (pDir);
+    return bFound;
+}
+
+TRomKind FirmwareRom68kFor (unsigned nSystem, bool bMFS, char *pOut, size_t nSize)
+{
+    const char *pROM = PrefsFindString ("rom");
+    snprintf (pOut, nSize, "%s", pROM != 0 ? pROM : "");
+    char SE[64], MacII[64];
+    const bool bSE    = CardRomOfKind ("romse", Rom68kSE, SE, sizeof SE);
+    const bool bMacII = CardRomOfKind ("romii", Rom68kMacII, MacII, sizeof MacII);
+    const TRomKind Kind = RomForSystem (nSystem, bMFS, bSE, bMacII);
+    if (Kind == Rom68kSE)
+    {
+        snprintf (pOut, nSize, "%s", SE);
+    }
+    else if (Kind == Rom68kMacII)
+    {
+        snprintf (pOut, nSize, "%s", MacII);
+    }
+    return Kind;
+}
+
+void FirmwareStartupRom68k (char *pOut, size_t nSize)
+{
+    static TChooser s_Startup;
+    s_Startup.Built = CPU68k;
+    GatherVolumes (&s_Startup);
+    // "6.0.8", "3.3": the startup volume's System as the inventory read it. An
+    // MFS volume is not in the inventory, so it gets what `rom` names.
+    unsigned nMajor = 0, nMinor = 0, nBugfix = 0;
+    if (s_Startup.nStartup >= 0)
+    {
+        sscanf (s_Startup.Volumes[s_Startup.nStartup].System, "%u.%u.%u", &nMajor, &nMinor, &nBugfix);
+    }
+    FirmwareRom68kFor (nMajor * 100 + nMinor * 10 + nBugfix, false, pOut, nSize);
+}
 static TSettings  s_Settings;
 static TDisplaySettings s_Display;
 static TNetwork   s_Network;
@@ -2397,6 +2474,12 @@ static void WelcomeGather (void)
             {
                 continue;
             }
+            // The SE's and the Mac II's go with the 68k ROM, not instead of it:
+            // each start finds them on the card itself (kernel.cpp, ChooseRom).
+            if (Facts.Kind == Rom68kSE || Facts.Kind == Rom68kMacII)
+            {
+                continue;
+            }
             const unsigned e = Facts.Kind == Rom68k ? WelcomeRom68k : WelcomeRomPowerPC;
             const bool bNamed = strcmp (Named[e], Card) == 0;
             if (ChosenCard[e][0] == '\0' || (bNamed && strcmp (Named[e], ChosenCard[e]) != 0))
@@ -2599,7 +2682,9 @@ static void WelcomeAdd (bool bRom)
     {
         TRomFacts Facts;
         RomIdentify (CardPath (Card), &Facts);
-        bNamed = PrefsFileSet (Facts.Kind == Rom68k ? "rom" : "romppc", Card, false);
+        bNamed = PrefsFileSet (Facts.Kind == Rom68k      ? "rom"
+                             : Facts.Kind == Rom68kSE    ? "romse"
+                             : Facts.Kind == Rom68kMacII ? "romii" : "romppc", Card, false);
     }
     else
     {

@@ -60,6 +60,16 @@ const uint32 MAC24_ROM_BASE = 0x00800000;
 const uint32 MAC24_SPACE    = 0x01000000;
 
 /*
+ * The compacts' map (the SE ROM): RAM from 0, 4 MB at most, the ROM at
+ * $400000; the screen is in the RAM (video_okapia.cpp). In 32-bit mode the Mac
+ * II ROM's Slot Manager reads card ROMs at $FsFFFFFF, under a mask that keeps
+ * the slot nibble ($0FFFFFFF, patches/macemu/0039): the block spans 256 MB.
+ */
+const uint32 COMPACT_RAM_MAX  = 0x00400000;
+const uint32 COMPACT_ROM_BASE = 0x00400000;
+const uint32 MACII_SPACE      = 0x10000000;
+
+/*
  * RAMBaseHost, RAMSize, ROMBaseHost, ROMSize, RAMBaseMac, ROMBaseMac and
  * MEMBaseDiff all belong to uae_cpu_2021/basilisk_glue.cpp — defining them here
  * too is a duplicate-symbol error at link time. We only fill them in.
@@ -158,7 +168,7 @@ void GuestBoundsReport (void)
 }
 #endif
 
-void MacMemoryLayout (bool b24Bit);
+void MacMemoryLayout (bool b24Bit, bool bCompact);
 
 bool MacMemoryAllocate (uint32 nRAMSize)
 {
@@ -168,10 +178,11 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     // a second quarter-gigabyte is not there to be had (mac_ram_okapia.h).
     s_nMacMemorySize = nRAMSize + OKAPIA_MAC_BLOCK_OVERHEAD;
 #if DIRECT_ADDRESSING_24BIT
-    // A 24-bit start addresses 16 MB of the block whatever "ramsize" says.
-    if (s_nMacMemorySize < MAC24_SPACE)
+    // A 24-bit start addresses 16 MB of the block whatever "ramsize" says, and
+    // the Mac II ROM 256 MB (above).
+    if (s_nMacMemorySize < MACII_SPACE)
     {
-        s_nMacMemorySize = MAC24_SPACE;
+        s_nMacMemorySize = MACII_SPACE;
     }
 #endif
 
@@ -205,7 +216,7 @@ bool MacMemoryAllocate (uint32 nRAMSize)
 
     // Nothing reads the layout before the first start sets it, but a block
     // with no ROM base is a trap for the first thing that does.
-    MacMemoryLayout (false);
+    MacMemoryLayout (false, false);
     return true;
 }
 
@@ -215,41 +226,65 @@ bool MacMemoryAllocate (uint32 nRAMSize)
  *  32-bit: RAM at "ramsize", then the ROM, then the scratch area. 24-bit: the
  *  16 MB a 24-bit Mac addresses (see MAC24_SPACE above), zeroed outside the RAM
  *  and the ROM: a 32-bit start before it may have left anything there, and a
- *  24-bit Mac reads an empty slot window as nothing. The 32-bit layout needs no
+ *  24-bit Mac reads an empty slot window as nothing. Compact: the same 16 MB
+ *  with the compacts' RAM and ROM (COMPACT_ROM_BASE). The 32-bit layout needs no
  *  clearing: a Mac does not expect its RAM empty, and the ROM is reloaded.
  */
-void MacMemoryLayout (bool b24Bit)
+void MacMemoryLayout (bool b24Bit, bool bCompact)
 {
 #if !DIRECT_ADDRESSING_24BIT
-    if (b24Bit)
+    if (b24Bit || bCompact)
     {
         CLogger::Get ()->Write (FROM, LogWarning,
                                 "24-bit addressing asked for, but this build leaves it out "
                                 "(OKAPIA_ADDR24=0): starting in 32-bit mode");
-        b24Bit = false;
+        b24Bit = bCompact = false;
     }
 #endif
 
     RAMSize = s_nRAMSizeWanted;
-    if (b24Bit && RAMSize > MAC24_RAM_MAX)
+    const uint32 nRAMMax = bCompact ? COMPACT_RAM_MAX : b24Bit ? MAC24_RAM_MAX : RAMSize;
+    if (RAMSize > nRAMMax)
     {
-        RAMSize = MAC24_RAM_MAX;
+        RAMSize = nRAMMax;
     }
-    ROMBaseHost = RAMBaseHost + (b24Bit ? MAC24_ROM_BASE : RAMSize);
-    if (b24Bit)
+    ROMBaseHost = RAMBaseHost + (bCompact ? COMPACT_ROM_BASE : b24Bit ? MAC24_ROM_BASE : RAMSize);
+    if (b24Bit || bCompact)
     {
-        memset (RAMBaseHost + RAMSize, 0, MAC24_ROM_BASE - RAMSize);
-        memset (ROMBaseHost, 0, MAC24_SPACE - MAC24_ROM_BASE);
+        memset (RAMBaseHost + RAMSize, 0, (size_t) (ROMBaseHost - RAMBaseHost) - RAMSize);
+        memset (ROMBaseHost, 0, MAC24_SPACE - (size_t) (ROMBaseHost - RAMBaseHost));
     }
     ScratchMem = ROMBaseHost + ROM_MAX_SIZE + SCRATCH_MEM_SIZE / 2;
     ROMBaseMac = Host2MacAddr (ROMBaseHost);
 }
 
 /*
+ *  The layout a ROM file wants, from its version word (offset 8), read before
+ *  the ROM is loaded since the layout says where: the SE's ($0276) the compacts',
+ *  the Mac II's ($0178) the 24-bit one, the others what "addressing24" says.
+ */
+void MacMemoryLayoutFor (const char *pFileName, bool b24Bit)
+{
+    unsigned nVersion = 0;
+    FILE *pFile = fopen (CardPath (pFileName), "rb");
+    if (pFile != 0)
+    {
+        uint8 Word[2];
+        if (fseek (pFile, 8, SEEK_SET) == 0 && fread (Word, 1, 2, pFile) == 2)
+        {
+            nVersion = (unsigned) Word[0] << 8 | Word[1];
+        }
+        fclose (pFile);
+    }
+    MacMemoryLayout (b24Bit || nVersion == 0x0178, nVersion == 0x0276);
+}
+
+/*
  *  Load and validate the ROM.
  *
- *  CheckROM() insists on a 32-bit clean image (rom_patches.cpp:838); refusing
- *  early with a clear reason beats failing somewhere inside the 68k boot.
+ *  CheckROM() takes a 32-bit clean image, or with the 24-bit mask the SE's and
+ *  the Mac II's (patches/macemu/0039, 0041); refusing early with a clear reason
+ *  beats failing somewhere inside the 68k boot.
  */
 
 bool MacROMLoad (const char *pFileName)
@@ -265,10 +300,11 @@ bool MacROMLoad (const char *pFileName)
     long nSize = ftell (pFile);
     fseek (pFile, 0, SEEK_SET);
 
-    if (nSize != 512 * 1024 && nSize != 1024 * 1024)
+    // 256 KB: the SE's and the Mac II's
+    if (nSize != 256 * 1024 && nSize != 512 * 1024 && nSize != 1024 * 1024)
     {
         CLogger::Get ()->Write (FROM, LogError,
-                                "ROM is %ld bytes; expected 512 KB or 1 MB", nSize);
+                                "ROM is %ld bytes; expected 256 KB, 512 KB or 1 MB", nSize);
         fclose (pFile);
         return false;
     }
@@ -285,14 +321,17 @@ bool MacROMLoad (const char *pFileName)
     if (!CheckROM ())
     {
         CLogger::Get ()->Write (FROM, LogError,
-                                "ROM is not 32-bit clean (version word 0x%04X): "
-                                "DIRECT_ADDRESSING requires one that is",
+                                "ROM version word 0x%04X: this build starts a 32-bit clean ROM, "
+                                "or with 24-bit addressing the SE's and the Mac II's",
                                 (unsigned) ((ROMBaseHost[8] << 8) | ROMBaseHost[9]));
         return false;
     }
 
-    CLogger::Get ()->Write (FROM, LogNotice, "ROM: %s, %u KB, 32-bit clean",
-                            pFileName, (unsigned) (ROMSize / 1024));
+    CLogger::Get ()->Write (FROM, LogNotice, "ROM: %s, %u KB, %s",
+                            pFileName, (unsigned) (ROMSize / 1024),
+                            ROMVersion == ROM_VERSION_CLASSIC ? "the SE's ($0276)"
+                            : ROMVersion == ROM_VERSION_II    ? "the Mac II's ($0178)"
+                                                              : "32-bit clean");
     return true;
 }
 

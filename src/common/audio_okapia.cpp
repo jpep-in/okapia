@@ -285,6 +285,35 @@ void AudioInterrupt (void)
 }
 
 /*
+ *  Frames a model of the old Macintoshes' sound hardware made (patches/macemu,
+ *  asc.cpp), 44.1 kHz 16-bit stereo, from the emulation's context. What does not
+ *  fit the device's queue is dropped, as AudioInterrupt() drops it.
+ */
+
+void AudioWriteFrames (const int16 *pFrames, unsigned nFrames)
+{
+    if (!s_bOpen || s_bDiscard || s_pSound == 0 || nFrames == 0)
+    {
+        return;
+    }
+    static int16 s_Out[4096 * 2];
+    while (nFrames > 0)
+    {
+        const unsigned n = nFrames < 4096 ? nFrames : 4096;
+        for (unsigned i = 0; i < n * 2; i++)
+        {
+            s_Out[i] = (int16) (((int32) pFrames[i] * (int32) s_nGain[i & 1]) >> 16);
+        }
+        if (s_pSound->Write (s_Out, n * 2 * sizeof (int16)) < (int) (n * 2 * sizeof (int16)))
+        {
+            s_nUnderruns++;
+        }
+        pFrames += n * 2;
+        nFrames -= n;
+    }
+}
+
+/*
  *  Called from the tick: ask the Mac for another block while the queue has room
  *  for one. Nothing here runs 68k code — it only raises the flag.
  *

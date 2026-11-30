@@ -22,6 +22,10 @@
 //                           {home} {end} {pageup} {pagedown} {cmd-X}
 //   --click X,Y,MS          press and release the button at X,Y (menu points)
 //   --resize W,H,MS         the welcome window W x H points at MS, as a mouse would
+//   --mac-move DX,DY,MS     from MS, move the Mac's mouse by DX,DY, one point
+//                           every 20 ms: slower than any Mouse setting's
+//                           acceleration, so that a test can aim at a menu
+//   --mac-button 1|0,MS     press (1) or release (0) the Mac's mouse button
 //   --screenshot FILE       a PNG of the screen when the run ends
 //   --screenshot-at MS      and another at MS, FILE with -MS before .png
 //   --datetime "YYYY-MM-DD HH:MM:SS"   the clock, fixed
@@ -81,7 +85,9 @@ enum TStepKind
 {
     StepKeys,
     StepClick,
-    StepResize, StepScreenshot
+    StepResize, StepScreenshot,
+    StepMacMove,
+    StepMacButton
 };
 
 struct TStep
@@ -95,6 +101,9 @@ struct TStep
 
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
+static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
+static Uint64   s_nGlideMs;
+static unsigned s_nMacButtons;
 static char     s_Screenshot[1024];
 static Uint64   s_nDeadlineMs;
 static bool     s_bFixedTime;
@@ -250,7 +259,28 @@ void DesktopScriptStep (void)
         case StepScreenshot:
             ScreenshotNamed (p->nAtMs);
             break;
+
+        case StepMacMove:
+            HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d", p->nX, p->nY);
+            s_nGlideX += p->nX;
+            s_nGlideY += p->nY;
+            break;
+
+        case StepMacButton:
+            HostLog (FROM, HostLogNotice, "Script: Mac button %s", p->nX ? "down" : "up");
+            s_nMacButtons = p->nX ? 1 : 0;
+            DesktopMacMouse (s_nMacButtons, 0, 0);
+            break;
         }
+    }
+    if ((s_nGlideX != 0 || s_nGlideY != 0) && nNow >= s_nGlideMs + 20)
+    {
+        const int nX = (s_nGlideX > 0) - (s_nGlideX < 0);
+        const int nY = (s_nGlideY > 0) - (s_nGlideY < 0);
+        s_nGlideX -= nX;
+        s_nGlideY -= nY;
+        s_nGlideMs = nNow;
+        DesktopMacMouse (s_nMacButtons, nX, nY);
     }
     if (s_nDeadlineMs != 0 && nNow >= s_nDeadlineMs)
     {
@@ -740,6 +770,7 @@ static void Usage (void)
     fprintf (stderr,
              "usage: okapia [--headless] [--size WxH] [--work-dir DIR] [--option]\n"
              "              [--keys MS,SEQ]... [--click X,Y,MS]... [--resize W,H,MS]... [--screenshot FILE]\n"
+             "              [--mac-move DX,DY,MS]... [--mac-button 1|0,MS]...\n"
              "              [--screenshot-at MS]... [--datetime \"YYYY-MM-DD HH:MM:SS\"]\n"
              "              [--seconds N] [--quiet] [--sound-file FILE] [--welcome]\n"
              "              [--pick PATH]... [folder]\n");
@@ -806,6 +837,25 @@ int main (int argc, char **argv)
             TStep *p = NewStep (StepClick, nMs);
             p->nX = x;
             p->nY = y;
+            i++;
+        }
+        else if (strcmp (a, "--mac-move") == 0 && v)
+        {
+            int x, y;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%d,%llu", &x, &y, &nMs) != 3) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacMove, nMs);
+            p->nX = x;
+            p->nY = y;
+            i++;
+        }
+        else if (strcmp (a, "--mac-button") == 0 && v)
+        {
+            int b;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%llu", &b, &nMs) != 2) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacButton, nMs);
+            p->nX = b;
             i++;
         }
         else if (strcmp (a, "--datetime") == 0 && v)

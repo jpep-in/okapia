@@ -1,9 +1,10 @@
 # Systems before 6.0.8 in the 68k engine: the Mac II ROM, the SE ROM as a fallback
 
-> Probe, 2026-11-29, on the desktop host and under QEMU (Pi kernel). **Nothing of it is in the repository**: the
-> changes live in a scratch copy, saved as a diff outside the tree (`compat-assets/probes-63591/macii-se-probe.diff`,
-> with the scripts that drove the runs). Goal: run System 6 and everything before it in `uae_cpu_2021`, the engine
-> Okapia already has, with no third engine.
+> Probe, 2026-11-29, on the desktop host and under QEMU (Pi kernel); **integrated on 2026-11-30**:
+> `patches/macemu/0037` to `0044` and Okapia's own code (the ROM chosen by the System, the compacts' map and screen,
+> the old ROMs' mouse). Goal: run System 6 and everything before it in `uae_cpu_2021`, the engine Okapia already
+> has, with no third engine. The probe's scripts and captures stay outside the tree
+> (`compat-assets/probes-63591/`).
 
 ## Where it stands
 
@@ -20,7 +21,10 @@ Every System from 1.0 to 6.0.8 reaches the Finder in `uae_cpu_2021` with the 24-
 
 Checked: 6.0.8 and 3.3 under QEMU (Pi kernel, raspi3) on the Mac II ROM, both to the Finder in 256 colours; on the
 desktop, the mouse (moved, then held on the Apple menu of 6.0.8 and 4.1 on the Mac II, of 1.0 on the SE: the menu
-pulls down), the keyboard (Command-O opens the startup disk), the disk. **Sound: none** ([below](#not-done)).
+pulls down), the keyboard (Command-O opens the startup disk), the disk, the sound (the Mac II's Apple Sound Chip and
+the SE's sound buffer, [Sound before Sound Manager 3](sound-before-sm3.md)), Shut Down and Restart. Integrated
+(2026-11-30), checked again on the desktop: 6.0.8 on the Mac II ROM and 3.3 on the SE ROM to the Finder, a beep on
+each, Shut Down switching off cleanly on both, Restart back through the firmware to the Finder on the Mac II.
 
 Images: Infinite Mac's `Images/` (1.0 to 6.0.8), stored outside the repository; the two System 1.0 images are Disk
 Copy 4.2 files (84-byte header, 12 bytes of tags a sector) and were stripped to 400 KB.
@@ -86,7 +90,10 @@ file says so: `PTCH` 376 (the patches for ROM `$0178`), synthesizers and sounds 
 only `PTCH` 105, 117 and 630 (the 64K, Plus and SE ROMs) and no `'snth'` or `'snd '`. On the Mac II ROM 3.0 to 4.0
 reach the Finder, coloured by the ROM's Color QuickDraw, but `SndPlay` answers `-204` and nothing plays; on the SE ROM
 they have the beep and the Sound Driver ([Sound before Sound Manager 3](sound-before-sm3.md)). The Mac II colour
-belongs to 4.1 and later. Not implemented: the probe takes the ROM it is given.
+belongs to 4.1 and later. Okapia applies the rule at every start (`ChooseRom`, `kernel.cpp`; `RomForSystem`,
+`okapia_rom.cpp`, held by `tests/host/check_rom.cpp`): the SE's and the Mac II's ROMs are found on the card (`romse`,
+`romii`, or the first of each in the card's root), the version from the boot volume, and a System whose ROM is
+missing gets the next that starts it.
 
 **From 7.0, the Quadra ROM** (decided 2026-11-30): announced as a IIci (model 5) before Mac OS 8, as today. System
 6 stays on the Mac II ROM, though it also runs on the Quadra ROM in 24-bit mode ([System 6](system6-24bit.md)): there
@@ -110,7 +117,7 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
   past 16 MB (or the processor running off the end) leaves the block and the host faults. The probe re-masks the PC
   when it leaves the 16 MB, per instruction, which is only a probe's price.
 - **MFS volumes are invisible to the card inventory** (libhfs reads HFS only): the boot menu opens on "Nothing to
-  start". The probe lets the start go on with the `disk` line as written.
+  start". The start goes on with the `disk` line as written.
 - **Every XPRAM byte after the first went to `$01`**: `ReadXPRam` (`$DD78`) and `WriteXPRam` (`$DD82`) do go through
   `ClkNoMem` (`$DD52` jumps through its vector, `$54C`), one byte a call, and keep the next byte's command in `d0`
   across it (`$DDB4`: `ori.b #$80`, `addq.w #4`, `ori.w #$3800`). Basilisk's `CLKNOMEM` clears `d0`, so the second
@@ -128,35 +135,36 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
 - **No `'vers'` before 6.0, so the boot menu says "No system"**: `HfsSystemVersion()` reads only `'vers'`. Every System
   from 1.0 to 5.1 on hand states its version in `'STR '` 0 instead: "Version 3.2   2-Jun-86" up to 4.0, then
   "Macintosh System File Version 4.1". That is the System file's version, not the package's: System Software 1.0
-  carries System .97, 5.0 and 5.1 carry 4.2 and 4.3; `'vers'` gives the package's from 6.0 on. The probe falls back on
-  `'STR '` 0 and reports the package's (1.0, 5.0, 5.1).
+  carries System .97, 5.0 and 5.1 carry 4.2 and 4.3; `'vers'` gives the package's from 6.0 on. `HfsSystemVersion()` falls
+  back on `'STR '` 0 and reports the package's (1.0, 5.0, 5.1).
 - **The boot menu and the card inventory stop at 8 volumes** (`CHOOSER_MAX`, `okapia_chooser.h`; `MAX_VOLUMES`,
   `card_okapia.cpp`): a ninth is not listed, and when it is the `disk` to start, the start falls to "Nothing to start".
-  The probe raises both to 16 for the test workspaces, which hold nine and eleven.
+  Both are 16 now; the test workspaces hold nine and eleven.
 - **The Mac II's cursor stood still** while clicks worked: the ADB handler updates `MTemp` and the button, but only
   the cursor task draws, and `DoVBLTask` runs it for the main screen's queue alone (`VerticalRetraceMgr.a:384`).
   Basilisk calls `DoVBLTask(0)` for the 32-bit ROMs' slot 0; a real card calls it from its slot interrupt, which
-  nothing raises here. The probe calls it for slot `$E` at 60 Hz.
+  nothing raises here. `emul_op.cpp` calls it for slot `$E` at 60 Hz (`0039`).
 - **The SE's pointer was far too fast**: the host's points were Mac pixels at a 2x scale, and these ROMs accelerate
-  at the VBL, from `MTemp - RawMouse` (`Mouse.a:170`), with no Cursor Device Manager to be told the resolution. The
-  probe divides the moves by the compositor's scale on the `$0276` and `$0178` ROMs. Basilisk's absolute mode writes
+  at the VBL, from `MTemp - RawMouse` (`Mouse.a:170`), with no Cursor Device Manager to be told the resolution. `InputDrain()`
+  divides the moves by the compositor's scale on the `$0276` and `$0178` ROMs. Basilisk's absolute mode writes
   `MTemp` and `RawMouse` together, so on these ROMs it moves nothing.
 - **Switching off an SE**: it has no soft power. System 4.0's Shutdown Manager ends in `_SysError` 42,
   `shutDownAlert` ("you may now switch off", `ShutDownMgr.a:634`); 3.0 to 3.3's Finder unmounts every volume and
   restarts through the ROM; 2.1's Finder 5.0 does nothing from a hard disk; 1.x has no Shut Down. The probe quits on
-  that `_SysError` (a stub chained at `InstallDrivers`) and on a warm start (`$40`, `'WLSC'` at `$CFC`) that follows
+  that `_SysError` and on a warm start (`$40`, `'WLSC'` at `$CFC`) that follows
   `_ShutDown(sdPowerOff)` or finds the volume queue empty with no `sdRestart` asked. A crash's Restart still
   restarts. Measured on 3.0, 3.2, 3.3 and 4.0 by driving the Special menu.
 - **Switching off a Mac II**: it has soft power, so the Shutdown Manager calls `_PowerOff` once the volumes are
   unmounted (`ShutPower`, `ShutDownMgr.a`). Basilisk turns the ROM's `_PowerOff` into a quit, but System 5 and 6
   replace it with one that drives VIA2: 6.0.4 and 6.0.8's returns, and the Shutdown Manager goes on to its alert,
   which hung; 6.0's waits for the power to fail, with the watch cursor. The probe quits on the `_PowerOff` trap itself
-  on the `$0178` and `$0276` ROMs (`newcpu.cpp`), and chains the switch-off stub on the Mac II too. Measured on 5.0,
+  on the `$0178` and `$0276` ROMs, and on the alert after it. Integrated as one hook: the core reports
+  the A-line traps to `ShutDownTrap()` while `WatchShutDownTraps` is set (`0042`), no stub in the ROM. Measured on 5.0,
   5.1, 6.0, 6.0.4 and 6.0.8. System 4.1's Finder 5.5 does nothing on Shut Down (no `_ShutDown`, back to its event
   loop), like 2.1's on the SE.
 - **A restart from Mac OS never reached the boot menu on these ROMs**: Okapia hears of one through
   `M68K_EMUL_OP_RESET` (`emul_op_hook_okapia.cpp`), which only the 32-bit ROMs' patches place. The SE's cold and warm
-  entries meet at `$40`, the Mac II's at `$90`; the probe's opcode there (the Mac II's is the `NOP` that replaced
+  entries meet at `$40`, the Mac II's at `$90`; an opcode there (`EMUL_OP_WARMSTART`, `0042`; the Mac II's replaces
   `RESET` at `$94`) counts as one, so the second in a run is a restart and goes back to the firmware, which shows the
   menu when it is asked for or Option is held. The RAM block outlives the run, `'WLSC'` and an empty volume queue
   with it, so the switch-off test skips a run's first.
@@ -173,14 +181,14 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
 
 ## Not done
 
-- **Sound**: Basilisk plays through a Sound Manager 3 component, which System 6 does not have; its Sound Manager
-  drives the Apple Sound Chip through a synthesizer, and first refuses (`-201`) because Basilisk's driver
-  installation leaves the Sound Driver's globals unset. The ASC writes seen at boot are the ROM's chime. Nothing
-  plays today, on any ROM, under System 6: [Sound before Sound Manager 3](sound-before-sm3.md).
 - **1.x and 2.x on the Mac II**: they patch QuickDraw for the 64K and 128K ROMs' fixed addresses; the SE ROM runs them.
-- **The 24-bit layout for a `$0178` or `$0276` ROM** is still chosen by `addressing24`: the layout is set before the
-  ROM is read. The version is readable, though (below), so the ROM rule above could be applied from the volume.
-- **The PRAM path above**, the mask on relative branches, and everything on a real Pi, restarts included.
+- **MFS volumes in the boot menu**: the card inventory reads HFS only, so an MFS boot volume is not listed; it is
+  recognised by its signature to choose the SE ROM, and starts when it is the `disk` the preferences name.
+- **The mask on relative branches**: a branch past 16 MB leaves the 24-bit space; the block now spans 256 MB, so it
+  lands in it rather than faulting, but nothing re-masks it.
+- **The welcome page** names an SE or Mac II ROM it is given (`romse`, `romii`) but shows rows for the 68k and
+  PowerPC ROMs only.
+- **Everything on a real Pi**, restarts and sound included.
 
 ## References
 

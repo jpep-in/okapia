@@ -68,10 +68,23 @@ patches make it a 24-bit start with no MMU (`MMU32bit` false, a
 `_SwapMMUMode` that always answers 24-bit) — without that System 6's Finder stops on "Finder is older version"
 ([study](../notes/research/system6-24bit.md#the-finder-blocker-and-its-fix)).
 
+**The SE and Mac II ROMs** (`patches/macemu/0037`-`0044`, [study](../notes/research/macii-rom.md)) run on the same
+mask, for the Systems before 7.0: the SE's (`B2E362A8`) in the compacts' map (4 MB of RAM at most, the ROM at
+`$400000`, the 512×342 screen at `MemTop - $5900`, `MacMemoryLayout (…, bCompact)`), the Mac II's (`9779D2C4`) in the
+24-bit one, its video card in slot E and `_SwapMMUMode` switching the mask between `$00FFFFFF` and `$0FFFFFFF`, which
+keeps the slot nibble for the Slot Manager's 32-bit reads: the block spans 256 MB for them (`MACII_SPACE`). The
+layout follows the ROM's version word, read before it is loaded (`MacMemoryLayoutFor`). Which ROM a start takes is
+the System's to say (`FirmwareRom68kFor`): the SE's before 4.1, the Mac II's to 6.x, `rom` from 7.0, each when the
+card has it (`romse`, `romii`, or found in the card's root). Neither ROM reaches `EMUL_OP_RESET`: their starts pass
+`EMUL_OP_WARMSTART`, which `emul_op_hook_okapia.cpp` counts the same way, and with no soft power the Shut Down ends
+in traps the core reports (`ShutDownTrap`). Sound: the Mac II's Apple Sound Chip and the SE's sound buffer, modelled
+(`asc.cpp`, `sound_compact.cpp`; [Sound](sound.md)).
+
 ### ROM
 
 Basilisk accepts a ROM only if the big-endian word at offset 8 is `0x067C`, the 32-bit-clean marker required
-by `DIRECT_ADDRESSING` (`rom_patches.cpp:838`). The checksum is the leading long, the sum of every 16-bit
+by `DIRECT_ADDRESSING` (`rom_patches.cpp:838`), or, with the 24-bit mask, `0x0276` and `0x0178` (above; the Mac II
+patcher takes `9779D2C4` alone, its offsets being that ROM's). The checksum is the leading long, the sum of every 16-bit
 word from offset 4. `ROMSize` is only known once the ROM is loaded, which is why the boot menu measures the
 file instead.
 
@@ -256,7 +269,8 @@ clock, so it counts visits times a quantum (about 500 k/s whatever the Macintosh
       desktop and under QEMU, and 6 → 7 → 6 by restarts on the desktop
 - [ ] Host page aliases to make the mask free, a third engine for the 68000 compacts — see the
       [study](../notes/research/system6-24bit.md#plan)
-- [ ] Automatic ROM selection, as `modelid` is automatic
+- [x] The SE and Mac II ROMs for Systems 1.0 to 6.x, chosen from the volume as `modelid` is, with their sound,
+      Restart and Shut Down (2026-11-30); on the desktop only so far
 - [ ] 68k JIT of `macemu-jit` — experimental behind `OKAPIA_JIT=1`; boots System 7.1 under QEMU, at best parity
       with the interpreter on a Pi 4. Superseded by the translator below, kept for reference
       ([study](../notes/research/jit-68k.md#first-boot-2026-11-14))

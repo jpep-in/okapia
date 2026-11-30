@@ -33,6 +33,7 @@
 static const char FROM[] = "okapia-restart";
 
 extern void XPRAMWatchdog (void);
+extern bool QuitRequested (void);          // main_okapia.cpp
 
 // newcpu.h:281 — leaving the interpreter takes two steps, and doing only one is
 // a silent hang. The same exit QuitEmulator() uses; see main_okapia.cpp.
@@ -55,6 +56,7 @@ void MacRestartArm (void)
     s_nResets  = 0;
     s_bRestart = false;
     quit_program = 0;
+    OldROMStarts = 0;       // emul_op.cpp's count of the same, on the SE and Mac II ROMs
 }
 
 bool MacRestarted (void)
@@ -74,8 +76,11 @@ extern "C" void __wrap__Z6EmulOptP13M68kRegisters (uint16 opcode, M68kRegisters 
     {
         XPRAMWatchdog ();
     }
-    else if (opcode == M68K_EMUL_OP_RESET)
+    else if ((opcode == M68K_EMUL_OP_RESET || opcode == M68K_EMUL_OP_WARMSTART) && !QuitRequested ())
     {
+        // The SE and Mac II ROMs never reach RESET: every start of theirs passes
+        // WARMSTART instead (patches/macemu/0042), which may also be a Shut Down
+        // that switched off, and then is not a restart.
         // The first one belongs to this run of the emulator: Start680x0() enters
         // the ROM at its reset vector, so a cold start is indistinguishable from
         // a restart and there is nothing to go back to yet. Measured on System

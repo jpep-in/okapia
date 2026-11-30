@@ -72,4 +72,17 @@ TFirmwareEngine FirmwareWantedEngine (void);
 // the chime takes its ROM from it. Reads the card's volumes, not the menu's.
 TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running);
 
+// The 68k ROM a System starts on (RomForSystem, okapia_rom.h): the SE's or the
+// Mac II's when the card has the one it wants (`romse`, `romii`, or the first
+// of each in the card's root), else the one `rom` names. nSystem the System's
+// code (6.0.8 is 608), 0 when unknown; bMFS an MFS boot volume. Writes the card
+// path to pOut and answers its kind (Rom68k for `rom`).
+#include "okapia_rom.h"
+#include <stddef.h>
+TRomKind FirmwareRom68kFor (unsigned nSystem, bool bMFS, char *pOut, size_t nSize);
+
+// The same for the card's startup volume as the boot menu reads it, for the
+// chime: which 68k ROM its Macintosh will take.
+void FirmwareStartupRom68k (char *pOut, size_t nSize);
+
 #endif

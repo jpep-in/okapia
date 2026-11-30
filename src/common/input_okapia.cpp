@@ -41,6 +41,8 @@
 #include "emul_op.h"
 #include "prefs.h"
 #include "main.h"
+#include "rom_patches.h"
+#include "video_shared_okapia.h"
 
 #define FROM "okapia-input"
 
@@ -805,6 +807,25 @@ void InputDrain (void)
 #else
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);
     int nDY = __atomic_exchange_n (&s_nPendingDY, 0, __ATOMIC_RELAXED);
+    if (ROMVersion == ROM_VERSION_CLASSIC || ROMVersion == ROM_VERSION_II)
+    {
+        // The SE and Mac II ROMs have no Cursor Device Manager to be told the
+        // mouse's resolution (mousedpi): their ADB handler doubles a move past
+        // CrsrThresh, whatever comes. A host point is a Mac pixel only at scale
+        // 1, so the moves go in Mac pixels as shown, one point of hand for one
+        // on the screen, before the Macintosh's own acceleration.
+        static int s_nCarryX, s_nCarryY;
+        const int nScale = (int) VideoOutputScale ();
+        if (nScale > 1)
+        {
+            s_nCarryX += nDX;
+            s_nCarryY += nDY;
+            nDX = s_nCarryX / nScale;
+            nDY = s_nCarryY / nScale;
+            s_nCarryX -= nDX * nScale;
+            s_nCarryY -= nDY * nScale;
+        }
+    }
     if (nDX != 0 || nDY != 0)
     {
         ADBMouseMoved (nDX, nDY);

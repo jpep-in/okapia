@@ -92,7 +92,8 @@ it is. Nothing Apple ships in the repository; Okapia reads the ROM the user put 
 `CKernel::Run` loop; PowerPC: `ether_reset`, [in place](startup-and-shutdown.md#restart-from-mac-os)):
 
 1. **Which ROM**: the one the startup volume's Macintosh will use — `romppc` when it starts on the PowerPC engine,
-   `rom` otherwise, decided as the boot menu decides it (`FirmwareStartupEngine`, `okapia_menu.cpp`): the
+   otherwise the 68k ROM its System takes (`FirmwareStartupRom68k`: the SE's or the Mac II's before 7.0 when the card
+   has them, `rom` else), decided as the boot menu decides it (`FirmwareStartupEngine`, `okapia_menu.cpp`): the
    volume's System, then its `engine` line, then the engine running for a universal System with nothing remembered
    (the PowerPC on its own restart, `BoardChimePlay (true)`). If it keeps no chime this reader knows, the other ROM of the preferences, then any file at the
    card's root sized 256 KB to 4 MB. The search is redone only when the wanted ROM changes.
@@ -145,6 +146,10 @@ duration fitted by least squares — and approved by ear. See the
 - [x] Output switched from the boot menu without powering off (2026-09-14)
 - [x] Startup chime from the ROM, three forms, fallback ROM, replay at every restart (2026-09-14)
 - [x] The SE's boot beep and the Mac II's 256 KB ROM, both checked against Snow or the IIci render, and heard on the desktop host (2026-11-30)
+- [x] Sound under System 6 and before, on the SE and Mac II ROMs: the Mac II's Apple Sound Chip and the SE's
+      sound buffer modelled (`patches/macemu/0043`, `0044`, [study](../notes/research/sound-before-sm3.md)); a beep
+      on 6.0.8 and on 3.3 on the desktop (2026-11-30). The chime comes from the ROM the startup volume's System takes
+      (`FirmwareStartupRom68k`)
 - [x] System 7.1.2: sound with the Sound Manager 3 extension installed, on a Pi 4 (2026-11-11)
 - [ ] System 7.0.1 with QuickTime and Sound Manager 3: untried
 - [ ] System 7.1 crash with odd sound from the jack, then a restart to the boot menu (2026-09-14): leading

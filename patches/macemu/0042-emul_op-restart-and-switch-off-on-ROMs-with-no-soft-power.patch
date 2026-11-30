@@ -1,0 +1,168 @@
+emul_op: restart and switch-off on ROMs with no soft power
+
+The SE and the Mac II cannot switch themselves off, and neither ROM
+reaches EMUL_OP_RESET. Their cold ($2A) and warm ($0A) entries meet,
+at $40 on the SE (move #$2700,sr) and at $90 on the Mac II, where the
+68020's RESET at $94 resets hardware there is none of: an
+EMUL_OP_WARMSTART there sees every start. OldROMStarts counts them; a
+port that goes round clears it, as it does for EMUL_OP_RESET.
+
+Switching off: the Shutdown Manager calls _PowerOff once the volumes
+are unmounted, which the ROM's own patch turns into a quit, but System
+6 replaces it on the Mac II with one that drives VIA2 and returns
+(6.0.8) or waits for the power to fail (6.0). After it, or with no
+_PowerOff at all (the SE), comes "you may now switch off": _SysError
+shutDownAlert (42) or dsSwitchOffOrRestart (20001). The core reports
+the traps that end a session while WatchShutDownTraps is set
+(ShutDownTrap, from Exception() for an A-line trap): _PowerOff and
+those two alerts quit. The Finder of System 3.x unmounts and restarts
+instead: a warm start after _ShutDown(sdPowerOff), or with every volume
+unmounted and no sdRestart asked, quits too. PatchROM() clears what a
+patcher turned on, for the next ROM a port may start.
+
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+index f60df36f..49c400a9 100644
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -53,6 +53,37 @@ extern bool tick_inhibit;
+ 
+ void PlayStartupSound();
+ 
++/*
++ *  The end of a session on a ROM with no soft power (the SE's, the Mac II's). The Shutdown Manager
++ *  calls _PowerOff once the volumes are unmounted, the moment the ROM's own quits (rom_patches.cpp),
++ *  but System 6 replaces it on the Mac II with one that drives VIA2 and returns (6.0.8) or waits
++ *  for the power to fail (6.0). After it, or with no _PowerOff at all (the SE), comes the alert
++ *  "you may now switch off": _SysError shutDownAlert (42) or dsSwitchOffOrRestart (20001)
++ *  (ShutDownMgr.a). _ShutDown's selector is remembered for the warm start (EMUL_OP_WARMSTART).
++ */
++
++int OldROMStarts;
++bool WatchShutDownTraps;
++static bool power_off_asked, restart_asked;
++
++void ShutDownTrap(uint16 opcode, uint32 sp, uint32 d0)
++{
++	if ((opcode & 0xfbff) == 0xa895) {			// _ShutDown, its selector on the stack
++		const uint16 selector = ReadMacInt16(sp);
++		if (selector == 1)
++			power_off_asked = true;			// sdPowerOff
++		else if (selector == 2)
++			restart_asked = true;			// sdRestart
++	} else if ((opcode & 0xf8ff) == 0xa05b) {		// _PowerOff
++		D(bug("_PowerOff: switching off\n"));
++		QuitEmulator();
++	} else if ((opcode & 0xfbff) == 0xa9c9 && ((int16)d0 == 42 || (int16)d0 == 20001)) {
++		D(bug("_SysError %d: switching off\n", (int16)d0));
++		QuitEmulator();
++	}
++}
++
++
+ /*
+  *  Execute EMUL_OP opcode (called by 68k emulator or Illegal Instruction trap handler)
+  */
+@@ -84,6 +115,21 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			QuitEmulator();
+ 			break;
+ 
++		case M68K_EMUL_OP_WARMSTART:		// the SE's $40, the Mac II's $94 (rom_patches.cpp)
++			r->sr = 0x2700;				// the SE's move #$2700,sr, which this replaces
++			// The first is this run's cold start; every later one a restart. Shut Down on a
++			// Macintosh that cannot switch itself off may end here too: after _ShutDown(sdPowerOff),
++			// or, the Finder of System 3.x doing it alone, with every volume unmounted (VCBQHdr
++			// qHead, $358, nil) and no sdRestart asked. A crash's Restart leaves the volumes mounted.
++			// A warm start keeps 'WLSC' at $CFC (WarmStart), which the ROM itself tests at $7C.
++			if (++OldROMStarts > 1 && ReadMacInt32(0xcfc) == FOURCC('W','L','S','C')
++			    && (power_off_asked || (ReadMacInt32(0x358) == 0 && !restart_asked))) {
++				D(bug("Warm start after Shut Down: switching off\n"));
++				QuitEmulator();
++			}
++			power_off_asked = restart_asked = false;
++			break;
++
+ 		case M68K_EMUL_OP_RESET: {			// MacOS reset
+ 			D(bug("*** RESET ***\n"));
+ 			tick_inhibit = true;
+diff --git a/BasiliskII/src/include/emul_op.h b/BasiliskII/src/include/emul_op.h
+index a8f7febb..daf00d4e 100644
+--- a/BasiliskII/src/include/emul_op.h
++++ b/BasiliskII/src/include/emul_op.h
+@@ -92,9 +92,16 @@ enum {
+ 	M68K_EMUL_OP_IDLE_TIME,
+ 	M68K_EMUL_OP_SUSPEND,
+ 	M68K_EMUL_OP_SWAP_MMU_MODE,		// _SwapMMUMode on a ROM that is not 32-bit clean, with no MMU
++	M68K_EMUL_OP_WARMSTART,			// where the SE's and the Mac II's cold and warm starts meet
+ 	M68K_EMUL_OP_MAX				// highest number
+ };
+ 
++// A ROM with no soft power (the SE's, the Mac II's): starts through its entry this run, and the
++// traps that end a session, which the core reports while WatchShutDownTraps is set
++extern int OldROMStarts;
++extern bool WatchShutDownTraps;
++extern void ShutDownTrap(uint16 opcode, uint32 sp, uint32 d0);
++
+ // Functions
+ extern void EmulOp(uint16 opcode, struct M68kRegisters *r);	// Execute EMUL_OP opcode (called by 68k emulator or Line-F trap handler)
+ 
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+index 6dbc1fae..96d50fa3 100644
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -861,6 +861,15 @@ static bool patch_rom_classic(void)
+ 	wp = (uint16 *)(ROMBaseHost + 0x1c40);
+ 	*wp = htons(0x601e);
+ 
++	// The ROM's cold ($2A) and warm ($0A, a restart) entries meet at $40, move #$2700,sr: the
++	// opcode there sees every start, and sets SR itself (emul_op.cpp).
++	if (ntohs(*(uint16 *)(ROMBaseHost + 0x40)) == 0x46fc) {
++		wp = (uint16 *)(ROMBaseHost + 0x40);
++		*wp++ = htons(M68K_EMUL_OP_WARMSTART);
++		*wp = htons(M68K_NOP);
++		WatchShutDownTraps = true;
++	}
++
+ #if DIRECT_ADDRESSING_24BIT
+ 	// SETUPTIMEK ($41C) calibrates its delay loops on a VIA timer with interrupts unmasked; one
+ 	// of our 60 Hz interrupts taken there may stop the boot in the memory test that follows.
+@@ -1735,6 +1744,14 @@ static bool patch_rom_II(void)
+ 	if (ntohl(*(uint32 *)ROMBaseHost) != 0x9779d2c4)
+ 		return false;
+ 
++	// The 68020's RESET at $94 resets hardware there is none of. The ROM's cold ($2A) and warm
++	// ($0A, a restart) entries meet at $90, so the opcode there sees every start (emul_op.cpp).
++	if (ntohs(*(uint16 *)(ROMBaseHost + 0x94)) != 0x4e70)	// reset
++		return false;
++	wp = (uint16 *)(ROMBaseHost + 0x94);
++	*wp = htons(M68K_EMUL_OP_WARMSTART);
++	WatchShutDownTraps = true;
++
+ 	// StartTest ($2A14): skip the power-on tests and leave as they do when all pass, at $2B88:
+ 	// the stack at the top of RAM, d7 clear, the vectors copied, then STARTINIT1.
+ 	wp = (uint16 *)(ROMBaseHost + 0x2a14);
+@@ -1922,7 +1939,9 @@ bool PatchROM(void)
+ 	if (PrintROMInfo)
+ 		print_rom_info();
+ 
+-	// Patch ROM depending on version
++	// Patch ROM depending on version. What a patcher turns on stays off for the next ROM, a
++	// port that starts the Macintosh again possibly starting another.
++	WatchShutDownTraps = false;
+ 	switch (ROMVersion) {
+ 		case ROM_VERSION_CLASSIC:
+ 			if (!patch_rom_classic())
+diff --git a/BasiliskII/src/uae_cpu_2021/newcpu.cpp b/BasiliskII/src/uae_cpu_2021/newcpu.cpp
+index 72d4b1ea..1ece1848 100644
+--- a/BasiliskII/src/uae_cpu_2021/newcpu.cpp
++++ b/BasiliskII/src/uae_cpu_2021/newcpu.cpp
+@@ -561,6 +561,10 @@ void Exception(int nr, uaecptr oldpc)
+     uae_u32 currpc = m68k_getpc ();
+     MakeSR();
+ 
++    // A ROM with no soft power: the traps that end a session (emul_op.cpp)
++    if (nr == 10 && WatchShutDownTraps)
++        ShutDownTrap(get_word(currpc), m68k_areg(regs, 7), m68k_dreg(regs, 0));
++
+     if (fixup.flag)
+     {
+         m68k_areg(regs, fixup.reg) = fixup.value;
