@@ -31,14 +31,15 @@ enum TRomChimeKind
 {
     RomChimeBeep,           // 'beep' 0: big-endian 16-bit stereo, 22 050 Hz
     RomChimeSampled,        // a 'snd ' header: unsigned 8-bit mono, its own rate
-    RomChimeSynthesised     // a 32-byte table for the Apple Sound Chip
+    RomChimeSynthesised,    // a 32-byte table for the Apple Sound Chip
+    RomChimeCompact         // the compacts' boot beep, written to the sound buffer
 };
 
 struct TRomChime
 {
     TRomChimeKind Kind;
-    u32 nOffset;            // samples, or the table
-    u32 nFrames;            // samples only
+    u32 nOffset;            // samples, the table, or the compact beep's fill long
+    u32 nFrames;            // samples; for the compact beep, the frames it smooths
     u32 nRate;              // samples only, 16.16 fixed point
 };
 
@@ -46,13 +47,14 @@ struct TRomChime
 enum TRomChimeResult
 {
     RomChimeFound,
-    RomChimeNone,           // none of the three is in this image
+    RomChimeNone,           // none of the four is in this image
     RomChimeMalformed       // a 'beep' 0 this reader does not understand
 };
 
 // Tried in the order the history suggests: a recording first, in the resource
-// map and then as plain data, and the synthesiser's table last — a Quadra ROM
-// still carries the Macintosh II's table from the code they share.
+// map and then as plain data, then the synthesiser's table — a Quadra ROM
+// still carries the Macintosh II's table from the code they share — and the
+// compacts' beep, which has no sound chip at all, last.
 TRomChimeResult RomChimeFind (const u8 *pRom, u32 nRomBytes, TRomChime *pOut);
 
 // The chime as 16-bit stereo at 44 100 Hz, at half scale: a Macintosh chimed at

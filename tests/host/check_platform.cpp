@@ -684,6 +684,38 @@ static void CheckRomChime (void)
     pImage[nTable + 15] = 5;
     Expect (RomChimeFind (pImage, nSize, &Chime) != RomChimeFound,
             "more than four voices is not an ASC table");
+    memset (pImage, 0, nSize);
+
+    // 4. The compacts' boot beep: the routine's landmarks where the SE has them,
+    //    its fill long, and the boot's moveq #40,d0; bsr.w to it.
+    {
+        static const u8 Entry[]  = { 0x36, 0x00, 0x4B, 0xF9 };
+        static const u8 Fill[]   = { 0x70, 0x04, 0x22, 0x3C, 0xC0, 0x06, 0xFA, 0x40, 0x74, 0x13, 0x10, 0x81,
+                                     0x54, 0x48, 0x53, 0x42, 0x66, 0xF8, 0xE0, 0x89, 0x66, 0xF2, 0x51, 0xC8, 0xFF, 0xEA };
+        static const u8 Smooth[] = { 0x43, 0xE8, 0x00, 0x92, 0x70, 0x49 };
+        static const u8 Repeat[] = { 0x30, 0x3C, 0x01, 0x27, 0x10, 0xA8, 0xFF, 0xB6 };
+        const u32 nEntry = 0x29EA, nFill = nEntry + 0x3E;
+        memcpy (pImage + nEntry, Entry, sizeof Entry);
+        memcpy (pImage + nFill, Fill, sizeof Fill);
+        memcpy (pImage + nFill + 0x24, Smooth, sizeof Smooth);
+        memcpy (pImage + nFill + 0x46, Repeat, sizeof Repeat);
+        const u32 nCall = 0x68;
+        Put16 (pImage + nCall, 0x7028); Put16 (pImage + nCall + 2, 0x6100);
+        Put16 (pImage + nCall + 4, (u16) (nEntry - (nCall + 4)));
+        Expect (RomChimeFind (pImage, nSize, &Chime) == RomChimeFound
+                && Chime.Kind == RomChimeCompact && Chime.nOffset == nFill + 4 && Chime.nFrames == 40,
+                "the compacts' boot beep is found, with its caller's 40 frames");
+        n = RomChimeRender (pImage, nSize, &Chime, pOut, MAX_FRAMES);
+        Expect (n > 30700 && n < 30900, "42 frames of 370 words at 22,255 Hz: 0.70 s");
+        Expect (Tone (pOut, 441, 2205, 601.5) > 5 * Tone (pOut, 441, 2205, 500),
+                "a period of 37 words: 601.5 Hz");
+        Expect (Tone (pOut, n - 4410, 2205, 1804.5) < 0.5 * Tone (pOut, 441, 2205, 1804.5),
+                "whose third harmonic the smoothing takes away");
+
+        Put16 (pImage + nCall + 4, 0x1000);
+        Expect (RomChimeFind (pImage, nSize, &Chime) != RomChimeFound,
+                "without the boot's call, no beep: the frame count is not guessed");
+    }
     free (pImage);
 
     // The machine's own, if they are there: never in the repository.

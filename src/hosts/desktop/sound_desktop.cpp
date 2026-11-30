@@ -114,7 +114,8 @@ bool CSoundBaseDevice::IsActive (void)
 /*
  *  The chime
  */
-static const unsigned ROM_MIN = 512 * 1024, ROM_MAX = 4 * 1024 * 1024;
+// From the 256 KB of the SE and the Macintosh II, the smallest that chime.
+static const unsigned ROM_MIN = 256 * 1024, ROM_MAX = 4 * 1024 * 1024;
 
 // The ROM the startup volume asks for: romppc when it starts on the PowerPC
 // engine, as the boot menu decides it, rom otherwise (board_sound_circle.cpp,

@@ -20,7 +20,8 @@ avoided concluding that the Quadra ROM kept no recorded chime.
 | Machines | Chime | Nature | In Okapia |
 |---|---|---|---|
 | Macintosh (1984) | 600 Hz square beep, software on the VIA | synthesised | — |
-| Macintosh II (1987) | C major chord in fourths, Mark Lentczner, through the ASC | **synthesised** | table at `0x7158`: C, F, C, C — validated |
+| SE (1987) | the same idea through the sound buffer: 601.5 Hz stairs, smoothed at each frame | synthesised | routine at `0x29EA`, fill long `0x2A2C`, 40 frames: rendered, matches Snow (2026-11-30) |
+| Macintosh II (1987) | C major chord in fourths, Mark Lentczner, through the ASC | **synthesised** | table at `0x7158` (IIci; `0x5F78` in the Mac II and IIx ROMs, step delay 35 for 13): C, F, C, C — validated |
 | LC, LC II, Classic II | "programmed" F major chord in fifths | synthesised | to check (routine at `0x45C0A`) |
 | Quadra 700 to 800 | C major chord, Jim Reekes, Korg Wavestation EX | **recorded** | `snd ` at `0xC67BE`: G, C, G, C, E |
 | Quadra 840AV onwards | the "bong", Jim Reekes, several synthesisers | recorded | `MARIOBOOTSOUND`, not handled |
