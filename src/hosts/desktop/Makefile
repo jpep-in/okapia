@@ -100,7 +100,7 @@ COMMON_SRCS   = $(COMMON)/okapia_menu.cpp $(COMMON)/okapia_rom.cpp $(COMMON)/oka
 PLATFORM_SRCS = $(addprefix $(CIRCLE)/,audio_okapia.cpp card_okapia.cpp ether_okapia.cpp compositor_okapia.cpp \
                 cpu_ticks_okapia.cpp emul_op_hook_okapia.cpp extfs_sync_okapia.cpp \
                 hfs_volume_okapia.cpp input_okapia.cpp main_okapia.cpp \
-                mac_encoding_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
+                mac_encoding_okapia.cpp mac_executing_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
                 rom_chime.cpp tick_okapia.cpp \
                 timer_okapia.cpp user_strings_okapia.cpp video_okapia.cpp \
                 video_shared_okapia.cpp video_sizes_okapia.cpp xpram_okapia.cpp)

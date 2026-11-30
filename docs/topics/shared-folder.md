@@ -5,7 +5,7 @@
 > A folder in the workspace or on the FAT card that appears on the Macintosh's desktop as a volume: a way to move
 > software in and files out. Main files: upstream `extfs.cpp` and
 > `Unix/extfs_unix.cpp` (reused unchanged), `src/common/extfs_sync_okapia.cpp`, `src/common/mac_encoding_okapia.cpp`,
-> `scripts/gen-macroman.py`, `src/kernel/kernel.cpp` (`PrepareSharedFolder`).
+> `src/common/mac_executing_okapia.cpp`, `scripts/gen-macroman.py`, `src/kernel/kernel.cpp` (`PrepareSharedFolder`).
 
 ## Using it
 
@@ -71,7 +71,8 @@ mojibake. `mac_encoding_okapia.cpp` replaces both conversion functions through `
 - **Only MacRoman is converted.** The Mac is asked its script through an 18-byte 68k stub calling `ScriptUtil()`
   (`smMacSysScript`), the technique of infinite-mac (`Unix/mac_encodings.cpp:316`), cached rather than asked twice per
   name. On a Japanese or Cyrillic System names pass untouched. The stub can only run once a processor is running —
-  `MacIsExecuting()` says so; `ExtFSInit()` converts the (ASCII) volume name before that.
+  `MacIsExecuting()` says so (`mac_executing_okapia.cpp`: set by the 68k tick hook, cleared when `Start680x0()`
+  returns); `ExtFSInit()` converts the (ASCII) volume name before that, at a restart too.
 - A name that cannot be converted, or would not fit 1,024 bytes, comes back **whole and unconverted**: a name the
   Mac cannot read is a nuisance, half a name is a bug. Nothing allocates: the caller copies the result at once
   (`extfs.cpp:229`).
@@ -99,6 +100,10 @@ mojibake. `mac_encoding_okapia.cpp` replaces both conversion functions through `
   folders to other Macs; it provides nothing here.
 - **`ExtFSInit` gives up silently on a path that is not a directory**; `PrepareSharedFolder()` creates it or says why.
 - **A 68k stub needs a running processor.** Asking the script too early is not an error, it is a hang or garbage.
+  Until 2026-11-30 the flag that says so was never cleared: after a restart from Mac OS, `ExtFSInit()` asked before
+  the new Macintosh had started, running the last one's code in its RAM. The Quadra got away with it because the
+  answer was cached once the shared volume had been used; System 4.0 on the SE ROM, whose first run never asked,
+  hung on its second start. `tests/host/check_encoding.cpp` holds the rule.
 
 ## Development notes
 

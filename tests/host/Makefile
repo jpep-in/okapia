@@ -232,7 +232,10 @@ p_mac_encoding_okapia.o: $(MACROMAN_H) $(CIRCLE)/mac_encoding_okapia.cpp
 check_encoding.o: check_encoding.cpp
 	$(CXX) $(PLATFORM_CXXFLAGS) -MMD -MP -c -o $@ $<
 
-check_encoding: check_encoding.o p_mac_encoding_okapia.o
+p_mac_executing_okapia.o: $(CIRCLE)/mac_executing_okapia.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+check_encoding: check_encoding.o p_mac_encoding_okapia.o p_mac_executing_okapia.o
 	$(CXX) -o $@ $^
 
 # System 6's 24-bit addressing (patches/macemu/0034-0036): the core's masked

@@ -103,20 +103,9 @@ bool tick_inhibit;
 
 static unsigned s_nLastReport;
 
-/*
- *  Is there a 68000 executing right now?
- *
- *  mac_encoding_okapia.cpp asks the Macintosh which alphabet it writes in, and
- *  asking means running 68k code. ExtFSInit() converts the shared volume's name
- *  before the processor has started, so something has to say when it is safe;
- *  this hook runs only from inside the interpreter, which makes it the answer.
- */
-static bool s_bExecuting;
-
-bool MacIsExecuting (void)
-{
-    return s_bExecuting;
-}
+// mac_executing_okapia.cpp: this hook runs only from inside the interpreter,
+// which makes it the one to say a 68000 is executing.
+extern void MacStartedExecuting (void);
 
 // input_okapia.cpp — the USB handlers only record; this is where the events
 // reach the Macintosh, on the core that reads them.
@@ -135,7 +124,7 @@ extern bool MacHasBeenIdle (void);
 
 void cpu_do_check_ticks (void)
 {
-    s_bExecuting = true;
+    MacStartedExecuting ();
 
     ArmNextVisit ();
     InputDrain ();

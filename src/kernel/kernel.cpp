@@ -35,6 +35,7 @@ extern bool QuitRequested (void);
 
 // emul_op_hook_okapia.cpp — the Macintosh going round again.
 extern void MacRestartArm (void);
+extern void MacStoppedExecuting (void);   // mac_executing_okapia.cpp
 extern bool MacRestarted (void);
 
 // input_okapia.cpp — let go of the devices so the next InputInit() takes them.
@@ -472,6 +473,7 @@ bool CKernel::StartMacintosh (void)
     MacRestartArm ();
     Start680x0 ();
     TickStop ();                          // does not return until the Mac stops
+    MacStoppedExecuting ();               // InitAll() runs again before it does
 
     CLogger::Get ()->Write (FROM, LogNotice, "68k execution ended");
     return true;
