@@ -478,6 +478,108 @@ int main (void)
     Select (0);
     Expect (Popup ()->nChoice == 0, "each volume keeps its own");
 
+    // The `engine` lines read back. The reader cut at the first space, so
+    // "/System 7.5.3 PPC.dsk powerpc" named "/System" and said '7', which is
+    // not 'p': a universal PowerPC choice started the 68k engine (2026-11-30).
+    printf ("\nthe engine lines, read back\n");
+    {
+        TChooser Card;
+        memset (&Card, 0, sizeof Card);
+        static const char *const Paths[] =
+        {
+            "/System 7.5.3 PPC.dsk",
+            "/System 7.5.3.dsk",
+            "/System",
+            // As long as a path can be: 63 characters, and " powerpc" after it.
+            "/a-volume-name-long-enough-to-fill-the-whole-path-field-012.dsk",
+        };
+        for (unsigned i = 0; i < sizeof Paths / sizeof Paths[0]; i++)
+        {
+            TChooserVolume *v = &Card.Volumes[Card.nCount++];
+            snprintf (v->Path, sizeof v->Path, "%s", Paths[i]);
+            v->CPU    = CPUUniversal;
+            v->Engine = CPUUnknown;
+        }
+        Card.nStartup = -1;
+        Expect (strlen (Card.Volumes[3].Path) == sizeof Card.Volumes[3].Path - 1,
+                "(the long path fills the field)");
+
+        Expect (ChooserReadEngineLine (&Card, "/System 7.5.3 PPC.dsk powerpc"),
+                "a path with spaces is a well-formed line");
+        Expect (Card.Volumes[0].Engine == CPUPowerPC,
+                "and its volume starts on the PowerPC");
+        Expect (Card.Volumes[1].Engine == CPUUnknown
+                && Card.Volumes[2].Engine == CPUUnknown,
+                "and no volume sharing the start of its path is touched");
+
+        Expect (ChooserReadEngineLine (&Card, "/System 68k"),
+                "the shorter path is a line of its own");
+        Expect (Card.Volumes[2].Engine == CPU68k && Card.Volumes[0].Engine == CPUPowerPC
+                && Card.Volumes[1].Engine == CPUUnknown,
+                "which binds to the whole path and only to it");
+
+        Card.Volumes[1].Engine = CPU68k;
+        Expect (ChooserReadEngineLine (&Card, "/System 7.5.3.dsk powerpc\r"),
+                "a CR left by another computer's editor is forgiven");
+        Expect (Card.Volumes[1].Engine == CPUPowerPC, "and the line still applies");
+
+        Expect (ChooserReadEngineLine (&Card, "/gone.dsk powerpc"),
+                "a volume absent from the card is not a malformed line");
+
+        static const char *const Malformed[] =
+        {
+            "",
+            "powerpc",
+            " powerpc",
+            "/System 7.5.3 PPC.dsk",
+            "/System 7.5.3 PPC.dsk ppc",
+            "/System 7.5.3 PPC.dsk PowerPC",
+            "/System 7.5.3 PPC.dsk powerpc2",
+            "/System 7.5.3 PPC.dsk powe",
+        };
+        Card.Volumes[0].Engine = CPU68k;
+        bool bRejected = true;
+        for (unsigned i = 0; i < sizeof Malformed / sizeof Malformed[0]; i++)
+        {
+            if (ChooserReadEngineLine (&Card, Malformed[i]))
+            {
+                printf ("        accepted: \"%s\"\n", Malformed[i]);
+                bRejected = false;
+            }
+        }
+        Expect (bRejected, "anything but \"<path> 68k|powerpc\" is refused");
+        Expect (Card.Volumes[0].Engine == CPU68k,
+                "and a refused line changes nothing");
+
+        // What is written comes back as it went: every volume, even one whose
+        // path fills the field.
+        static const TChooserCPU Chosen[] = { CPU68k, CPUPowerPC, CPU68k, CPUPowerPC };
+        for (unsigned i = 0; i < Card.nCount; i++)
+        {
+            Card.Volumes[i].Engine = Chosen[i];
+        }
+        char Written[CHOOSER_MAX][CHOOSER_LINE];
+        const unsigned nWritten = ChooserEngineLines (&Card, Written, CHOOSER_MAX);
+        Expect (nWritten == Card.nCount, "one line per universal volume");
+        Expect (strcmp (Written[3] + strlen (Written[3]) - 8, " powerpc") == 0,
+                "the longest path keeps its whole engine word");
+        for (unsigned i = 0; i < Card.nCount; i++)
+        {
+            Card.Volumes[i].Engine = CPUUnknown;
+        }
+        bool bRead = true;
+        for (unsigned i = 0; i < nWritten; i++)
+        {
+            bRead = ChooserReadEngineLine (&Card, Written[i]) && bRead;
+        }
+        bool bSame = true;
+        for (unsigned i = 0; i < Card.nCount; i++)
+        {
+            bSame = bSame && Card.Volumes[i].Engine == Chosen[i];
+        }
+        Expect (bRead && bSame, "and every line reads back onto its own volume");
+    }
+
     // The row that makes a volume. It is in the list because what it makes
     // lands in the list, and first because that place never moves while the
     // volumes under it come and go.

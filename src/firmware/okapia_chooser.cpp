@@ -450,6 +450,75 @@ unsigned ChooserEngineLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE
     return n;
 }
 
+// Whether the nLength characters at p are exactly pWord, no more, no less.
+static bool WordIs (const char *p, unsigned nLength, const char *pWord)
+{
+    unsigned k = 0;
+    while (k < nLength && pWord[k] != '\0' && p[k] == pWord[k])
+    {
+        k++;
+    }
+    return k == nLength && pWord[k] == '\0';
+}
+
+bool ChooserReadEngineLine (TChooser *pChooser, const char *pLine)
+{
+    if (pLine == 0)
+    {
+        return false;
+    }
+    // Blanks at the end are forgiven: LoadPrefsFromStream() strips the LF and
+    // nothing else, so a line edited on another computer can end in a space or
+    // in the CR of a CRLF file.
+    unsigned nEnd = 0;
+    while (pLine[nEnd] != '\0')
+    {
+        nEnd++;
+    }
+    while (nEnd > 0 && (pLine[nEnd - 1] == ' ' || pLine[nEnd - 1] == '\t'
+                        || pLine[nEnd - 1] == '\r'))
+    {
+        nEnd--;
+    }
+    // The LAST space. Cutting at the first made "/System 7.5.3 PPC.dsk powerpc"
+    // the path "/System" and the engine "7.5.3…", which is not 'p', so 68k.
+    unsigned nWord = nEnd;
+    while (nWord > 0 && pLine[nWord - 1] != ' ')
+    {
+        nWord--;
+    }
+    if (nWord < 2)                      // no space, or no path before it
+    {
+        return false;
+    }
+    const unsigned nPathLength = nWord - 1;
+
+    TChooserCPU Engine;
+    if (WordIs (pLine + nWord, nEnd - nWord, "68k"))
+    {
+        Engine = CPU68k;
+    }
+    else if (WordIs (pLine + nWord, nEnd - nWord, "powerpc"))
+    {
+        Engine = CPUPowerPC;
+    }
+    else
+    {
+        return false;
+    }
+
+    for (unsigned i = 0; i < pChooser->nCount; i++)
+    {
+        // The whole path: "/System" is not "/System 7.5.3 PPC.dsk".
+        if (WordIs (pLine, nPathLength, pChooser->Volumes[i].Path))
+        {
+            pChooser->Volumes[i].Engine = Engine;
+            break;
+        }
+    }
+    return true;
+}
+
 TChooserCPU ChooserStartupEngine (const TChooser *pChooser)
 {
     if (pChooser->nStartup < 0 || pChooser->nStartup >= (int) pChooser->nCount)

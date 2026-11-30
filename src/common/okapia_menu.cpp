@@ -165,32 +165,12 @@ static void GatherVolumes (TChooser *pChooser)
         {
             break;
         }
-        // "<path> <engine>" — the path first because that is what identifies
-        // the volume, and one space because SavePrefsToStream writes one.
-        const char *pSpace = pLine;
-        while (*pSpace != '\0' && *pSpace != ' ')
+        // "<path> 68k|powerpc", read by the chooser that wrote it, where the
+        // host checks can reach it: a path may hold spaces.
+        if (!ChooserReadEngineLine (pChooser, pLine))
         {
-            pSpace++;
-        }
-        if (*pSpace == '\0')
-        {
-            continue;
-        }
-        const unsigned nPathLen = (unsigned) (pSpace - pLine);
-        const bool bPowerPC = pSpace[1] == 'p';
-        for (unsigned i = 0; i < pChooser->nCount; i++)
-        {
-            const char *a = pChooser->Volumes[i].Path;
-            unsigned k = 0;
-            while (k < nPathLen && a[k] != '\0' && a[k] == pLine[k])
-            {
-                k++;
-            }
-            if (k == nPathLen && a[k] == '\0')
-            {
-                pChooser->Volumes[i].Engine = bPowerPC ? CPUPowerPC : CPU68k;
-                break;
-            }
+            HostLog (FROM, HostLogWarning,
+                     "engine %s: not \"<path> 68k|powerpc\", ignored", pLine);
         }
     }
 

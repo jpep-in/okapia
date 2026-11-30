@@ -135,7 +135,11 @@ TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell);
 // It is a separate answer rather than something written from inside the screen:
 // what the user chose and what a preferences file says are two different
 // things, and only one of them can be checked on a development machine.
-static const unsigned CHOOSER_LINE = 66;
+//
+// Sized for the longest line any of the three lists writes: a whole path and
+// " powerpc" after it. 66 held a `disk` line and cut an `engine` line for a
+// path of 58 characters or more to "… powe".
+static const unsigned CHOOSER_LINE = sizeof (TChooserVolume::Path) + sizeof " powerpc" - 1;
 unsigned ChooserDiskLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE],
                            unsigned nMax);
 
@@ -156,6 +160,15 @@ unsigned ChooserCdromLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE]
 // will one day contradict it.
 unsigned ChooserEngineLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE],
                              unsigned nMax);
+
+// One `engine` line read back onto the volume it names: the inverse of the
+// above. The engine is the last word and the path everything before it, since
+// a path may hold spaces ("/System 7.5.3 PPC.dsk") and the word never does; the
+// path must match a volume's whole path, and the word must be "68k" or
+// "powerpc". Answers false, changing nothing, for a line that is not of that
+// form. A well-formed line for a volume absent from the card answers true and
+// changes nothing either, as a `disk` line for one does.
+bool ChooserReadEngineLine (TChooser *pChooser, const char *pLine);
 
 // Which driver the Macintosh is to start from, as the `bootdriver` preference
 // states it: main.cpp:139 writes it into the parameter RAM at 0x7a, which is

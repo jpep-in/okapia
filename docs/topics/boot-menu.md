@@ -156,6 +156,11 @@ The firmware is handed the engine as data (`FirmwareRun (TFirmwareEngine)`) and 
 Everything the menu changes goes to `Okapia_Prefs` through one `SavePrefs()` when the window closes, which keeps lines it does not
 recognise. `disk`, `cdrom` and `engine` lines are **replaced**, not edited: the order is the setting.
 
+An `engine` line is `<path> 68k` or `<path> powerpc`, written by `ChooserEngineLines` and read back by
+`ChooserReadEngineLine` (`okapia_chooser.cpp`), so both ends are in `check_chooser`. The engine is the **last** word
+and the path everything before it, matched whole against a volume's path; any other word is refused and logged.
+`CHOOSER_LINE` is sized from `TChooserVolume::Path` plus ` powerpc`.
+
 ### Four layers, one seam
 
 1. **Surface** — memory, width, height, pitch. On the Pi it is the output frame buffer (through a shadow
@@ -341,6 +346,9 @@ levels — note, caution, stop — because they are a promise about consequences
   outside the black one — reserving only the default's pushed it into the frame's margin.
 - **A menu waiting in `CTimer::MsDelay()` holds Circle's tasks still**: the Wi-Fi's scan never came back. The menu
   sleeps through the scheduler once there is one (`FwSleep()`).
+- **A path may hold spaces.** The `engine` reader cut at the first one, so `/System 7.5.3 PPC.dsk powerpc` named
+  `/System` and read its engine from `7`: a universal System set to PowerPC started on the 68k engine (2026-11-30).
+  Cut a `<path> <word>` line at the last space. The 66-byte line also cut ` powerpc` short after a 58-character path.
 - **A redraw of the whole screen at every event** flickered and, under a QEMU window, cost enough to queue the
   pointer's reports.
 
