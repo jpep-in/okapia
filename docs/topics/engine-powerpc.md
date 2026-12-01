@@ -387,6 +387,10 @@ setting from `SPVolCtl` — see [Input](input.md).
   reports its result in the parameter block, a placeholder fills the null hook ROM 6.1's USB shims chain onto, and
   `NQDMisc` refuses a null TVECT. The screen still goes through Apple's offscreen driver
   ([Finder](../notes/research/macos9-nanokernel2.md#91-at-the-finder-probe-2026-12-01)).
+- **2026-12-02** — 9.1's screen goes through SheepShaver's own video driver, in 1280×800. The blocker was
+  "Patch driver install routine", which on ROM 6.1 replaces the ROM's own driver installer; the probe runs both. Every
+  SheepShaver patch on that route was inventoried: 13 ROM patch sites and 3 resource patches are enough to reach the
+  Finder ([video and inventory](../notes/research/macos9-nanokernel2.md#the-video-and-sheepshavers-patches-probe-2026-12-02)).
 
 ## References
 
