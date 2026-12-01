@@ -324,6 +324,54 @@ Blue's bring-up of 9.0 names three causes of a slow or failing startup that are 
 - **With a version 2 interface of our own**, vector registers, VRSAVE and VSCR must be saved with each task's state.
   Blue saves GPRs, FPRs, CR, LR, CTR, XER, FPSCR and PC only, and Classic left it to Mach's save areas.
 
+## Which ROM file for which System
+
+Recorded 2026-12-01, from the user's questions; partly checked, partly to test.
+
+**Two floors.**
+- **Any New World file needs Mac OS 8.1 or later**, version 1 kernels included: the New World Macs started with the
+  iMac under 8.1, and earlier Systems do not know them. SheepShaver enforces it: `OP_CHECK_SYSV` returns
+  `dsOldSystem` below 8.1 with a New World file (`SheepShaver/src/emul_op.cpp:425-432`, `7cc1bbc7`, 2005). Below 8.1
+  the TNT file (NanoKernel 1) stays the only route.
+- **Files with a version 2 kernel shipped from Mac OS 8.6 on** (1.7.1, the PCI G4 of 1999). Each file was made for the
+  Systems it shipped with. Whether a later file (6.1, 8.8, 10.2.1) starts an earlier System (8.6, 9.0.4) is not
+  known: to test once 9.1 starts on the probe.
+- **The kernel is not the limit.** Version 2 keeps version 1's interface for the 68k emulator and the blue task, which
+  is how 8.6 to 9.x swapped it in on Old World Macs (`krnl` 0, loaded from `boot` 3:
+  `reference/powermac-rom/NanoKernel/NKInit.s:14`). The pairing of ROM file and System is what limits.
+
+**The files on the CDs** (extracted with `hfsx`, matched by checksum against the 44 files):
+
+| CD | "Mac OS ROM" file | NanoKernel |
+|---|---|---|
+| Apple's Mac OS 9.1 | 6.1 | 2.21 |
+| Apple's Mac OS 9.2.2 | **8.8** | **2.27** |
+
+So Apple's own 9.2.2 needs a 2.27 kernel, not 2.28: 10.2.1 (2.28) came with later machines' CDs, and is the file
+MacOS9Lives and Blue use.
+
+**Starting the System's own file, as a New World Mac does.** From 8.1 on, the ROM could come from the startup
+volume's blessed System Folder (the file of type `tbxi`) instead of being supplied by the user, as a New World Mac's
+firmware and Blue do. ROM and System then always match, and no ROM enters the repository: it is read from the user's
+disk like the rest of their System.
+- **Not every System has one.** The installer is expected to put the file only on New World Macs, so a System installed
+  on an Old World Mac, or under SheepShaver with the TNT file, would lack it (to check on our images). The install CD
+  has it, in its own System Folder, which is where the probe's 6.1 came from.
+- **8.1 is uncertain**: the first iMac shipped with its own 8.1; whether the retail 8.1 CD carries the file is not
+  checked. 8.5 and 8.6 probably do.
+- Version 1 files (1.x, 8.1 to 8.6) start on today's engine; version 2 files need the probe's route.
+
+**For Okapia.** The 68k side already chooses its ROM by System (SE, Mac II or Quadra). The PowerPC side would take the
+blessed System Folder's `tbxi` file when there is one, and fall back to the supplied file (TNT) otherwise. libhfs,
+already in the tree, reads it.
+
+| Systems | Route |
+|---|---|
+| 7.5.2 to 8.0 | TNT file, NanoKernel 1 (the only route) |
+| 8.1 to 9.0.4 | TNT or New World 1.x, NanoKernel 1 (works today) |
+| 8.6 to 9.0.4 | possibly the System's version 2 file: to test |
+| 9.1 to 9.2.2 | the System's version 2 file, the probe's route |
+
 ## Routes
 
 None is decided for the engine. The probe follows the second, the user's method of 2026-12-01: patch a ROM that ran
@@ -374,6 +422,8 @@ None is decided for the engine. The probe follows the second, the user's method 
 - What a version 2 interface costs on a Pi 4.
 - Whether DriverServicesLib and DebugLib fail for want of MotherBoardHAL or of another parcel.
 - Which of SheepShaver's remaining patches, found at a moved address on ROM 6.1, are still right there.
+- Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
+- Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
 
 ## References
 
