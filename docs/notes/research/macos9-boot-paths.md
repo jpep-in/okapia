@@ -24,7 +24,7 @@ block-beta
     l8["68k emulator<br/>and toolbox start"] e1["Apple's"] e2["Apple's, SheepShaver's patched copy<br/>+ EMUL_OPs"]:3 e5["Apple's"]
     l9["Devices"] d1["chips, parcels,<br/>card drivers"] d2["EMUL_OPs<br/>+ parcels"] d3["EMUL_OPs: disk, video,<br/>ADB, sound, network"]:2 d5["chips, ROM and<br/>card drivers"]
     l10["System, boot 3"] b1["boot 3"]:2 b3["boot 3, krnl swap<br/>turned into no-ops"]:2 b5["boot 3 loads krnl 0<br/>from 8.6"]
-    l11["Furthest"] z1["Finder,<br/>8.1 to 9.2.2"] z2["Finder 9.1<br/>offscreen video"] z3["Finder 7.5.2 to 9.0.4<br/>9.1 stops in boot 3"] z4["SysError 12<br/>trap AA6B"] z5["Finder: 9.1 on a 9500,<br/>9.2.2 on a Beige G3"]
+    l11["Furthest"] z1["Finder,<br/>8.1 to 9.2.2"] z2["Finder 9.1<br/>SheepShaver's video, 1280x800"] z3["Finder 7.5.2 to 9.0.4<br/>9.1 stops in boot 3"] z4["SysError 12<br/>trap AA6B"] z5["Finder: 9.1 on a 9500,<br/>9.2.2 on a Beige G3"]
     classDef head fill:#4a4a4a,stroke:#333,color:#fff
     classDef layer fill:#f4f4f4,stroke:#999,color:#111
     classDef apple fill:#e0e0e0,stroke:#555,color:#111
@@ -106,11 +106,12 @@ flowchart TD
     FIX1["scsiResult written by the fake SCSI Manager"] -.-> TB
     FIX2["Placeholder at ExpandMem+0x294<br/>for the USB shims"] -.-> TB
     TB --> B3["System file, boot 3"]
-    B3 --> FIN["Finder 9.1<br/>drawn by Apple's offscreen driver"]
+    B3 --> FIN["Finder 9.1<br/>SheepShaver's video driver, 1280x800"]
     FIX3["NQDMisc refuses a null TVECT"] -.-> FIN
+    FIX4["Driver installer: SheepShaver's and the ROM's both run<br/>13 ROM patch sites and 3 resource patches kept"] -.-> TB
     class FILE,TRAMP,NK2,B3 apple
     class EMU,TB sheep
-    class SCRIPT,FOF,GRAFT,HEATH,FIX1,FIX2,FIX3 probe
+    class SCRIPT,FOF,GRAFT,HEATH,FIX1,FIX2,FIX3,FIX4 probe
     class FIN apple
 ```
 

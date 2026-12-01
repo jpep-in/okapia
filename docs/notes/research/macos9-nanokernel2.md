@@ -13,6 +13,8 @@
 > That evening: **9.1 at the Finder** on that route, after three fixes; a DingusPPC oracle; the System's `krnl` 0
 > cold-started on the 9500's ROM. The five ways a Mac OS reaches its kernel are drawn in
 > [Boot paths](macos9-boot-paths.md).
+> 2026-12-02: the screen through SheepShaver's own video driver, after an inventory of every SheepShaver patch on that
+> route; Blue as a second oracle.
 
 ## Where it stands
 
@@ -34,7 +36,9 @@ needs an MMU", does not hold:
 - **Apple's own Trampoline runs too**, behind a small fake Open Firmware, and its products grafted onto that layout
   initialise every library of the ROM's start ([hybrid](#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01)).
 - **9.1 reaches the Finder** on that hybrid, 3 runs out of 3, after three fixes, two of them in SheepShaver's own code
-  ([Finder](#91-at-the-finder-probe-2026-12-01)). The screen still goes through Apple's offscreen driver.
+  ([Finder](#91-at-the-finder-probe-2026-12-01)). Since 2026-12-02 the screen is SheepShaver's own driver, in
+  1280×800, and 13 of SheepShaver's ROM patch sites and 3 of its resource patches are enough
+  ([video and inventory](#the-video-and-sheepshavers-patches-probe-2026-12-02)).
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -342,10 +346,7 @@ SysError 3".
 
 ### What remains on this route
 
-- **The display.** 9.1 draws through `.Display_Video_Apple_Offscreen`, Apple's fallback for "no video hardware", into
-  RAM; SheepShaver's video `ndrv` never attaches. SheepShaver adds its "video" node under `Devices:device-tree` only
-  if it can create that entry (`SheepShaver/src/name_registry.cpp:84-350`): whether the grafted tree defeats it is being
-  checked.
+- ~~The display~~: solved the next day ([video](#the-video-and-sheepshavers-patches-probe-2026-12-02)).
 - 9.2.2 (ROM file 8.8, NanoKernel 2.27) on the same route.
 - The owner of ExpandMem `+0x294`; the CPU identity (the tree says G3 750, ProcessorInfo and `mfpvr` say G4 7400);
   translations other than identity.
@@ -364,6 +365,30 @@ a ring of PowerPC instructions until `DSErrCode` 10) gave:
 | `pmg3dt`, Beige G3 | Gossamer v3 (`78F57389`) | Finder | Finder |
 
 The DingusPPC code is read, not copied; the oracle is a probe, not part of Okapia.
+
+**A display node, as firmware makes it.** A dump of the Beige G3's RAM at the Finder shows its built-in ATI node in the
+Name Registry, in creation order:
+- **From Open Firmware and the card's FCode:** the PCI properties, then `width`, `height`, `depth`, `linebytes`,
+  `device_type "display"`, `reg`, `assigned-addresses` and `AAPL,address` (the frame buffer).
+- **Added by Mac OS:** the driver (69 KB), `driver-descriptor`, `driver-ptr` and `driver-ref` −50.
+- **Apple's ATI ndrv has `driverRuntime` 6**, the same as SheepShaver's.
+DingusPPC emulates real video chips (ATI Rage and Mach64, Apple's onboard ones) and runs the real drivers. A PCI card
+therefore needs a dump of the card's ROM: without one, Open Firmware finds no FCode and Mac OS has no driver. Its Blue &
+White G3 and its 9500 with a Rage Pro have no picture for that reason.
+
+### Blue as a second oracle
+
+Blue (`reference/Blue` at `a5096bf`, AGPL-3.0: read and run, never copied) builds with `make` on macOS. It boots Apple's
+9.1 CD to the Finder in 2.4 s headless (`blue boot --headless --cdrom … --dump-ram`), with ROM 6.1 from the CD but its
+own iMac tree and its own NanoKernel 2.
+- **Its display** is a PCI node `/pci/display` with PCI identity, a 16 MB BAR0 on the frame buffer, `AAPL,address` and
+  `address`, the VBL interrupt (22, with `AAPL,interrupt-*`), `width`/`height`/`depth`/`linebytes`, and its own ndrv
+  (runtime 6). Mac OS installs it as `driver-ref` −52 and gives it the main GDevice; `/chosen` holds only `bootpath`.
+- **Its trace shows which ROM code installs that driver**, at Ticks 188, before any startup disk is chosen:
+  1. the start code at ROM+0x0B78 (`move.w #$2EB,d0; _ABEB`) leads to ROM+0x5BA40, the boot display-driver loader;
+  2. the loader searches for `device_type "display"`, and installs and opens the node's own driver for every match
+     without `driver-ref`, through `InstallDriverFromFragment` (ROM+0x65D50) and `CallNativeDriver` (ROM+0x646C0);
+  3. nothing on that path tests `driverRuntime`.
 
 ## The System's `krnl` 0 on an Old World ROM
 
@@ -388,12 +413,72 @@ and entered by its builtin init, with no handover from version 1.
 - **9.1 picks the CD, then SysError 12 at Ticks ≈ 130**, before `boot` 3 ends: MPLibrary calls trap `$AA6B`, which
   nothing has installed yet. Who installs it on a real 9500 is the next question; the oracle can show it.
 
+## The video, and SheepShaver's patches (probe, 2026-12-02)
+
+**9.1 reaches the Finder on SheepShaver's own video driver**: the main GDevice is `Display_Video_Apple_Sheep` on
+SheepShaver's frame buffer, 1280×800 at 16 bits per pixel, in about 40 runs since. The work took three steps.
+Inventory, runs and diffs: `compat-assets/probes-os9/nk2-loader-design.md` (sections from "SheepShaver's video driver
+under NK2" on) and `runs/patch-inventory-2026-12-02.txt`.
+
+### What did not work, and why
+
+- **SheepShaver's video node was there, in a second tree.** The ROM had imported the grafted tree before SheepShaver's
+  Name Registry hook ran. `RegistryCStrEntryCreate(0, "Devices:device-tree")` then made a sibling with the same name
+  instead of failing (`SheepShaver/src/name_registry.cpp:84-350`).
+- **A display node shaped like the Beige's or Blue's**, put in the fake Open Firmware, was accepted, but its driver was
+  never installed either.
+- **Forcing `driverRuntime` from 6 to 7** got the driver loaded by another ROM loader. It is not how a real Mac does
+  it, since Apple's own display drivers have 6 too, and it was dropped.
+
+### The cause: one patch replaced the ROM's driver installer
+
+`rom_patches.cpp:2177`, "Patch driver install routine", looks for `_NewPtr,Sys,Clear; move.l a0,UTableBase; rts` (the
+end of the routine that allocates the unit table) and writes `EMUL_OP_INSTALL_DRIVERS; rts` 8 bytes after it.
+- **On ROM 6.1 that address, ROM+0x9FE, is the first instruction of the ROM's own driver installer.** It is also the
+  only way into the start code at ROM+0x0B78, and so into the display loader at ROM+0x5BA40 that the Blue trace shows.
+  Replacing it installs SheepShaver's drivers but drops the display driver's installation.
+- **The patch should not have applied at all.** Its window is 0xB00–0xD00; on 6.1 the signature is at 0x9F6, and only
+  the probe's tolerant search found it there.
+- **The fix in the probe runs both installers.** A 16-byte stub runs `EMUL_OP_INSTALL_DRIVERS`, then the two
+  instructions it displaced, then returns into Apple's routine. The ROM's loader then finds SheepShaver's video node
+  and opens its driver at Ticks 140 (Blue: 188).
+
+### Inventory: apply a patch only if we know what it does and need it
+
+Every SheepShaver patch on this route was logged: its search, where it lands on ROM 6.1, and each byte range it writes,
+with the bytes before and after (1 854 ranges). Each patch was then switched off alone, in groups, and all the
+unneeded ones together, in runs of 200 s that must reach the Finder with the picture.
+- **15 searches miss on ROM 6.1 and write nothing.**
+- **Not needed to boot, removed together:**
+  - 28 ROM patch sites: among them the jump-table relocation (1 696 ranges), UniversalInfo, the Time Manager, the VIA
+    interrupt handler (dead under NanoKernel 2, where OP_IRQ never runs), the clipboard, serial, PowerOff, and the
+    hardware avoidance for RESET, NVRAM, SCC, caches, Cuda and the ADB wait;
+  - 4 resource patches: `gpch` 999, `nsrd` 1, `sift`, `thng`.
+- **Needed, each with the failure seen without it** (lines in Okapia's tree):
+
+| Patch | `rom_patches.cpp` | Without it |
+|---|---|---|
+| The 68k emulator's kernel calls (`twi` overwritten) | 1062 | hangs at Ticks 0 |
+| One of the three VIA initialisations via UniversalInfo | 1572 (the second of its three searches) | hangs at Ticks 0 |
+| SysZone at the start of Mac RAM | 1786 | DSErrCode 20011 at Ticks 0 |
+| Name Registry hook | 2039 | no video, no Finder |
+| SCSI Manager (three sites; one proven alone) | 2048, 2076 | stalls at Ticks 2076; SysError 12 as a group |
+| `vCheckLoad`, which carries the resource patches | 2125 | no Finder |
+| SheepShaver's drivers (disk, CD…) | 2141 | no Finder |
+| The driver installer, in the form that runs both | 2177 | video but no Finder |
+| ADBOp | 2205 | no Finder |
+| Egret Manager | 2230 | hangs at Ticks 0 |
+| Resources `boot` 3 (the `krnl` no-op, the boot stack), `citt` 45, `ltlk` 0 (AppleTalk) | `rsrc_patches.cpp` | SysError 3, stall at Ticks ≈ 3475, SysError 4 |
+
+- **Not checked yet**, because the runs are headless: shutdown, a change of resolution in Monitors, the clipboard,
+  serial ports, Time Manager accuracy.
+
 ## The MMU question
 
 | Who | NanoKernel | Guest MMU | 9.1–9.2.2 |
 |---|---|---|---|
 | Classic (Mac OS X 10.0–10.4) | replaced by a user-space PseudoKernel in TruBlueEnvironment | none: Mach owns it | yes |
-| Blue (mcbridet/Blue) | replaced, both versions, natively | none, identity mapping | 9.1 and MacOS9Lives 9.2.2 at the Finder, reported |
+| Blue (mcbridet/Blue) | replaced, both versions, natively | none, identity mapping | 9.1 at the Finder (run here, 2026-12-02); MacOS9Lives 9.2.2 reported |
 | Mac-on-Linux | Apple's | virtualised (SDR1, BATs, hash table writes intercepted) | yes |
 | QEMU, DingusPPC | Apple's, from firmware | emulated | yes; Infinite Mac starts 9.1 and 9.2.2 on DingusPPC |
 | SheepShaver | Apple's version 1, patched | none, V = P | no |
@@ -624,6 +709,10 @@ None is decided for the engine. The probe follows the second, the user's method 
   copy walk hundreds of megabytes. Real Open Firmware never produces such a property; a fake one must be checked.
 - **A guest that never leaves `execute()` escapes any cap checked at the seam**, and a per-block watchdog misses a
   block that never ends. The probe's runs are killed from outside (`kill -9` at the deadline).
+- **A tolerant signature search applies patches where they were never meant to go.** On ROM 6.1 it found
+  "Patch driver install routine" outside its window and replaced the ROM's own driver installer, which hid the video
+  for days; `tm_task` overwrote a `bsr.l` the same way. A patch is right only for the ROM it was written for: on a new
+  ROM, check each one's target and prove it is needed.
 - **Removing a SheepShaver patch wholesale can expose raw hardware**: without `universal_info`, ROM 6.1 drives the Cuda
   directly and waits forever. Change the byte that is wrong, not the patch.
 - **A call through a null TVECT does not crash; it runs.** Low memory 0 and 4 hold a ROM address, so the PowerPC
@@ -641,7 +730,9 @@ None is decided for the engine. The probe follows the second, the user's method 
   ROM file.
 - What a version 2 interface costs on a Pi 4.
 - Who fills ExpandMem `+0x294` on a real New World Mac, which ROM 6.1's USB shims chain onto.
-- Why SheepShaver's video `ndrv` does not attach under NanoKernel 2.
+- Why the second `Devices:device-tree` is still needed to boot, and whether the grafted tree's own display node can
+  replace SheepShaver's.
+- Why the second VIA initialisation and the Egret Manager still hang the boot without their patches.
 - Who installs trap `$AA6B` on an Old World Mac before MPLibrary is prepared.
 - Why kpx crashes when the emulator runs in place at ROM `+0x360000` rather than from the copy (a corrupt decoded-block
   entry): a kpx bug, reproduced in the probe's document.
