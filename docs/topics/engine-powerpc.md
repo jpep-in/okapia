@@ -383,6 +383,10 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **2026-12-01** — Apple's Trampoline ran behind a fake Open Firmware (a dozen client services); its device tree and
   tables, grafted at their own logical addresses, and a Heathrow interrupt model let every ROM-start library of 9.1
   initialise ([hybrid](../notes/research/macos9-nanokernel2.md#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01)).
+- **2026-12-01** — On that hybrid, 9.1's CD reaches the Finder, after three fixes: SheepShaver's fake SCSI Manager now
+  reports its result in the parameter block, a placeholder fills the null hook ROM 6.1's USB shims chain onto, and
+  `NQDMisc` refuses a null TVECT. The screen still goes through Apple's offscreen driver
+  ([Finder](../notes/research/macos9-nanokernel2.md#91-at-the-finder-probe-2026-12-01)).
 
 ## References
 

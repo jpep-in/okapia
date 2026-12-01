@@ -10,6 +10,9 @@
 > (`compat-assets/probes-os9/nk2-probe/`); nothing in the repository changed.
 > Later the same day: Apple's own Trampoline behind a fake Open Firmware, its products grafted onto the identity
 > layout, and a Heathrow interrupt model; every library of the ROM's start initialises.
+> That evening: **9.1 at the Finder** on that route, after three fixes; a DingusPPC oracle; the System's `krnl` 0
+> cold-started on the 9500's ROM. The five ways a Mac OS reaches its kernel are drawn in
+> [Boot paths](macos9-boot-paths.md).
 
 ## Where it stands
 
@@ -30,7 +33,8 @@ needs an MMU", does not hold:
   2.21 starts the 68k emulator and 9.1 boots from its CD as far as `boot` 3.
 - **Apple's own Trampoline runs too**, behind a small fake Open Firmware, and its products grafted onto that layout
   initialise every library of the ROM's start ([hybrid](#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01)).
-  The CD is not booted yet.
+- **9.1 reaches the Finder** on that hybrid, 3 runs out of 3, after three fixes, two of them in SheepShaver's own code
+  ([Finder](#91-at-the-finder-probe-2026-12-01)). The screen still goes through Apple's offscreen driver.
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -271,11 +275,10 @@ removed a `SysError 25`.
   nothing and the same interrupt repeats forever.
 - SheepShaver's interrupt sources drive the level of IRQ 18, the VIA's. About 90 lines in all.
 
-### Where 9.1 stands
+### Where 9.1 stood at that point
 
-All ROM-start libraries initialise; USBFamilyExpertLib's init fails (−2821) before touching hardware, with or without
-a USB node; the 68k then spends the run in a Memory Manager walk (ROM `+0x37DD2..+0x37E78`) and the CD is never
-mounted. Being analysed.
+All ROM-start libraries initialised, and the 68k then spent the run in a Memory Manager walk: the heap overrun
+[below](#91-at-the-finder-probe-2026-12-01).
 
 **A false trail, withdrawn.** For several runs the probe saw a 68k fetch at `0x41454E44` ('AEND') and built on it: a
 smashed frame, `r24` leaking from native code, a nested Mixed Mode call returning early. All were wrong. The probe's
@@ -283,6 +286,107 @@ own 68k tracer read guest memory at `r24` while the emulator's transition code s
 Without the tracer the address is never touched; the nested call works (the kernel's call 0 leaves `0xFF` in the
 flags, the emulator reads it through EDP `+0x710` and runs the routine). Kept from that trail: SheepShaver's emulator
 copy at `+1 MB` differs from 6.1's only in dead version 1 glue and its private opcode entries.
+
+## 9.1 at the Finder (probe, 2026-12-01)
+
+On the hybrid above, Apple's 9.1 CD reaches the Finder: menu bar, clock, the CD's window with Mac OS Install, no error
+for the 240 s of a run (Ticks 14 000), 3 runs out of 3. Three fixes got it there, each found by the probe's watches.
+Two are bugs in SheepShaver itself, latent under NanoKernel 1 only because nothing there took those paths. Details,
+runs and diffs: `compat-assets/probes-os9/nk2-loader-design.md`, sections "Memory Manager walk" to "the root of
+SysError 3".
+
+### 1. SheepShaver's fake SCSI Manager reports success in the block (heap overrun)
+
+- **Symptom:** the Memory Manager's free-space search (ROM `+0x37DAE..+0x37E78`) walks forever: a free block of
+  SysZone has the odd size `0x3FF`, and the walk steps out of the heap.
+- **Writer**, found once the watches saw every store path (`dcbz`, FP and vector stores, `vm_memcpy`): **StartLib**, a
+  6.1 parcel. It sends a SCSI Manager 4.3 `SCSIBusInquiry`, reads `scsiResult` (pb `+0x0A`), sees 0, takes an I/O block
+  size of 0 from the reply, allocates 0x12 bytes and writes 0x7A into them.
+- **Cause:** `OP_SCSI_ATOMIC` (`SheepShaver/src/emul_op.cpp:421`, behind the "Fake SCSI Manager" patch,
+  `rom_patches.cpp:2047`) returns `scsiFunctionNotAvailable` (−7887) in `d0` only and never writes `scsiResult`. Any
+  SCSI Manager 4.3 client that reads the block, as Apple's code does, is told "success".
+- **Fix:** also store −7887 in `scsiResult` when `a0` points at a plausible parameter block. StartLib then uses its
+  default size (0xC2). **Worth an upstream patch**; a small app that zeroes a `SCSIBusInquiryPB`, calls `SCSIAction` and
+  prints `scsiResult` reproduces it.
+
+### 2. A null hook at ExpandMem + 0x294 (USB shims)
+
+- **Symptom:** SysError 10 (line-F) early in some runs, `boot` 3 + `0x424` (DebugLib −2817) in the others, depending on
+  timing.
+- **Cause**, first shown by the [oracle](#a-dingusppc-oracle): ROM 6.1's USB shims for keyboard and mouse
+  (`usbs` −20781/−20782) call, through `CallUniversalProc`, the routine at ExpandMem `+0x294`, and chain their own in
+  front of it. Nothing in ROM 6.1 writes that field, and under SheepShaver's high-level ADB it stays 0: the 68k runs at
+  PC 0, reads `0xFFC1`, and stops.
+- **Fix (placeholder):** when a shim first finds 0 there, the probe installs a harmless 68k routine (`moveq #0,d0;
+  rts`). 9.1 then passes `boot` 3, and USBFamilyExpertLib and DebugLib succeed. **The right owner of that hook is not
+  known**: an ADB hook that SheepShaver's ADB emulation should provide, or shims that should not load without a USB
+  controller.
+
+### 3. A null TVECT in `NQDMisc` (wild execution)
+
+- **Symptom:** the menu bar with its clock, then SysError 3 (illegal instruction), with the 68k stack (a7) in low
+  memory at `0x3020` and an interrupt `rte` to a heap queue header.
+- **Chain:**
+  1. The 68k calls SheepShaver's native op `NATIVE_VIDEO_INSTALL_ACCEL` (the `gfxaccel` preference).
+  2. It calls `NQDMisc` (`SheepShaver/src/video.cpp:100-103`) through `nqdmisc_tvect`. That TVECT is looked up only when
+     SheepShaver's video driver opens (`video.cpp:1074`). Under NanoKernel 2 the driver never attaches, so it is 0.
+  3. A call through TVECT 0 loads code and TOC from low memory 0 and 4. The PowerPC runs the 68k ROM as code, slides
+     through unmapped space up to the ROM's header, and there loads `r1 = 0x3020`.
+  4. NanoKernel 2 keeps `r1` as the 68k emulator's a7. The 68k resumes on a stack in low memory, and the next
+     interrupt frame collides with low-memory globals.
+- **Fix:** `NQDMisc` returns, with a log line, when the TVECT is 0. The acceleration hooks target SheepShaver's frame
+  buffer, so nothing is lost while the offscreen driver draws. Every `CallMacOS` in `video.cpp` through a lazily found
+  TVECT has the same weakness upstream.
+- **Not a context-switch bug.** `HandleInterrupt`'s NanoKernel 1 paths (`sheepshaver_glue.cpp:960-1030`) were
+  suspected and checked: under NanoKernel 2 the probe returns before them.
+
+### What remains on this route
+
+- **The display.** 9.1 draws through `.Display_Video_Apple_Offscreen`, Apple's fallback for "no video hardware", into
+  RAM; SheepShaver's video `ndrv` never attaches. SheepShaver adds its "video" node under `Devices:device-tree` only
+  if it can create that entry (`SheepShaver/src/name_registry.cpp:84-350`): whether the grafted tree defeats it is being
+  checked.
+- 9.2.2 (ROM file 8.8, NanoKernel 2.27) on the same route.
+- The owner of ExpandMem `+0x294`; the CPU identity (the tree says G3 750, ProcessorInfo and `mfpvr` say G4 7400);
+  translations other than identity.
+
+## A DingusPPC oracle
+
+DingusPPC runs Apple's ROM code from the reset vector, deterministically, so it shows what a real machine does at an
+address the probe reaches. A local build (`compat-assets/oracle/`, read-only clone, hooks that log low memory and keep
+a ring of PowerPC instructions until `DSErrCode` 10) gave:
+
+| Machine in DingusPPC | ROM | 9.1 CD | 9.2.2 CD |
+|---|---|---|---|
+| `pmg3nw`, Blue & White G3 (no USB controller in its model) | 1 MB boot ROM + Mac OS ROM 6.1 | SysError 10 in the USB shim (above) | — |
+| `pm9500`, PowerPC 604 | 9500 (TNT) | Finder | — |
+| `pm9500`, PowerPC 750 | 9500 (TNT) | hangs in the ROM's start | — |
+| `pmg3dt`, Beige G3 | Gossamer v3 (`78F57389`) | Finder | Finder |
+
+The DingusPPC code is read, not copied; the oracle is a probe, not part of Okapia.
+
+## The System's `krnl` 0 on an Old World ROM
+
+**On an Old World Mac the System brings NanoKernel 2.** The motherboard ROM holds the toolbox, the 68k emulator and a
+version 1 kernel; from 8.6 on, `boot` 3 loads `krnl` 0 from the System file and swaps it in
+(`NKReplacementInit`, which takes the old kernel's data through `sprg0`). The "Mac OS ROM" file is not used there.
+
+| System | `krnl` 0 | NanoKernel | Size |
+|---|---|---|---|
+| 9.1 | from the CD's System | 2.21 | 95 968 bytes |
+| 9.2.2 | from the CD's System | 2.27 | 104 768 bytes |
+
+Same versions as the CDs' ROM files (6.1, 8.8). SheepShaver removes the swap: its resource patch turns the
+`GetResource('krnl')` in `boot` 3 into no-ops ("Don't replace nanokernel", `SheepShaver/src/rsrc_patches.cpp:156-160`).
+
+**A cold start of NanoKernel 2 on the 9500's ROM** (probe): `krnl` 0 of 9.1 laid over the ROM's kernel at `+0x310000`
+and entered by its builtin init, with no handover from version 1.
+- **The ROM's ConfigInfo is enough.** Every field the builtin init reads is filled in the 9500's ROM (page map, segment
+  maps, BATs, low-memory init), where ROM 6.1's record leaves them to the Trampoline. Interrupt handler kind 2 (TNT).
+- **NanoKernel 2.21 comes up** ("Hello from the builtin multitasking NanoKernel. Version: 0221") and runs the 9500's
+  68k start, once the VIA's interrupt is unmasked in a Grand Central register model (probe-grade glue).
+- **9.1 picks the CD, then SysError 12 at Ticks ≈ 130**, before `boot` 3 ends: MPLibrary calls trap `$AA6B`, which
+  nothing has installed yet. Who installs it on a real 9500 is the next question; the oracle can show it.
 
 ## The MMU question
 
@@ -489,8 +593,13 @@ None is decided for the engine. The probe follows the second, the user's method 
    translation routine answered by identity, and SheepShaver's patches moved or dropped. It keeps Apple's
    Multiprocessing Services and AltiVec save code. The parcels and device tree come from Apple's Trampoline run once
    behind a fake Open Firmware (about 700 lines with the tree) and grafted at their own logical addresses; interrupts
-   go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. Still to do: the
-   rest of 9.1's boot, the `sc −3` above for 9.2.1 and later, translations other than identity.
+   go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. **9.1 reaches the
+   Finder** this way. Still to do: SheepShaver's video driver in the tree, 9.2.2, the `sc −3` above for 9.2.1 and
+   later, translations other than identity.
+   - **Variant, Old World:** the same kernel taken from the System's `krnl` 0 and cold-started on the 9500's ROM, which
+     Okapia already uses. No Open Firmware, Trampoline or graft: the ROM's ConfigInfo is complete, and SheepShaver's
+     video, ADB and Name Registry stay as they are. It stops much earlier (trap `$AA6B`, before `boot` 3 ends), and 9.2
+     officially wants a G3, which the 9500 never shipped with. Kept as the fallback.
    A real MMU in kpx (hash table, BATs, segments) remains possible for virtual memory, but is costly on a Pi, and the
    translator would have to carry a TLB.
 3. **Another engine** (DingusPPC, or Blue ported): a third CPU core, contrary to the shape of the project. Blue's code is
@@ -517,6 +626,12 @@ None is decided for the engine. The probe follows the second, the user's method 
   block that never ends. The probe's runs are killed from outside (`kill -9` at the deadline).
 - **Removing a SheepShaver patch wholesale can expose raw hardware**: without `universal_info`, ROM 6.1 drives the Cuda
   directly and waits forever. Change the byte that is wrong, not the patch.
+- **A call through a null TVECT does not crash; it runs.** Low memory 0 and 4 hold a ROM address, so the PowerPC
+  executes 68k code and data as instructions, and the damage (here a 68k stack in low memory) shows thousands of
+  instructions and an interrupt later. Look for falls of `r1` and for fetches outside RAM and ROM, not at the faulting
+  68k code.
+- **NanoKernel 1 hid SheepShaver bugs.** The fake SCSI Manager's result and the null video TVECT were latent because no
+  code on the usual ROMs took those paths. ROM 6.1's parcels and a driver that never opens take them.
 
 ## Open questions
 
@@ -525,8 +640,9 @@ None is decided for the engine. The probe follows the second, the user's method 
 - Whether Apple's 9.2 and 9.2.2 CDs accept the machine a native kernel would present: Blue used MacOS9Lives' modified
   ROM file.
 - What a version 2 interface costs on a Pi 4.
-- Why USBFamilyExpertLib's init fails (−2821) before touching hardware, and what the Memory Manager walk at ROM
-  `+0x37DD2` after it is waiting for.
+- Who fills ExpandMem `+0x294` on a real New World Mac, which ROM 6.1's USB shims chain onto.
+- Why SheepShaver's video `ndrv` does not attach under NanoKernel 2.
+- Who installs trap `$AA6B` on an Old World Mac before MPLibrary is prepared.
 - Why kpx crashes when the emulator runs in place at ROM `+0x360000` rather than from the copy (a corrupt decoded-block
   entry): a kpx bug, reproduced in the probe's document.
 - Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
