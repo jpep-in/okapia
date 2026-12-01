@@ -97,5 +97,5 @@ Dated development notes and research studies, kept for the reasoning behind a re
 | [Emu68](notes/research/emu68.md) | The 68k→AArch64 JIT built for AArch64, and what a JIT shaped like it would ask of Okapia |
 | [PowerPC JIT](notes/research/jit-ppc.md) | The PowerPC→AArch64 translators that exist, why none can be taken, and the plan for one of our own |
 | [AppleTalk and SMB gateways](notes/research/appletalk-smb-gateways.md) | Existing projects bridging classic Macs to modern shares |
-| [Mac OS 9.1 to 9.2.2](notes/research/macos9-nanokernel2.md) | Why the PowerPC engine stops at 9.0.4: SheepShaver keeps NanoKernel 1, 9.1 needs NanoKernel 2's interface; the 44 New World ROM files compared; Classic and Blue run 9.1+ with no MMU; a probe runs Apple's NanoKernel 2.21 without one, to 9.1's `boot` 3 |
+| [Mac OS 9.1 to 9.2.2](notes/research/macos9-nanokernel2.md) | Why the PowerPC engine stops at 9.0.4: SheepShaver keeps NanoKernel 1, 9.1 needs NanoKernel 2's interface; the 44 New World ROM files compared; Classic and Blue run 9.1+ with no MMU; a probe runs Apple's NanoKernel 2.21 and Trampoline without one, through 9.1's ROM-start libraries |
 | [Okapia on a desktop](notes/research/desktop-host.md) | A macOS, Linux and Windows variant that opens a card folder: what is kept, the host interface, the test mode |

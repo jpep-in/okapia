@@ -380,6 +380,9 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **2026-12-01** — 9.1's CD stops on MPLibrary, a bare façade on NanoKernel 2's `sc` calls. A probe outside the tree
   ran Apple's NanoKernel 2.21 from ROM 6.1 under kpx with no MMU, as far as 9.1's `boot` 3; the Trampoline's parcels
   are the next blocker ([probe](../notes/research/macos9-nanokernel2.md#apples-nanokernel-221-under-kpx-the-probe)).
+- **2026-12-01** — Apple's Trampoline ran behind a fake Open Firmware (a dozen client services); its device tree and
+  tables, grafted at their own logical addresses, and a Heathrow interrupt model let every ROM-start library of 9.1
+  initialise ([hybrid](../notes/research/macos9-nanokernel2.md#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01)).
 
 ## References
 

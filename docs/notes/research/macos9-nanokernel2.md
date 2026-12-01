@@ -8,6 +8,8 @@
 > Updated 2026-12-01: Apple's 9.1 CD on the current engine, and a probe that runs Apple's NanoKernel 2.21 from ROM 6.1
 > under kpx, with no MMU, as far as the System's `boot` 3. The probe's code is a set of diffs outside the tree
 > (`compat-assets/probes-os9/nk2-probe/`); nothing in the repository changed.
+> Later the same day: Apple's own Trampoline behind a fake Open Firmware, its products grafted onto the identity
+> layout, and a Heathrow interrupt model; every library of the ROM's start initialises.
 
 ## Where it stands
 
@@ -25,8 +27,10 @@ needs an MMU", does not hold:
   carries a version 2 NanoKernel, and `PatchROM()` rejects them all.
 - **Apple's own version 2 runs without an MMU too** ([the probe](#apples-nanokernel-221-under-kpx-the-probe)): with
   the records a Trampoline passes, physical equal to logical, and one translation routine answered by identity, NanoKernel
-  2.21 starts the 68k emulator and 9.1 boots from its CD as far as `boot` 3. What stops it there now is the
-  Trampoline's parcels, not the kernel.
+  2.21 starts the 68k emulator and 9.1 boots from its CD as far as `boot` 3.
+- **Apple's own Trampoline runs too**, behind a small fake Open Firmware, and its products grafted onto that layout
+  initialise every library of the ROM's start ([hybrid](#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01)).
+  The CD is not booted yet.
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -179,16 +183,106 @@ but on the first library, **DebugLib, whose init fails with `cfragInitFunctionEr
     prepares the "AAPL,CodePrepare" libraries (MotherBoardHAL, TimeManagerLib, NVRAMServicesLib, RTCServicesLib, in
     "AAPL,prepare_order"), registers the "AAPL,CodeRegister" ones (NativePowerMgrLib, EtherPrintfLib, StartLib) and
     publishes `prop` parcels per device (cuda, pmu, nvram, mac-io...). SheepShaver's `decode_parcels` keeps only the
-    `rom ` parcel. That DriverServicesLib looks MotherBoardHAL up by name is not verified.
+    `rom ` parcel. Solved by the next section: Apple's own Trampoline prepares them.
 
 **Not done:** video (the screen is a RAM buffer, screenshots are black); translations other than identity (MP areas
-mapped onto free pages); FP and AltiVec unavailable exceptions; a real OpenPIC (the interrupt level is always 1);
-run-to-run timing moves the failure point.
+mapped onto free pages); FP and AltiVec unavailable exceptions; run-to-run timing moves the failure point.
 
-**Next:** publish the parcels as a Trampoline would, in a flattened device tree at HWInfo's `DeviceTreeBase`, with
-`/chosen`'s `bootpath`, an `nvram` node and an RTC; check DriverServicesLib's init and `boot` 3's library step; then
-replace the Time Manager and PowerDispatch stubs with TimeManagerLib and NativePowerMgrLib, and review the remaining
-moved or missing 68k signatures one by one.
+## Apple's Trampoline behind a fake Open Firmware (probe, 2026-12-01)
+
+Rather than rebuild the Trampoline's work by hand, the probe ran **Apple's own Trampoline**, from the 9.1 ROM file,
+behind a fake Open Firmware client interface, and grafted what it produces onto the identity layout above. Details,
+runs and diffs: `compat-assets/probes-os9/nk2-loader-design.md`, sections "Trampoline probe" to "Nested Mixed Mode
+call".
+
+### Where the Trampoline lives
+
+On a New World Mac the motherboard ROM holds only Open Firmware. The "Mac OS ROM" file is a `<CHRP-BOOT>` file: a Forth
+boot script, the Trampoline (an ELF, real mode, entry with r5 = the client-interface entry), and the compressed
+parcels, among them the 4 MB toolbox image. One Trampoline serves every Mac in the file's `<COMPATIBLE>` list; what
+differs between Macs is the device tree Open Firmware built, from which it picks the parcels by node name,
+`device_type` and `compatible`.
+
+### The fake Open Firmware
+
+- **The boot script's work** (checks, the parcel blob copied to `rom-phys`, `/rom/macos`'s `AAPL,toolbox-image,lzss`,
+  the ELF loaded and started) is done natively in about 40 lines. No Forth interpreter.
+- **The client interface it needs is small**: 686 calls to a dozen services (`getprop`, `getproplen`, `nextprop`,
+  `parent`/`peer`/`child`, `finddevice`, `claim`/`release`, `call-method`, `open`, `canon`, `instance-to-package`,
+  `write`, `quiesce`) and four methods (`claim`, `map`, `translate` on the mmu, `claim` on `/memory`,
+  `instantiate-rtas`). Everything is IEEE 1275 except `quiesce` and `instantiate-rtas` (CHRP), checked against
+  FirmWorks' Open Firmware (`reference/openfirmware`, `ofw/core/ofwcore.fth:4036-4520`, `clntmem1.fth`).
+- **Fatal without**: `/chosen bootpath`, RTAS or NVRAM/RTC plug-ins, an interrupt controller node, a VIA.
+- **Chips touched**: three interrupt-mask writes, harmless. Every `translate` is answered by identity.
+- **What it produces**: complete records for the kernel, and a flattened device tree holding the prepared parcels as
+  PEF containers: MotherBoardHAL, TimeManagerLib, NVRAMServicesLib, RTCServicesLib, NativePowerMgrLib, StartLib,
+  EtherPrintfLib and the ndrvs.
+- **NanoKernel 2.21 then initialises from Apple's own records.** But Apple's layout is not identity (ROM logical
+  `0xFFC00000` at physical `0x00C00000`, the tree at logical `0x64000000` in physical `0x05600000`, Mac RAM with
+  holes), so following it to the end would need a software MMU in kpx.
+
+### The hybrid: Apple's products, our layout
+
+- **Run the Trampoline once, keep its products**, and start the kernel from the hand-built identity entry.
+- **No pointer is relocated.** The tree and the universal tables live at fixed logical addresses (`0x64000000`, 0x180
+  pages). In an identity layout they are placed *physically* there: one more region in kpx's `vm.hpp` routing and one
+  identity page map entry. A scan of the used 0x27200 bytes found no pointer that needed fixing.
+- The interrupt lookup and mask tables go to SheepMem, and HWInfo points at them.
+- **The tree had to learn three things**, each one unblocking a library:
+  - `compatible "cuda"` on the VIA, so that the `cuda` parcel attaches PowerMgrPlugin. Without it DriverServicesLib
+    fails: it imports NativePowerMgrLib, which imports PowerMgrPlugin. This was the real cause of the
+    `cfragInitFunctionErr` above.
+  - an NVRAM node with `size`/`seek`/`read`, so the Trampoline creates its `APL,MacOS75` partition and the processor
+    clocks it computes are sane;
+  - an RTC node under the VIA, after which the Trampoline "tosses RTAS", as on a real Heathrow/Cuda Mac.
+- **Result**: every library of the ROM's start initialises for the first time: MPLibrary, PowerMgrPlugin,
+  NativePowerMgrLib, StartLib, MotherBoardHAL (with `InterruptTreeNew`), TimeManagerLib, NVRAMServicesLib,
+  RTCServicesLib. Glue: about 35 lines of graft, 1 routing line, 1 page map entry; the tree's content is where the
+  remaining work lives.
+
+### Identity: one byte, then a Blue & White G3
+
+- **Gestalt `'mach'` read 67 because of SheepShaver.** Its `universal_info` patch (`rom_patches.cpp:1509-1520`)
+  rewrites the ROM's UniversalInfo "like the PowerMac 9500", boxFlag `0x3D` (61, so `'mach'` 67). MotherBoardHAL
+  then looks for `InterruptTreeTNT`, which ROM 6.1 lacks. `powermac_id` no longer matches on 6.1.
+- **Fix: keep the patch but not its boxFlag byte.** 6.1's own value (400) gives `'mach'` **406**
+  (`gestaltPowerMacNewWorld`, shared by every New World Mac). Dropping the whole patch is worse: the ROM then talks
+  to the Cuda directly and waits forever. The rest of SheepShaver's UniversalInfo is what keeps it off raw hardware.
+- **The tree presents `PowerMac1,1`, the Blue & White G3**, rather than an iMac: the first iMac has no ADB port, while
+  SheepShaver's input is high-level ADB. The B&W G3 has the same chips as the fake tree (Grackle, Paddington,
+  Heathrow-style interrupts, Cuda) plus ADB and USB. The parcels matched are unchanged.
+
+### SheepShaver's patches on ROM 6.1, reviewed
+
+On 6.1 (kernel patches off): 50 searches, 15 in their window, 20 moved, 15 missed. Every moved patch lands on the same
+routine, shifted; only `tm_task` hit unrelated code, and it was already skipped. Resource patches fire on neither ROM
+before the stop. The table, with a verdict per patch, is in the probe's design document: the map for a future port.
+SheepShaver's hosted drivers moved out of the USB OHCI `ndrv` (−20776) into the PowerBook PC Card one (−20181), which
+removed a `SysError 25`.
+
+### Apple's interrupt handler on a Heathrow model
+
+- The probe's shortcut in the New World handler was replaced by a minimal **Heathrow/Paddington interrupt controller**
+  (mac-io `+0x10..+0x2F`: events, mask, clear, levels in two banks, little-endian; layout from DingusPPC's
+  `devices/ioctrl/macio.h:66-73`, read, not copied). The kernel runs **its own Heathrow handler (kind `0x0A`)**
+  unmodified, except one address: it reads a table at physical `0x3F40`, the Trampoline's page on a real Mac and the
+  system heap here.
+- **The Trampoline leaves the controller in 68k mode** (mask bit 31). Without it, the handler's acknowledge clears
+  nothing and the same interrupt repeats forever.
+- SheepShaver's interrupt sources drive the level of IRQ 18, the VIA's. About 90 lines in all.
+
+### Where 9.1 stands
+
+All ROM-start libraries initialise; USBFamilyExpertLib's init fails (−2821) before touching hardware, with or without
+a USB node; the 68k then spends the run in a Memory Manager walk (ROM `+0x37DD2..+0x37E78`) and the CD is never
+mounted. Being analysed.
+
+**A false trail, withdrawn.** For several runs the probe saw a 68k fetch at `0x41454E44` ('AEND') and built on it: a
+smashed frame, `r24` leaking from native code, a nested Mixed Mode call returning early. All were wrong. The probe's
+own 68k tracer read guest memory at `r24` while the emulator's transition code still held a native value there.
+Without the tracer the address is never touched; the nested call works (the kernel's call 0 leaves `0xFF` in the
+flags, the emulator reads it through EDP `+0x710` and runs the routine). Kept from that trail: SheepShaver's emulator
+copy at `+1 MB` differs from 6.1's only in dead version 1 glue and its private opcode entries.
 
 ## The MMU question
 
@@ -199,7 +293,7 @@ moved or missing 68k signatures one by one.
 | Mac-on-Linux | Apple's | virtualised (SDR1, BATs, hash table writes intercepted) | yes |
 | QEMU, DingusPPC | Apple's, from firmware | emulated | yes; Infinite Mac starts 9.1 and 9.2.2 on DingusPPC |
 | SheepShaver | Apple's version 1, patched | none, V = P | no |
-| Okapia's probe (2026-12-01) | Apple's 2.21 from ROM 6.1, one routine replaced | none, V = P | 9.1 to `boot` 3 |
+| Okapia's probe (2026-12-01) | Apple's 2.21 from ROM 6.1, one routine replaced; Apple's Trampoline behind a fake Open Firmware; a Heathrow interrupt model | none, V = P | 9.1 to `boot` 3, then every ROM-start library |
 
 - **Classic, from Apple's source** (xnu-792):
   - **Setup.** `enable_bluebox` (`osfmk/ppc/PseudoKernel.c:219`), reached through PowerPC calls `0x6005` to `0x6007`
@@ -393,8 +487,10 @@ None is decided for the engine. The probe follows the second, the user's method 
 2. **Run Apple's version 2, from the ROM file the System ships, on SheepShaver's V = P model.** The probe shows it
    needs no MMU: a Trampoline's entry records, SDR1/segment/SPRG state in kpx, the decrementer and interrupts, one
    translation routine answered by identity, and SheepShaver's patches moved or dropped. It keeps Apple's
-   Multiprocessing Services and AltiVec save code. Still to do: the Trampoline's parcels and device tree, the `sc −3`
-   above for 9.2.1 and later, translations other than identity, and the review of every moved signature.
+   Multiprocessing Services and AltiVec save code. The parcels and device tree come from Apple's Trampoline run once
+   behind a fake Open Firmware (about 700 lines with the tree) and grafted at their own logical addresses; interrupts
+   go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. Still to do: the
+   rest of 9.1's boot, the `sc −3` above for 9.2.1 and later, translations other than identity.
    A real MMU in kpx (hash table, BATs, segments) remains possible for virtual memory, but is costly on a Pi, and the
    translator would have to carry a TLB.
 3. **Another engine** (DingusPPC, or Blue ported): a third CPU core, contrary to the shape of the project. Blue's code is
@@ -412,6 +508,15 @@ None is decided for the engine. The probe follows the second, the user's method 
 - **A desktop work folder inside the card folder copies itself into itself.**
 - **Okapia's ROM area is writable by the guest**, where upstream write-protects it and a real NanoKernel drops the stores
   (see above): not observed to matter yet, not checked.
+- **A tracer that reads guest memory can invent symptoms.** The probe's 68k trail read memory at `r24` while it held a
+  native value, and its read was taken for a 68k fetch ('AEND') through several runs. Judge the 68k by a PC sampler
+  and address watches, never by a trail that reads guest memory.
+- **A device-tree string without its NUL hangs the ROM.** A fake `compatible` two bytes short made the ROM's C-to-Pascal
+  copy walk hundreds of megabytes. Real Open Firmware never produces such a property; a fake one must be checked.
+- **A guest that never leaves `execute()` escapes any cap checked at the seam**, and a per-block watchdog misses a
+  block that never ends. The probe's runs are killed from outside (`kill -9` at the deadline).
+- **Removing a SheepShaver patch wholesale can expose raw hardware**: without `universal_info`, ROM 6.1 drives the Cuda
+  directly and waits forever. Change the byte that is wrong, not the patch.
 
 ## Open questions
 
@@ -420,8 +525,10 @@ None is decided for the engine. The probe follows the second, the user's method 
 - Whether Apple's 9.2 and 9.2.2 CDs accept the machine a native kernel would present: Blue used MacOS9Lives' modified
   ROM file.
 - What a version 2 interface costs on a Pi 4.
-- Whether DriverServicesLib and DebugLib fail for want of MotherBoardHAL or of another parcel.
-- Which of SheepShaver's remaining patches, found at a moved address on ROM 6.1, are still right there.
+- Why USBFamilyExpertLib's init fails (−2821) before touching hardware, and what the Memory Manager walk at ROM
+  `+0x37DD2` after it is waiting for.
+- Why kpx crashes when the emulator runs in place at ROM `+0x360000` rather than from the copy (a corrupt decoded-block
+  entry): a kpx bug, reproduced in the probe's document.
 - Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
 - Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
 
@@ -433,7 +540,13 @@ None is decided for the engine. The probe follows the second, the user's method 
   `reference/dingusppc/machines/romidentity.cpp:128-196`; [tbxi](https://github.com/elliotnunn/tbxi)
   (`lowlevel.py` ConfigInfo and parcels, `powerpc_dump.py`).
 - NanoKernel: [elliotnunn/NanoKernel](https://github.com/elliotnunn/NanoKernel),
-  [elliotnunn/powermac-rom](https://github.com/elliotnunn/powermac-rom) (2.28, `4de6504`).
+  [elliotnunn/powermac-rom](https://github.com/elliotnunn/powermac-rom) (2.28, `4de6504`, local in
+  `reference/powermac-rom`: `NanoKernel/NKInterrupts.s` `IntProgram`, `kcReturnFromException`,
+  `kcRunAlternateContext`; `Internal/EmulatorPublic.a` EDP and ContextBlock).
+- Open Firmware: [openbios/openfirmware](https://github.com/openbios/openfirmware) (FirmWorks, `d5cc657`, local in
+  `reference/openfirmware`): `ofw/core/ofwcore.fth:4036-4520` (client interface), `clntmem1.fth`, `mmuops.fth`,
+  `cpu/ppc/centry.fth`.
+- Heathrow/Paddington interrupts: `reference/dingusppc/devices/ioctrl/macio.h:66-73`, `maciotwo.cpp`.
 - Classic: [xnu-792](https://github.com/apple-oss-distributions/xnu/tree/xnu-792) `osfmk/ppc/PseudoKernel.{c,h}`,
   `hw_exception.s`, `atomic_switch.s`, `lowmem_vectors.s`, `PPCcalls.h`; Amit Singh, *Mac OS X Internals*,
   [§6.7](https://flylib.com/books/en/3.126.1.72/1/); [BlueBoxDocs](https://github.com/elliotnunn/BlueBoxDocs);
