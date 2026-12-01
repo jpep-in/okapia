@@ -4,6 +4,10 @@
 > history and patches, a differential of the 44 New World ROM files against `rom_patches.cpp`, boots of five of them
 > on the desktop host, and how Classic (Mac OS X 10.0–10.4), Blue, Mac-on-Linux and the low-level emulators run 9.1 and
 > later. The probe's scripts, results and runs stay outside the tree (`compat-assets/probes-os9/`).
+>
+> Updated 2026-12-01: Apple's 9.1 CD on the current engine, and a probe that runs Apple's NanoKernel 2.21 from ROM 6.1
+> under kpx, with no MMU, as far as the System's `boot` 3. The probe's code is a set of diffs outside the tree
+> (`compat-assets/probes-os9/nk2-probe/`); nothing in the repository changed.
 
 ## Where it stands
 
@@ -19,6 +23,10 @@ needs an MMU", does not hold:
   the Finder the same way, with no MMU.
 - **The ROM files that 9.0.2 and later ship are refused before they run.** Every "Mac OS ROM" file from 1.7.1 on
   carries a version 2 NanoKernel, and `PatchROM()` rejects them all.
+- **Apple's own version 2 runs without an MMU too** ([the probe](#apples-nanokernel-221-under-kpx-the-probe)): with
+  the records a Trampoline passes, physical equal to logical, and one translation routine answered by identity, NanoKernel
+  2.21 starts the 68k emulator and 9.1 boots from its CD as far as `boot` 3. What stops it there now is the
+  Trampoline's parcels, not the kernel.
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -72,15 +80,16 @@ ROM 1.6 is the baseline: it is the one SheepShaver accepts, and 71 signatures ar
   - the decrementer, suspend and the exception tables (`:1305-1480`);
   - virtual memory switched off in each System it knows (`rsrc_patches.cpp:212-237`);
   - Kernel Data written at version 1 offsets, `0xb80` to `0xf6c` (`main.cpp:168-194`).
-- **9.1's System refuses the old ROM files.** The refusal is the boot alert `dsOldSystem` (102, "System is too old for
-  this ROM", `reference/supermario/base/SuperMarioProj.1994-02-09/Interfaces/CIncludes/Errors.h:673`), whose text is "This startup disk will not
-  work on this Macintosh model".
+- **9.1's System stops on the old ROM files** with the boot alert of `dsOldSystem` (102, "System is too old for this
+  ROM", `reference/supermario/base/SuperMarioProj.1994-02-09/Interfaces/CIncludes/Errors.h:673`), whose text is "This
+  startup disk will not work on this Macintosh model". The error underneath is another one
+  ([below](#the-91-cd-on-the-current-engine)).
   - The same alert appears on our desktop host with 7.5.3 on ROM 1.6 (`compat-assets/probes-os9/runs/shot-1.6.png`).
   - Users report it for 9.1 ("DSError(102)", WinWorld, 2012) and for 9.2.2 (E-Maculation `t=11454`).
   - Blue's bring-up records 9.1 refusing the 1.x file with that text, and needing the ROM file from its own CD, 6.1,
     whose Multiprocessing Services "want a NanoKernel 2 underneath" (`docs/bring-up.md:169-188`).
-  - No ROM file's 68k code contains `moveq #102,d0` followed by `_SysError`, so the check is in the System. `boot` 3
-    is where SheepShaver's own `vers` check calls the same `SysError` (`rsrc_patches.cpp:172-177`).
+  - No ROM file's 68k code contains `moveq #102,d0` followed by `_SysError`: the 102 comes from the ROM's `SysError`
+    handler, which shows 98 and 99 as 102. 9.1's `boot` 3 raises 99, `dsBadPatch`.
 - **The version 2 kernel lays out its data differently.** Of about 250 fields the kernel reads relative to `r1` (its
   data page), 141 are common to v1.02 and v2.28. Version 2 no longer reads two of the fields SheepShaver writes:
   `0xb98` (the OpenPIC base) and `0xc24` (the RAM size).
@@ -93,6 +102,94 @@ ROM 1.6 is the baseline: it is the one SheepShaver accepts, and 71 signatures ar
   (`IntSyscall`, `NanoKernel/NKInterrupts.s:2939-2962` in elliotnunn/powermac-rom). An emulator that runs Apple's
   version 2 must deliver it; one that replaces the kernel never sees it.
 
+## The 9.1 CD on the current engine
+
+Apple's Mac OS 9.1 CD (its "Mac OS ROM" file is 6.1), started on the desktop host with the TNT ROM or New World 1.6,
+2026-11-30. The volume was cloned (APFS) for each test; addresses are offsets in the CD's `boot` 3.
+
+- **Where it stops.** `SysError` 99 at `boot` 3 + `0x424`, from the routine at `+0x7ab2`, which prepares the System's
+  core native libraries through `_CodeFragmentDispatch`: 11 entries of 72 bytes (on an Old World machine the table is
+  at `fp−1008`; flags at `+70`, type at `+64`, ID at `+68`), then calls `MPSecondaryInitializeAPI` in MPLibrary
+  (`+0x79ac`). Any failure becomes 99.
+- **Identity is checked later**, so it is not what stops 9.1 here: `gusd` 1 (the Gestalt machine table), and, for
+  machine type 406 only, `btbl` 0 against the device tree's `compatible`, which SheepShaver's device tree lacks.
+- **Bisection by entries**, with `+0x79ac` replaced by `moveq #0,d0; nop` and entries switched off by zeroing their
+  flags word:
+  - entries 0 to 4 (DebugLib, Math64Lib, BootStdCLib, InterfaceLib `nlib` 51, MPSharedGlobals), in order, pass;
+  - adding entry 5, **MPLibrary** (`nlib` 2), fails;
+  - alone, MPLibrary fails, and so do the three that import it, directly or not: MixedMode (`sfvr` 1) and InterfaceLib
+    (`fovr` 50) import MPLibrary, PrivateInterfaceLib (`fovr` 6) imports MixedMode.
+- **9.1's MPLibrary is a façade on NanoKernel 2.** It holds no `twi` kernel call and 118 `li r0,N; sc` stubs, one per
+  Multiprocessing Services call numbered 0 to 129, with no fallback. Its imports resolve on all three ROMs; what fails
+  is the kernel behind `sc`. Which call fails first was not established on the version 1 kernel.
+- **9.2.2** (Apple's CD image) was not started yet.
+
+## Apple's NanoKernel 2.21 under kpx: the probe
+
+On the user's method: rather than make 9.1 run on a ROM that never ran it, run the ROM that 9.1 ships (6.1, NanoKernel
+2.21) and move SheepShaver's patches onto it. The probe is a clone of the checkout with a tolerant `PatchROM()`, a
+Trampoline-like entry and changes to kpx, 2026-12-01. Design, results and diffs:
+`compat-assets/probes-os9/nk2-loader-design.md`, `nk2-probe/`.
+
+**Result.** NanoKernel 2.21 initialises completely and starts the 68k emulator from the ROM. The 68k Start Manager
+runs, with Mixed Mode, Multiprocessing and VM calls, interrupts and Time Manager ticks, waits 25 s for a `bootpath`,
+starts from the CD and loads `boot` 3. Every MP call made up to there succeeds. It stops at `boot` 3 + `0x424` again,
+but on the first library, **DebugLib, whose init fails with `cfragInitFunctionErr` (−2821)**. DriverServicesLib (ROM
+`nlib` −16401) had already failed the same way in the ROM's start code.
+
+**The entry a Trampoline makes** (pmrom `NanoKernel/NKInit.s:11-40`):
+
+- r3 ConfigInfo, r4 ProcessorInfo (`0x0112`), r5 SystemInfo (`0x0107`), r6 DiagInfo, r7 `'RTAS'`, r8 an RTAS entry,
+  r9 HWInfo (`0x0108`, `'Hnfo'`), MSR `0x1040` (data translation off). **r7 must be `'RTAS'`**: 2.21 copies HWInfo
+  into its data page only on that branch (ROM `+0x3105d4`).
+- **Memory.** Mac RAM is bank 0 at physical 0, logical equal to physical: the kernel builds its page list in bank order
+  and the blue area takes the bottom pages. The kernel's bank is exactly its reserved area, `[0x68FD4000, 0x69200000)`:
+  2.21 adds `0xB001` pages' worth to the HTAB (2.28 `0xC001`), so for 128 MB its data page (KDP) is at `0x68FFE000`,
+  HTABORG `0x69000000`. A larger bank would put pages above `RAMSize` into the logical space.
+- **ConfigInfo** is patched in place: emulator and dispatch table addresses, `PA_RelocatedLowMemInit` 0 (the kernel
+  clears 8 KB there and applies the LowMemInit list), and a page map at ConfigInfo `+0x400`. **Each segment's list of
+  page map entries must end on a whole-segment entry of a non-zero kind** (`0xA00`/`0xA01`), or the walk runs into the
+  next segment and the kernel stops in `SpacePanicIsland`.
+
+**What had to change, in order of the blockers met:**
+
+1. The entry above (without it, a `Thud` with r1 = 0 while the kernel builds its ID index).
+2. kpx read SDR1 as `0xDEAD001F`: the kernel wrote its page table into device space (524 309 stray accesses). kpx now
+   keeps SDR1, the segment registers, SPRGs and MSR, and delivers `rfi`, `sc` and `tw` through the ROM's vector table.
+3. The page map terminator (above).
+4. **SheepShaver's patch of the KernelTrapTable** redirects the emulator's kernel calls (ReturnFromException,
+   RunAlternateContext, VMDispatch, MPDispatch...) into version 1 glue. Skipped on version 2.
+5. **SheepShaver's drivers overwrote the ROM's header**: 6.1 has no `DRVR` 4 nor `PCFloppy` `ndrv`, so `sony_offset`
+   was 0. The probe hosts them in another `ndrv`.
+6. Version 1 memory-layout 68k patches (BootGlobs, top of memory, boot stack, page size) put the system heap at
+   `0x10000000`. Skipped: version 2's start code builds BootGlobs from SystemInfo.
+7. **No MMU, so no page table is ever filled**, and the kernel's address translation refused RunAlternateContext's
+   context block. `PagingL2PWithoutBATs` (ROM `+0x314FBC`) answers by identity. This is the only kernel routine the
+   probe replaces.
+8. **A moved signature corrupted 68k code**: `tm_task`'s pattern is found 0x250 bytes into the ROM and its fixed
+   offset wrote over a `bsr.l` displacement. A tolerant search is unsafe for any patch that writes at an offset from
+   its signature; the other moved ones are not reviewed.
+9. `_InsTime` and the other Time Manager traps are empty in ROM 6.1's trap table (TimeManagerLib is a parcel): given
+   SheepShaver's existing stubs.
+10. The blue task idled forever in `MPDelayUntilSys`: the decrementer and external interrupts are now delivered, the
+    latter through 2.21's New World handler (kind 6), level-triggered and checked when `rfi`/`mtmsr` enable them,
+    because the idle task dozes inside PowerDispatch.
+11. `_PowerDispatch` is empty too (the Power Manager is a parcel): a stub answers 0.
+12. **Open: the parcels.** ROM 1.6 holds MotherBoardHAL in its image (`nlib` −16408); 6.1 does not. The Trampoline
+    prepares the "AAPL,CodePrepare" libraries (MotherBoardHAL, TimeManagerLib, NVRAMServicesLib, RTCServicesLib, in
+    "AAPL,prepare_order"), registers the "AAPL,CodeRegister" ones (NativePowerMgrLib, EtherPrintfLib, StartLib) and
+    publishes `prop` parcels per device (cuda, pmu, nvram, mac-io...). SheepShaver's `decode_parcels` keeps only the
+    `rom ` parcel. That DriverServicesLib looks MotherBoardHAL up by name is not verified.
+
+**Not done:** video (the screen is a RAM buffer, screenshots are black); translations other than identity (MP areas
+mapped onto free pages); FP and AltiVec unavailable exceptions; a real OpenPIC (the interrupt level is always 1);
+run-to-run timing moves the failure point.
+
+**Next:** publish the parcels as a Trampoline would, in a flattened device tree at HWInfo's `DeviceTreeBase`, with
+`/chosen`'s `bootpath`, an `nvram` node and an RTC; check DriverServicesLib's init and `boot` 3's library step; then
+replace the Time Manager and PowerDispatch stubs with TimeManagerLib and NativePowerMgrLib, and review the remaining
+moved or missing 68k signatures one by one.
+
 ## The MMU question
 
 | Who | NanoKernel | Guest MMU | 9.1–9.2.2 |
@@ -102,6 +199,7 @@ ROM 1.6 is the baseline: it is the one SheepShaver accepts, and 71 signatures ar
 | Mac-on-Linux | Apple's | virtualised (SDR1, BATs, hash table writes intercepted) | yes |
 | QEMU, DingusPPC | Apple's, from firmware | emulated | yes; Infinite Mac starts 9.1 and 9.2.2 on DingusPPC |
 | SheepShaver | Apple's version 1, patched | none, V = P | no |
+| Okapia's probe (2026-12-01) | Apple's 2.21 from ROM 6.1, one routine replaced | none, V = P | 9.1 to `boot` 3 |
 
 - **Classic, from Apple's source** (xnu-792):
   - **Setup.** `enable_bluebox` (`osfmk/ppc/PseudoKernel.c:219`), reached through PowerPC calls `0x6005` to `0x6007`
@@ -226,7 +324,10 @@ Blue's bring-up of 9.0 names three causes of a slow or failing startup that are 
 - **With a version 2 interface of our own**, vector registers, VRSAVE and VSCR must be saved with each task's state.
   Blue saves GPRs, FPRs, CR, LR, CTR, XER, FPSCR and PC only, and Classic left it to Mach's save areas.
 
-## Routes (none chosen)
+## Routes
+
+None is decided for the engine. The probe follows the second, the user's method of 2026-12-01: patch a ROM that ran
+9.1 rather than make 9.1 run on one that never did.
 
 1. **Service the NanoKernel 2 interface natively in the PowerPC engine, as Classic and Blue do.** kpx keeps running
    Apple's code, with AltiVec. The work is the following, each item documented by Blue's notes and NanoKernel 2's
@@ -241,8 +342,13 @@ Blue's bring-up of 9.0 names three causes of a slow or failing startup that are 
    - write the 15 lost signatures, or replace the patches that the native kernel makes unnecessary.
 
    For 8.6 to 9.0.4, reporting a version 2.28 with empty MP fields replaces the `krnl` patch.
-2. **Run Apple's version 2 for real.** This takes an MMU in kpx (hash table, BATs, segments), the `sc −3` above and the
-   hardware its kernel expects. It is costly on a Pi, and the translator would have to carry a TLB.
+2. **Run Apple's version 2, from the ROM file the System ships, on SheepShaver's V = P model.** The probe shows it
+   needs no MMU: a Trampoline's entry records, SDR1/segment/SPRG state in kpx, the decrementer and interrupts, one
+   translation routine answered by identity, and SheepShaver's patches moved or dropped. It keeps Apple's
+   Multiprocessing Services and AltiVec save code. Still to do: the Trampoline's parcels and device tree, the `sc −3`
+   above for 9.2.1 and later, translations other than identity, and the review of every moved signature.
+   A real MMU in kpx (hash table, BATs, segments) remains possible for virtual memory, but is costly on a Pi, and the
+   translator would have to carry a TLB.
 3. **Another engine** (DingusPPC, or Blue ported): a third CPU core, contrary to the shape of the project. Blue's code is
    AGPL-3.0-only: reading it is fine, copying it is a licensing decision.
 
@@ -266,6 +372,8 @@ Blue's bring-up of 9.0 names three causes of a slow or failing startup that are 
 - Whether Apple's 9.2 and 9.2.2 CDs accept the machine a native kernel would present: Blue used MacOS9Lives' modified
   ROM file.
 - What a version 2 interface costs on a Pi 4.
+- Whether DriverServicesLib and DebugLib fail for want of MotherBoardHAL or of another parcel.
+- Which of SheepShaver's remaining patches, found at a moved address on ROM 6.1, are still right there.
 
 ## References
 

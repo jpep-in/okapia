@@ -266,8 +266,9 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [x] The same from an HFS+ volume: a Mac OS 8.5 install yields its 1.1.2 and the engine takes it (desktop host,
       2026-12-03)
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
-- [ ] Mac OS 9.1 to 9.2.2: a native NanoKernel 2 interface, as Classic and Blue provide
-      ([study](../notes/research/macos9-nanokernel2.md#routes-none-chosen)); no route chosen
+- [ ] Mac OS 9.1 to 9.2.2: the NanoKernel 2 interface, serviced natively as Classic and Blue do, or Apple's own run
+      without an MMU as a probe did up to 9.1's `boot` 3 ([study](../notes/research/macos9-nanokernel2.md#routes));
+      no route chosen
 
 ## Pitfalls
 
@@ -376,6 +377,9 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **2026-11-30** — Study of Mac OS 9.1 to 9.2.2. The 44 New World files were compared with `rom_patches.cpp`, and
   five of them booted. Classic and Blue show that the barrier is the NanoKernel 2 interface, not an MMU
   ([Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md)).
+- **2026-12-01** — 9.1's CD stops on MPLibrary, a bare façade on NanoKernel 2's `sc` calls. A probe outside the tree
+  ran Apple's NanoKernel 2.21 from ROM 6.1 under kpx with no MMU, as far as 9.1's `boot` 3; the Trampoline's parcels
+  are the next blocker ([probe](../notes/research/macos9-nanokernel2.md#apples-nanokernel-221-under-kpx-the-probe)).
 
 ## References
 
