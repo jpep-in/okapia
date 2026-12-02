@@ -80,7 +80,19 @@ uintptr VMBaseDiff;
 // 1.6 GB apart and covering that with one offset would mean reserving 1.6 GB to
 // use 20 KB of it. vm.hpp routes accesses here instead; see the same patch.
 uint8 gZeroPage[0x3000];
-uint8 gKernelData[0x2000];
+// PROBE (NanoKernel 2 loader): one bank for [0x68fc0000, 0x69200000), the v1 Kernel Data included (0x68ffe000)
+uint8 gKernelBank[0x240000];
+uint32 probe_nk2, probe_nk2_ram, probe_nk2_rambase, probe_nk2_rombase;
+uint32 probe_irp_phys = 0x68ffe000;
+// PROBE: the physical page behind the InfoRecord page 0x5fffe000. NK 2.2x from some version on keeps it in the IRP
+// (KDP - 10 pages) and says so in EWA.PA_IRP (KDP - 0x20: 0x68ff4000 under 2.27); 2.21 leaves that word 0 and keeps the
+// InfoRecord in the KDP page. Read at each use: the kernel writes it during its init.
+uint32 probe_irp_page (void)
+{
+    const uint8 *q = &gKernelBank[0x68ffdfe0 - 0x68fc0000];
+    const uint32 irp = (uint32) q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3];
+    return irp - 0x68fc0000 < 0x240000 && (irp & 0xfff) == 0 ? irp : 0x68ffe000;
+}	// PROBE: physical page behind the InfoRecord page 0x5fffe000: KDP under NK 2.21, the IRP (KDP - 10 pages) from 2.27
 
 // And everything outside the block: the Macintosh's device space, which nothing
 // here emulates, and the strays that a host with signals absorbs through
@@ -183,7 +195,7 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     // Low Memory is banked too, and starts cleared. The Mac writes its own
     // globals there; what it never wrote it must not read as leftovers.
     memset (gZeroPage, 0, sizeof gZeroPage);
-    memset (gKernelData, 0, sizeof gKernelData);
+    memset (gKernelBank, 0, sizeof gKernelBank);
     memset (gStrayPage, 0, sizeof gStrayPage);
 
     CLogger::Get ()->Write (FROM, LogNotice,
@@ -277,6 +289,67 @@ bool MacROMLoad (const char *pFileName)
 
     CLogger::Get ()->Write (FROM, LogNotice, "ROM: %s, %u bytes read, decoded to 4 MB",
                             pFileName, (unsigned) nRead);
+
+    // PROBE (cold start): PROBE_KRNL=<file> lays a System 'krnl' 0 resource (NanoKernel 2.x) over the ROM's kernel at
+    // KernelCodeOffset, so an Old World ROM starts NanoKernel 2 through its builtin init with the ROM's own ConfigInfo.
+    if (const char *pKrnl = getenv ("PROBE_KRNL"))
+    {
+        const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
+        FILE *pFile = fopen (pKrnl, "rb");
+        if (!pFile) { fprintf (stderr, "PROBE KRNL: cannot open %s\n", pKrnl); return false; }
+        const size_t nSize = fread (ROMBaseHost + nKernel, 1, 0x400000 - nKernel, pFile);
+        fclose (pFile);
+        fprintf (stderr, "PROBE KRNL: %s, %u bytes over the ROM kernel at ROM+0x%x (ROM's KernelCodeSize %x)\n", pKrnl,
+                 (unsigned) nSize, nKernel, ntohl (*(uint32 *) (ROMBaseHost + 0x30d050)));
+    }
+
+    // PROBE: a NanoKernel 2 (a branch at KernelCodeOffset, version 2.xx after it) gets the Trampoline-like entry,
+    // which needs Mac OS RAM at logical = physical 0 before anything writes low memory (InitAll does).
+    {
+        const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
+        const uint32 nBranch = ntohl (*(uint32 *) (ROMBaseHost + nKernel));
+        const uint32 nVersion = ntohs (*(uint16 *) (ROMBaseHost + nKernel + 4));
+        if ((nBranch >> 26) == 18 && (nVersion >> 8) == 2)
+        {
+            fprintf (stderr, "PROBE NanoKernel %x.%02x at ROM+0x%x: Trampoline-like entry, RAM %u MB at logical 0\n",
+                     nVersion >> 8, nVersion & 0xff, nKernel, (unsigned) (RAMSize >> 20));
+            if (RAMSize != 0x08000000)
+            {
+                fprintf (stderr, "PROBE the kernel bank arithmetic is for 128 MB exactly (ramsize 134217728)\n");
+                return false;
+            }
+            probe_nk2 = nVersion;
+            probe_nk2_rambase = RAMBase;
+            probe_nk2_rombase = ROMBase;
+            probe_nk2_ram = RAMSize;
+            RAMBase = 0;    // the Mac sees its RAM at logical 0 (RAMBaseHost unchanged)
+            memset (RAMBaseHost, 0, 0x3000);
+            // PROBE+JIT (measurement): ROM 6.1's Start Manager waits the full startup-disk timeout
+            // (_GetTimeOut, 25 s when PRAM gives none) on every boot of this route, for a default
+            // device that never answers: the PRAM it asks through _InternalWait is not SheepShaver's
+            // XPRAM here. PROBE_NO_POLLWAIT skips both waits: WaitForPollDrive (68k ROM+0x38E0) as
+            // PRAM's "dynamic wait disabled" bit would (bne.w -> bra.w), and the search loop's.
+            if (getenv ("PROBE_NO_POLLWAIT"))
+            {
+                uint8 *p = ROMBaseHost + 0x38ee;
+                if (p[0] == 0x66 && p[1] == 0x00 && p[2] == 0x00 && p[3] == 0x60)
+                {
+                    p[0] = 0x60;
+                    fprintf (stderr, "PROBE NO_POLLWAIT: WaitForPollDrive returns at once (ROM+0x38ee bne.w -> bra.w)\n");
+                }
+                else
+                    fprintf (stderr, "PROBE NO_POLLWAIT: ROM+0x38ee is %02x%02x %02x%02x, not patched\n", p[0], p[1], p[2], p[3]);
+                // The startup search's own wait for the default device (ROM+0x3660): the same timeout, then
+                // any device (d7 = 1). Taken at once: bne.s -> bra.s.
+                uint8 *q = ROMBaseHost + 0x3662;
+                if (q[0] == 0x66 && q[1] == 0x24 && q[-2] == 0x2e && q[-1] == 0x07)
+                {
+                    q[0] = 0x60;
+                    fprintf (stderr, "PROBE NO_POLLWAIT: the startup search takes any device at once (ROM+0x3662 bne.s -> bra.s)\n");
+                }
+            }
+        }
+    }
     return true;
 }
 

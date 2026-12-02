@@ -23,6 +23,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "xpram.h"
 
@@ -70,6 +71,14 @@ void LoadXPRAM (const char *vmdir)
     if (nRead == XPRAM_SIZE)
     {
         memcpy (XPRAM, Buffer, XPRAM_SIZE);
+        // PROBE (NanoKernel 2 route, 9.2.2): the display mode Mac OS saves in PRAM ($80-$8A, at 0x1380 in SheepShaver's
+        // 8 KB NVRAM) makes 9.2.2 open the screen in it at the next start, and that start stops before the Finder
+        // (Ticks frozen). Forgetting it starts at 640x480 and lets the Finder switch, as on the first start.
+        if (XPRAM_SIZE >= 0x1400 && getenv ("PROBE_XPRAM_NOVIDEO") != 0)
+        {
+            memset (XPRAM + 0x1380, 0, 0x0b);
+            fprintf (stderr, "PROBE XPRAM: the saved display mode ($80-$8A) forgotten\n");
+        }
     }
 
     if (nRead != XPRAM_SIZE)

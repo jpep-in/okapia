@@ -57,6 +57,8 @@ static unsigned s_nAsked;
 static unsigned s_nAnswered;
 static unsigned s_nEmpty;
 static unsigned s_nStalls;
+static unsigned s_nLoudBlocks;  // PROBE: blocks with a non-zero sample
+static int      s_nPeak;        // PROBE: the largest sample magnitude written
 
 // "discard": no device at all. Blocks are pulled at the pace a device would
 // take them and thrown away, which is the only way to exercise the Macintosh's
@@ -73,6 +75,7 @@ static unsigned FramesWaiting (void)
     return s_pSound != 0 ? s_pSound->GetQueueFramesAvail () : s_nDiscardQueued;
 }
 
+unsigned AudioProbeWaiting (void);	// PROBE (sound model): the frames the host still holds, ~0u without a device
 static unsigned FramesHeld (void)
 {
     return s_pSound != 0 ? s_pSound->GetQueueSizeFrames () : QUEUE_FRAMES;
@@ -266,6 +269,18 @@ void AudioInterrupt (void)
         }
     }
 
+    // PROBE: proof that what reaches the device is not silence (headless runs have no ear).
+    {
+        int nPeak = 0;
+        for (uint32 i = 0; i < nFrames * 2; i++)
+        {
+            const int v = s_Block[i] < 0 ? -s_Block[i] : s_Block[i];
+            if (v > nPeak) nPeak = v;
+        }
+        if (nPeak != 0) s_nLoudBlocks++;
+        if (nPeak > s_nPeak) s_nPeak = nPeak;
+    }
+
     int nWritten = s_pSound->Write (s_Block, nFrames * 2 * sizeof (int16));
     if (nWritten < (int) (nFrames * 2 * sizeof (int16)))
     {
@@ -281,6 +296,36 @@ void AudioInterrupt (void)
                                 "The sound device stopped taking samples; the "
                                 "Macintosh's are dropped so that it does not wait "
                                 "(%u times)", s_nStalls);
+    }
+}
+
+// PROBE+JIT: from system6 (679dfd4), for the NK2 probe's Burgundy model (probe_of.cpp)
+/*
+ *  Frames a model of the old Macintoshes' sound hardware made (patches/macemu,
+ *  asc.cpp), 44.1 kHz 16-bit stereo, from the emulation's context. What does not
+ *  fit the device's queue is dropped, as AudioInterrupt() drops it.
+ */
+
+void AudioWriteFrames (const int16 *pFrames, unsigned nFrames)
+{
+    if (!s_bOpen || s_bDiscard || s_pSound == 0 || nFrames == 0)
+    {
+        return;
+    }
+    static int16 s_Out[4096 * 2];
+    while (nFrames > 0)
+    {
+        const unsigned n = nFrames < 4096 ? nFrames : 4096;
+        for (unsigned i = 0; i < n * 2; i++)
+        {
+            s_Out[i] = (int16) (((int32) pFrames[i] * (int32) s_nGain[i & 1]) >> 16);
+        }
+        if (s_pSound->Write (s_Out, n * 2 * sizeof (int16)) < (int) (n * 2 * sizeof (int16)))
+        {
+            s_nUnderruns++;
+        }
+        pFrames += n * 2;
+        nFrames -= n;
     }
 }
 
@@ -351,6 +396,12 @@ void AudioPump (void)
     TriggerInterrupt ();
 }
 
+// Fast start (guest_clock.cpp): whether the Macintosh is playing a sound now
+bool AudioPlaying (void)
+{
+    return s_bOpen && AudioStatus.num_sources != 0;
+}
+
 void AudioReport (unsigned nSeconds)
 {
     (void) nSeconds;
@@ -362,9 +413,9 @@ void AudioReport (unsigned nSeconds)
     s_nSaidAsked = s_nAsked;
     CLogger::Get ()->Write (FROM, LogNotice,
                             "sound: %u sources, %u asked, %u answered (%u empty), "
-                            "%u blocks, %u short writes, %u stalls, queue %u of %u frames",
+                            "%u blocks (%u not silent, peak %d), %u short writes, %u stalls, queue %u of %u frames",
                             AudioStatus.num_sources, s_nAsked, s_nAnswered, s_nEmpty,
-                            s_nBlocks, s_nUnderruns, s_nStalls, FramesWaiting (),
+                            s_nBlocks, s_nLoudBlocks, s_nPeak, s_nUnderruns, s_nStalls, FramesWaiting (),
                             FramesHeld ());
 }
 
@@ -461,3 +512,9 @@ void audio_set_main_mute (bool mute)         { s_bMainMute = mute; UpdateGain ()
 void audio_set_main_volume (uint32 vol)      { s_nMainVolume = vol; UpdateGain (); }
 void audio_set_speaker_mute (bool mute)      { s_bSpeakerMute = mute; UpdateGain (); }
 void audio_set_speaker_volume (uint32 vol)   { s_nSpeakerVolume = vol; UpdateGain (); }
+
+// PROBE (sound model): what the host output still holds, to see silence inserted when it runs dry
+unsigned AudioProbeWaiting (void)
+{
+    return (s_bOpen && !s_bDiscard && s_pSound != 0) ? FramesWaiting () : ~0u;
+}
