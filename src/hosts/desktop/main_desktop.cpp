@@ -22,6 +22,10 @@
 //                           {home} {end} {pageup} {pagedown} {cmd-X}
 //   --click X,Y,MS          press and release the button at X,Y (menu points)
 //   --resize W,H,MS         the welcome window W x H points at MS, as a mouse would
+//   --mac-move DX,DY,MS     from MS, move the Mac's mouse by DX,DY, one point
+//                           every 20 ms: slower than any Mouse setting's
+//                           acceleration, so that a test can aim at a menu
+//   --mac-button 1|0,MS     press (1) or release (0) the Mac's mouse button
 //   --screenshot FILE       a PNG of the screen when the run ends
 //   --screenshot-at MS      and another at MS, FILE with -MS before .png
 //   --datetime "YYYY-MM-DD HH:MM:SS"   the clock, fixed
@@ -81,7 +85,9 @@ enum TStepKind
 {
     StepKeys,
     StepClick,
-    StepResize, StepScreenshot
+    StepResize, StepScreenshot,
+    StepMacMove,
+    StepMacButton
 };
 
 struct TStep
@@ -95,6 +101,10 @@ struct TStep
 
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
+static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
+static int      s_nFastX, s_nFastY;       // PROBE: what --mac-fast has still to go, 8 counts a step (to reach an edge)
+static Uint64   s_nGlideMs;
+static unsigned s_nMacButtons;
 static char     s_Screenshot[1024];
 static Uint64   s_nDeadlineMs;
 static bool     s_bFixedTime;
@@ -188,7 +198,15 @@ static void TypeSequence (const char *p)
                 break;
             }
             const size_t nLen = (size_t) (pEnd - p - 1);
-            if (nLen == 5 && strncmp (p + 1, "cmd-", 4) == 0)
+            if (nLen == 8 && strncmp (p + 1, "optcmd-", 7) == 0)	// PROBE: Option-Command and a letter
+            {
+                DesktopPressUsage (0, ModCommand | ModOption, (unsigned char) p[8]);
+            }
+            else if (nLen > 8 && strncmp (p + 1, "optcmd-", 7) == 0 && UsageNamed (p + 8, nLen - 7))	// PROBE: {optcmd-escape}
+            {
+                DesktopPressUsage (UsageNamed (p + 8, nLen - 7), ModCommand | ModOption, 0);
+            }
+            else if (nLen == 5 && strncmp (p + 1, "cmd-", 4) == 0)
             {
                 // Command and a letter: the shortcut, as the window gets it.
                 DesktopPressUsage (0, ModCommand, (unsigned char) p[5]);
@@ -250,7 +268,38 @@ void DesktopScriptStep (void)
         case StepScreenshot:
             ScreenshotNamed (p->nAtMs);
             break;
+
+        case StepMacMove:
+            HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d%s", p->nX, p->nY, p->Text[0] == 'F' ? " (fast)" : "");
+            if (p->Text[0] == 'F') { s_nFastX += p->nX; s_nFastY += p->nY; break; }
+            s_nGlideX += p->nX;
+            s_nGlideY += p->nY;
+            break;
+
+        case StepMacButton:
+            HostLog (FROM, HostLogNotice, "Script: Mac button %s", p->nX ? "down" : "up");
+            s_nMacButtons = p->nX ? 1 : 0;
+            DesktopMacMouse (s_nMacButtons, 0, 0);
+            break;
         }
+    }
+    if ((s_nFastX != 0 || s_nFastY != 0) && nNow >= s_nGlideMs + 20)	// PROBE: --mac-fast first
+    {
+        const int nX = s_nFastX > 8 ? 8 : (s_nFastX < -8 ? -8 : s_nFastX);
+        const int nY = s_nFastY > 8 ? 8 : (s_nFastY < -8 ? -8 : s_nFastY);
+        s_nFastX -= nX;
+        s_nFastY -= nY;
+        s_nGlideMs = nNow;
+        DesktopMacMouse (s_nMacButtons, nX, nY);
+    }
+    else if ((s_nGlideX != 0 || s_nGlideY != 0) && nNow >= s_nGlideMs + 20)
+    {
+        const int nX = (s_nGlideX > 0) - (s_nGlideX < 0);
+        const int nY = (s_nGlideY > 0) - (s_nGlideY < 0);
+        s_nGlideX -= nX;
+        s_nGlideY -= nY;
+        s_nGlideMs = nNow;
+        DesktopMacMouse (s_nMacButtons, nX, nY);
     }
     if (s_nDeadlineMs != 0 && nNow >= s_nDeadlineMs)
     {
@@ -541,8 +590,28 @@ void reboot (void)
     const bool bHeadless = SDL_GetHintBoolean ("OKAPIA_HEADLESS", false);
     // The menu has answered already; the new process starts what it chose.
     setenv ("OKAPIA_MENU_ANSWERED", "1", 1);
-    char *Args[] = { Exe, (char *) (bHeadless ? "--headless" : "--quiet"),
-                     (char *) DesktopRoot (), 0 };
+    char *Args[64] = { Exe, (char *) (bHeadless ? "--headless" : "--quiet") };
+    unsigned nArgs = 2;
+    // PROBE: a test of restarts gives each new process its own script: PROBE_REBOOT_ARGS_<n> for the n-th restart,
+    // words split on spaces, before the folder.
+    {
+        static char Gen[16], Name[32], Words[2048];
+        const int nGen = (getenv ("PROBE_GEN") ? atoi (getenv ("PROBE_GEN")) : 0) + 1;
+        snprintf (Gen, sizeof Gen, "%d", nGen);
+        setenv ("PROBE_GEN", Gen, 1);
+        snprintf (Name, sizeof Name, "PROBE_REBOOT_ARGS_%d", nGen);
+        if (const char *pArgs = getenv (Name))
+        {
+            snprintf (Words, sizeof Words, "%s", pArgs);
+            for (char *w = strtok (Words, " "); w != 0 && nArgs < 62; w = strtok (0, " "))
+            {
+                Args[nArgs++] = w;
+            }
+        }
+        fprintf (stderr, "PROBE reboot: process generation %d, %u extra argument(s)\n", nGen, nArgs - 2);
+    }
+    Args[nArgs++] = (char *) DesktopRoot ();
+    Args[nArgs] = 0;
     execv (Exe, Args);
     _exit (1);
 }
@@ -740,6 +809,7 @@ static void Usage (void)
     fprintf (stderr,
              "usage: okapia [--headless] [--size WxH] [--work-dir DIR] [--option]\n"
              "              [--keys MS,SEQ]... [--click X,Y,MS]... [--resize W,H,MS]... [--screenshot FILE]\n"
+             "              [--mac-move DX,DY,MS]... [--mac-button 1|0,MS]...\n"
              "              [--screenshot-at MS]... [--datetime \"YYYY-MM-DD HH:MM:SS\"]\n"
              "              [--seconds N] [--quiet] [--sound-file FILE] [--welcome]\n"
              "              [--pick PATH]... [folder]\n");
@@ -806,6 +876,36 @@ int main (int argc, char **argv)
             TStep *p = NewStep (StepClick, nMs);
             p->nX = x;
             p->nY = y;
+            i++;
+        }
+        else if (strcmp (a, "--mac-move") == 0 && v)
+        {
+            int x, y;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%d,%llu", &x, &y, &nMs) != 3) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacMove, nMs);
+            p->nX = x;
+            p->nY = y;
+            i++;
+        }
+        else if (strcmp (a, "--mac-fast") == 0 && v)	// PROBE: like --mac-move, 8 counts a step, to pin the pointer to an edge
+        {
+            int x, y;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%d,%llu", &x, &y, &nMs) != 3) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacMove, nMs);
+            p->nX = x;
+            p->nY = y;
+            p->Text[0] = 'F';
+            i++;
+        }
+        else if (strcmp (a, "--mac-button") == 0 && v)
+        {
+            int b;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%llu", &b, &nMs) != 2) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacButton, nMs);
+            p->nX = b;
             i++;
         }
         else if (strcmp (a, "--datetime") == 0 && v)
