@@ -232,8 +232,11 @@ static void ProbeLiveGraft (void)
     snprintf (RomCard, sizeof RomCard, "/probe-cache/rom-%016llx.rom", h);
     snprintf (RomHost, sizeof RomHost, "%s/rom-%016llx.rom", Dir, h);
     char DevFile[32]; snprintf (DevFile, sizeof DevFile, "%s", Dev); for (char *c = DevFile; *c; c++) if (*c == ':') *c = '-';
-    snprintf (Products, sizeof Products, "%s/products-%016llx-%s.bin", Dir, h, DevFile);
-    snprintf (Log, sizeof Log, "%s/products-%016llx-%s.log", Dir, h, DevFile);
+    // The products carry the device tree the fake Open Firmware gave the Trampoline: a change to that tree
+    // (probe_of.cpp) bumps PROBE_TREE, or the cards keep starting with the old one.
+    static const unsigned PROBE_TREE = 2;	// 2: the cpu node at 1 GHz (2026-12-03)
+    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-t%u.bin", Dir, h, DevFile, PROBE_TREE);
+    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-t%u.log", Dir, h, DevFile, PROBE_TREE);
     struct stat St;
     if (stat (RomHost, &St) != 0 || (unsigned long) St.st_size != nROM)
     {
