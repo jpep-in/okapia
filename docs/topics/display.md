@@ -175,6 +175,12 @@ be challenged again against the translator ([Decisions](../project/decisions.md#
   frame erased where the screen was moving; a slow pointer then waited its turn in the eighths rotation, up to
   133 ms at random — reported by eye and present in no measurement. See the
   [pointer note](../notes/dev/2026-09-08-stuttering-pointer.md).
+- **A wrong picture at one depth is not necessarily the compositor's.** Mac OS 9.2.2's highlighted menu items
+  came out half black at 32 bpp and right at 16 and 8, which reads as a compositor fault. A per-frame check that
+  every tile whose shadow equals the guest's buffer also shows that buffer's conversion found nothing: the Mac
+  had drawn those pixels itself, through an AltiVec form the interpreter got wrong
+  ([PowerPC engine](engine-powerpc.md#pitfalls), `0045`). Check the guest's buffer before suspecting the tiles;
+  turning off `gfxaccel` is the other quick split (2026-12-03).
 - **The blitters count source bytes, not pixels** — invisible above 8 bits, broken below.
 - **`DEPTH` is compiled into `libcircle.a`**: an indexed mode needs our own `CBcmFrameBuffer`, not `CScreenDevice`.
 - **QEMU accepts modes a Pi refuses** (`raspi3b` takes 8 bpp with a palette that a Pi 5 refuses) and has no EDID;
