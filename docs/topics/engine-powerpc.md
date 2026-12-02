@@ -277,6 +277,15 @@ setting from `SPVolCtl` — see [Input](input.md).
   a board FZ set by chance would flush every denormal to zero (`hal_circle.cpp` now writes FPCR at boot). The
   translator's FPR cache in `d16`–`d31` also relies on Circle saving q0–q31 on IRQ, which `sysconfig.h` turns on
   for GCC 12 and later (2026-11-29).
+- **kpx's AltiVec routines wrote `vD` while still reading it as a source.** `execute_vector_merge`
+  (`ppc-execute.cpp:1642` before the patch), the packs, unpack-high, `vsldoi`/`vslo`/`vsro` and `vperm` (`:1906`) took `vD` by
+  reference and filled it element by element, so `vmrghb v17,v0,v17` read element 1 after writing it. Mac OS 9.2.2
+  unpacks its text colour that way in its anti-aliased text blender (AltiVec code in RAM, 32 bpp only,
+  `0x37de54` in a 2026-12-02 boot): every partly covered pixel of white text on a highlight came out blended toward black, as
+  if the colour were black; full-coverage pixels, stored with `stw`, stayed white. Black text on grey hid it. 7.6.1
+  and 8.6 never take a vector path (no Gestalt `ppcf`), which is why nothing showed it before 9.x. The
+  translator sends AltiVec to the interpreter, so it had the bug too. Fixed by `0045` (each result built in a
+  local register); `jit-test/vectors/altivec.txt` (2026-12-03).
 - **`ExitAll()` hangs after `exit_emul_ppc()`** — see [Startup and shutdown](startup-and-shutdown.md).
 - **A symbol the PowerPC half references cannot be defined in the shared half** — see
   [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).

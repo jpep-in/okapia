@@ -320,12 +320,19 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # and a CPU made after one that rounded toward zero must round to nearest (0033).
 # On an AArch64 host a third build runs the PowerPC translator (0027): compare.py
 # holds it to the plain loop on every vector and to testppc's two digests.
+# vectors/altivec.txt (0045) must also give every expected answer, in each build:
+# AltiVec forms whose destination is a source, once wrong in all of them alike,
+# which a comparison between builds cannot see.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
 PPC_INT_DIGEST := a9d5c9fb92f6f474
 PPC_FP_DIGEST := 1ad8afdacf860dab
 check-ppc:
 	@$(MAKE) --no-print-directory -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test
 	cd $(PPC_JIT_TEST) && python3 -I compare.py --bin $(CURDIR)/ppc-jit-test
+	@for b in testppc testppc-nocache testppc-jit; do \
+	   [ -x ppc-jit-test/$$b ] || continue; \
+	   n=$$(cd $(PPC_JIT_TEST) && $(CURDIR)/ppc-jit-test/$$b --file vectors/altivec.txt 2>/dev/null | grep -c EXPECT-FAIL); \
+	   echo "check-ppc: AltiVec with vD a source, $$b: $$n wrong"; [ "$$n" = 0 ] || exit 1; done
 	@a=$$(ppc-jit-test/testppc --stream int 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
 	 b=$$(ppc-jit-test/testppc-nocache --stream int 1 2000 2>/dev/null | grep -o 'digest=[0-9a-f]*'); \
 	 echo "check-ppc: integer stream $$a (pinned $(PPC_INT_DIGEST)), plain loop $$b"; \
