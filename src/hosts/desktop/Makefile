@@ -96,7 +96,7 @@ PLATFORM_SRCS = $(addprefix $(CIRCLE)/,audio_okapia.cpp card_okapia.cpp ether_ok
                 cpu_ticks_okapia.cpp emul_op_hook_okapia.cpp extfs_sync_okapia.cpp \
                 hfs_volume_okapia.cpp input_okapia.cpp main_okapia.cpp \
                 mac_encoding_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
-                rom_chime.cpp tick_okapia.cpp \
+                rom_chime.cpp tick_okapia.cpp guest_clock.cpp \
                 timer_okapia.cpp user_strings_okapia.cpp video_okapia.cpp \
                 video_shared_okapia.cpp video_sizes_okapia.cpp xpram_okapia.cpp)
 KERNEL_SRCS   = $(KERNEL)/kernel.cpp $(KERNEL)/okapia_main.cpp
@@ -202,7 +202,7 @@ PPC_DUMMY = $(filter-out $(SS)/dummy/audio_dummy.cpp $(SS)/dummy/ether_dummy.cpp
                          $(SS)/dummy/xpram_dummy.cpp,$(wildcard $(SS)/dummy/*.cpp))
 PPC_PLAT  = $(addprefix $(CIRCLE)/,compositor_okapia.cpp video_shared_okapia.cpp \
             video_sizes_okapia.cpp prefs_okapia.cpp xpram_okapia.cpp timer_okapia.cpp \
-            tick_okapia.cpp input_okapia.cpp audio_okapia.cpp user_strings_okapia.cpp \
+            tick_okapia.cpp guest_clock.cpp input_okapia.cpp audio_okapia.cpp user_strings_okapia.cpp \
             extfs_sync_okapia.cpp hfs_volume_okapia.cpp card_okapia.cpp \
             mac_encoding_okapia.cpp ether_okapia.cpp) \
             $(SS)/CrossPlatform/video_blit.cpp

@@ -156,6 +156,8 @@ typedef void TBoardTickHandler (void);
 // falls back on Circle's periodic handler. A second call only swaps the
 // handler; the timer and its interrupt are taken once for the life of the board.
 bool BoardFineTick (unsigned nPeriodUsec, TBoardTickHandler *pHandler);
+// Fast start (guest_clock.cpp, experimental): the desktop divides the tick's period; not done here yet
+void BoardTickSpeed (unsigned nSpeed);
 
 /*
  *  What the ARM is actually running at

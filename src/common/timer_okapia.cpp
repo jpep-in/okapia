@@ -16,6 +16,7 @@
 
 #include "sysdeps.h"
 #include "okapia_circle.h"
+#include "guest_clock.h"
 
 #include "macos_util.h"
 #include "timer.h"
@@ -56,7 +57,7 @@ uint32 TimerDateTime (void)
 
 void Microseconds (uint32 &hi, uint32 &lo)
 {
-    u64 nTicks = CTimer::GetClockTicks64 ();
+    u64 nTicks = GuestClockUsec ();     // the guest's (guest_clock.cpp): fast start runs it faster
     hi = (uint32) (nTicks >> 32);
     lo = (uint32) nTicks;
 }
@@ -68,7 +69,7 @@ void Microseconds (uint32 &hi, uint32 &lo)
 
 void timer_current_time (tm_time_t &t)
 {
-    u64 nMicros = CTimer::GetClockTicks64 ();
+    u64 nMicros = GuestClockUsec ();
     t.tv_sec  = (time_t) (nMicros / 1000000);
     t.tv_nsec = (long) ((nMicros % 1000000) * 1000);
 }

@@ -23,6 +23,7 @@
 #include "okapia_circle.h"
 #include "hal_circle.h"
 #include "clock_okapia.h"
+#include "guest_clock.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -261,6 +262,7 @@ void TickFromEngine (void)
 void TickInit (void)
 {
     ClockMacStart ();
+    GuestClockStart ();     // fast start, when asked for (guest_clock.cpp)
     s_nAccumulator = 0;
     s_nTickCounter = 0;
     s_bRunning = false;
