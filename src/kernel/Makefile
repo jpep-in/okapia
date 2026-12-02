@@ -235,7 +235,7 @@ else
 PLATFORM_SRCS = $(COMMON)/compositor_okapia.cpp $(COMMON)/video_shared_okapia.cpp \
                 $(COMMON)/video_sizes_okapia.cpp \
                 $(COMMON)/prefs_okapia.cpp $(COMMON)/xpram_okapia.cpp \
-                $(COMMON)/timer_okapia.cpp $(COMMON)/tick_okapia.cpp \
+                $(COMMON)/timer_okapia.cpp $(COMMON)/tick_okapia.cpp $(COMMON)/guest_clock.cpp \
                 $(COMMON)/input_okapia.cpp $(COMMON)/audio_okapia.cpp \
                 $(COMMON)/user_strings_okapia.cpp $(COMMON)/extfs_sync_okapia.cpp \
                 $(COMMON)/hfs_volume_okapia.cpp $(COMMON)/card_okapia.cpp \

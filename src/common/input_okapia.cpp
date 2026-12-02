@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "okapia_circle.h"
+#include "guest_clock.h"
 #include "okapia_card.h"
 #include <circle/usb/usbkeyboard.h>
 #include <circle/input/mouse.h>
@@ -468,6 +469,10 @@ static int Advance (int nDelta, int *pCarry, unsigned nElapsedUsec, int nTrackin
 static void MouseStatusHandler (unsigned nButtons, int nDeltaX,
                                 int nDeltaY, int nWheelMove)
 {
+#ifdef SHEEPSHAVER
+    if (getenv ("PROBE_INPUTLOG")) { static unsigned n; if (n++ < 10 || !(n % 50)) fprintf (stderr, "PROBE INPUT mouse handler %u %d,%d -> %d,%d\n", nButtons, nDeltaX, nDeltaY, s_nMouseX, s_nMouseY); }
+#endif
+
     (void) nWheelMove;
 
     if (nDeltaX != 0 || nDeltaY != 0)
@@ -770,6 +775,9 @@ void TellMacTheMouseResolution (void)
 void InputDrain (void)
 {
     s_nDrains++;
+#ifdef SHEEPSHAVER
+    if (getenv ("PROBE_INPUTLOG") && (s_nDrains % 20000) == 1) fprintf (stderr, "PROBE INPUT drain %u (%p) queue r%u w%u posted %d\n", s_nDrains, (void *) &s_nDrains, s_nQueueRead, s_nQueueWrite, s_bPostedMove);
+#endif
     ReadMouseSettings ();
 
     // Every one of these six calls raises INTFLAG_ADB and triggers the
@@ -781,9 +789,9 @@ void InputDrain (void)
 
         switch (Event.nKind)
         {
-        case InputKeyDown:      ADBKeyDown (Event.nCode);   break;
+        case InputKeyDown:      GuestClockInput ("a key"); ADBKeyDown (Event.nCode);   break;
         case InputKeyUp:        ADBKeyUp (Event.nCode);     break;
-        case InputButtonDown:   ADBMouseDown (Event.nCode); break;
+        case InputButtonDown:   GuestClockInput ("the mouse button"); ADBMouseDown (Event.nCode); break;
         case InputButtonUp:     ADBMouseUp (Event.nCode);   break;
         }
 
@@ -796,6 +804,7 @@ void InputDrain (void)
     {
         ADBMouseMoved (s_nPostedX, s_nPostedY);
         s_nMotionDrains++;
+        if (getenv ("PROBE_INPUTLOG") && s_nMotionDrains < 20) fprintf (stderr, "PROBE INPUT move %d,%d (drain %u)\n", s_nPostedX, s_nPostedY, s_nDrains);
     }
 #else
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);

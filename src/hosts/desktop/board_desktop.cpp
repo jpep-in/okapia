@@ -213,13 +213,19 @@ bool COkapiaBoard::StartUSB (void)       { return true; }  // the window is the 
 // is re-armed: a late tick is dropped, never repaid (architecture.md, Timing).
 static TBoardTickHandler *s_pTick;
 static unsigned           s_nTickPeriod;
+static volatile unsigned  s_nTickSpeed = 1;    // fast start (guest_clock.cpp): the period is divided by it
+
+void BoardTickSpeed (unsigned nSpeed)
+{
+    s_nTickSpeed = nSpeed != 0 ? nSpeed : 1;
+}
 
 static void *TickThread (void *)
 {
     Uint64 nNext = SDL_GetTicksNS ();
     for (;;)
     {
-        nNext += (Uint64) s_nTickPeriod * 1000;
+        nNext += (Uint64) s_nTickPeriod * 1000 / s_nTickSpeed;
         const Uint64 nNow = SDL_GetTicksNS ();
         if (nNext > nNow)
         {

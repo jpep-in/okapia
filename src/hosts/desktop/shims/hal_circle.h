@@ -33,6 +33,8 @@ COkapiaBoard &OkapiaBoard (void);
 
 typedef void TBoardTickHandler (void);
 bool BoardFineTick (unsigned nPeriodUsec, TBoardTickHandler *pHandler);
+// Fast start (guest_clock.cpp): the tick's period is divided by this while guest time runs faster
+void BoardTickSpeed (unsigned nSpeed);
 void BoardWatchClock (bool bReport);
 void BoardLogFlush (void);
 void BoardOutputShows (unsigned nX, unsigned nY, unsigned nWidth, unsigned nHeight,

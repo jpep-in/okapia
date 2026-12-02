@@ -623,6 +623,19 @@ bool BoardFineTick (unsigned, TBoardTickHandler *)
 
 #endif
 
+// Fast start (guest_clock.cpp, experimental, desktop only so far): the tick's
+// period is not divided here yet, so it says so once rather than run slow ticks
+// against a fast clock in silence
+void BoardTickSpeed (unsigned nSpeed)
+{
+    static bool s_bSaid;
+    if (nSpeed > 1 && !s_bSaid)
+    {
+        s_bSaid = true;
+        CLogger::Get ()->Write ("okapia-board", LogWarning, "Fast start: this board keeps the 60 Hz at its own pace");
+    }
+}
+
 COkapiaBoard &OkapiaBoard (void)
 {
     // Function-local, so it is constructed the first time somebody asks and not

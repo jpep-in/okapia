@@ -22,6 +22,7 @@
 
 #include "sysdeps.h"
 #include "okapia_circle.h"
+#include "guest_clock.h"
 #include "hal_circle.h"
 
 #include "cpu_emulation.h"
@@ -203,7 +204,7 @@ static void Recalibrate (void)
             // what the guest is running, and a quantum that chases every
             // window oscillates instead of settling.
             unsigned nWanted = (unsigned)
-                ((u64) ppc_check_ticks_quantum * TARGET_USEC / nPer);
+                ((u64) ppc_check_ticks_quantum * TARGET_USEC / GuestClockSpeed () / nPer);   // fast start: the seam keeps up with guest time
             nWanted = (ppc_check_ticks_quantum + nWanted) / 2;
             if (nWanted < QUANTUM_MIN) nWanted = QUANTUM_MIN;
             if (nWanted > QUANTUM_MAX) nWanted = QUANTUM_MAX;
@@ -234,6 +235,7 @@ extern uint32 gStrayFirst;
 void powerpc_check_ticks (void)
 {
     s_nVisits++;
+    GuestClockPoll ();      // fast start's end rules (guest_clock.cpp)
 
     if (g_bFlightFrozenAtStray)
     {

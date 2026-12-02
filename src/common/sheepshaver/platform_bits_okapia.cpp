@@ -17,6 +17,7 @@
 #include "sysdeps.h"
 
 #include "okapia_circle.h"
+#include "guest_clock.h"
 
 #include "cpu_emulation.h"
 #include "main.h"
@@ -57,7 +58,7 @@ volatile unsigned g_nTimebaseReads;
 uint64 GetTicks_usec (void)
 {
     g_nTimebaseReads++;
-    return CTimer::GetClockTicks64 () / (CLOCKHZ / 1000000);
+    return GuestClockUsec ();   // the timebase, the decrementer: the guest's time (guest_clock.cpp)
 }
 
 /*
@@ -79,6 +80,7 @@ static bool s_bIdleSeen;
 
 void idle_wait (void)
 {
+    GuestClockIdle ();      // fast start's "the Finder is up and idle" (guest_clock.cpp)
     if (!s_bIdleSeen)
     {
         s_bIdleSeen = true;
