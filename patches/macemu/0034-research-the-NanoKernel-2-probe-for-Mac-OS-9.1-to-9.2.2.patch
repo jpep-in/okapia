@@ -3,8 +3,9 @@ research: the NanoKernel 2 probe for Mac OS 9.1 to 9.2.2
 RESEARCH ONLY: this patch lives on branch nk2-probe and is not meant for
 upstream nor for main. It is the probe's state of 2026-12-02 20:25 (the
 build of compat-assets' cards os922-jit and os922-install), saved whole
-so that it survives; it is to be cut into a reviewable series once the
-route is understood.
+so that it survives, with the two sound fixes of 2026-12-03 (last item
+below); it is to be cut into a reviewable series once the route is
+understood.
 
 What it does, behind PROBE_* environment variables (nothing changes
 without them):
@@ -28,6 +29,14 @@ without them):
   second window for the port's block and a third for the kernel bank,
   cold stores through vm.hpp's writer so that the device models see
   them, probe hooks run by the interpreter, 2^18 translation slots.
+- Sound, 2026-12-03: rom_patches.cpp copies the Trampoline's interrupt
+  group table and sets HWInfo+0xa8 to it (left 0, ROM 8.8's 68k
+  dispatcher read its group byte from low memory 0x13 and 9.2.2 froze
+  at the first sound after the Finder); probe_of.cpp puts 30 ms of
+  silence ahead of each sound DMA RUN in the host queue
+  (PROBE_SND_LEAD_MS; without it, a 7 to 14 ms hole near the start of
+  every 9.1 alert) and dumps ROM and RAM at the first coalesced sound
+  interrupt (PROBE_FREEZE_DUMP=<prefix>).
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
@@ -1168,10 +1177,10 @@ index d17415f..6f95d01 100644
 +}
 diff --git a/SheepShaver/src/kpx_cpu/probe_of.cpp b/SheepShaver/src/kpx_cpu/probe_of.cpp
 new file mode 100644
-index 0000000..e164e66
+index 0000000..4b8fe61
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/probe_of.cpp
-@@ -0,0 +1,985 @@
+@@ -0,0 +1,1003 @@
 +#include <unistd.h>
 +/*
 + *  probe_of.cpp - PROBE: a fake Open Firmware client interface for Apple's Trampoline
@@ -1828,6 +1837,11 @@ index 0000000..e164e66
 +void probe_heathrow_pulse(int irq)
 +{
 +	const uint64 bit = 1ull << irq;
++	if ((hw_pulse & bit) && !probe_heathrow_coalesced) { const char *f = PROBE_GETENV("PROBE_FREEZE_DUMP");	// PROBE: <f>.rom (4 MB image) and <f>.ram, once
++		extern uint32 probe_nk2_rombase, probe_nk2_ram; char n[512];
++		if (f) { snprintf(n, sizeof n, "%s.rom", f); if (FILE *o = fopen(n, "wb")) { fwrite(Mac2HostAddr(probe_nk2_rombase), 1, 0x400000, o); fclose(o); }
++			snprintf(n, sizeof n, "%s.ram", f); if (FILE *o = fopen(n, "wb")) { for (uint32 q = 0; q < probe_nk2_ram; q += 0x1000) fwrite(Mac2HostAddr(q), 1, 0x1000, o); fclose(o); }
++			fprintf(stderr, "PROBE FREEZE dump %s.rom/.ram\n", f); } }
 +	if ((hw_pulse & bit) && probe_heathrow_coalesced++ < 20) fprintf(stderr, "PROBE SND irq %d coalesced: raised again before the dispatcher saw the previous one (Ticks %u)\n", irq, ReadMacInt32(0x16a)); hw_pulse |= bit; hw_levels |= bit; hw_events |= bit; hw_pulse_shown = false; hw_sync();
 +}
 +static void hw_pulse_read(uint32 off)
@@ -1943,7 +1957,20 @@ index 0000000..e164e66
 +	extern unsigned AudioProbeWaiting(void); const unsigned w = AudioProbeWaiting(); if (w == ~0u) return;
 +	if (w < run_qmin) run_qmin = w; if (w == 0) run_qempty++;
 +}
-+static void snd_run_start(void) { extern uint64 GetTicks_usec(void); run_us = GetTicks_usec(); run_insns = probe_insns; run_frames = snd_played; run_under = 0; run_qmin = ~0u; run_qempty = 0; }
++// The host's lead at each output RUN or WAKE. The model hands frames to the host as the host clock lets the DMA move
++// them (snd_service), just in time; the host device pulls whole buffers (SDL3: 1024 frames at 44.1 kHz, 23 ms). With
++// no lead, the first pull after a RUN found less than a buffer and played silence for the rest: one hole of 7 to 14 ms
++// about 14 ms into every 9.1 alert (2026-12-03, --sound-file, "host queue min" 2 to 16 frames). Silence up to
++// PROBE_SND_LEAD_MS (default 30) before the first frame moves the whole sound later by that much instead.
++static void snd_prime(void)
++{
++	static int lead = -1; if (lead < 0) { const char *v = PROBE_GETENV("PROBE_SND_LEAD_MS"); lead = (v ? atoi(v) : 30) * 441 / 10; }
++	extern unsigned AudioProbeWaiting(void); extern void AudioWriteFrames(const int16 *, unsigned);
++	static const int16 zero[512 * 2] = {};
++	const unsigned w = AudioProbeWaiting(); if (w == ~0u) return;
++	for (unsigned n = w < (unsigned)lead ? lead - w : 0; n; ) { const unsigned k = n < 512 ? n : 512; AudioWriteFrames(zero, k); n -= k; }
++}
++static void snd_run_start(void) { snd_prime(); extern uint64 GetTicks_usec(void); run_us = GetTicks_usec(); run_insns = probe_insns; run_frames = snd_played; run_under = 0; run_qmin = ~0u; run_qempty = 0; }
 +static void snd_run_end(bool underrun)
 +{
 +	extern uint64 GetTicks_usec(void); const uint64 us = GetTicks_usec() - run_us; if (!us) return;
@@ -2111,7 +2138,7 @@ index 0000000..e164e66
 +				}
 +				c.stat &= ~(DB_RUN | DB_ACTIVE | DB_DEAD); c.in_cmd = false; }
 +		} else if (m & DB_PAUSE) { if (d & DB_PAUSE) c.stat = (c.stat | DB_PAUSE); else c.stat &= ~DB_PAUSE; }
-+		else if ((m & DB_WAKE) && (d & DB_WAKE) && !(c.stat & DB_ACTIVE) && (c.stat & DB_RUN)) { c.stat |= DB_ACTIVE; c.in_cmd = false; }
++		else if ((m & DB_WAKE) && (d & DB_WAKE) && !(c.stat & DB_ACTIVE) && (c.stat & DB_RUN)) { c.stat |= DB_ACTIVE; c.in_cmd = false; if (&c == snd_ch) snd_prime(); }
 +		break; }
 +	case 0x0c: if (!(c.stat & DB_ACTIVE)) c.cmd_ptr = v; break;
 +	case 0x10: c.int_sel = v & 0xff00ff; break;
@@ -4111,7 +4138,7 @@ index 89819d6..4da920f 100644
  	ExecuteNative(NATIVE_PATCH_NAME_REGISTRY);
  }
 diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
-index 5706c27..3b6c435 100644
+index 5706c27..2fea74b 100644
 --- a/SheepShaver/src/rom_patches.cpp
 +++ b/SheepShaver/src/rom_patches.cpp
 @@ -25,6 +25,7 @@
@@ -5223,7 +5250,7 @@ index 5706c27..3b6c435 100644
  		D(bug("via_int3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
  		*wp++ = htons(M68K_JMP);
-@@ -2481,3 +2708,279 @@ void InstallDrivers(void)
+@@ -2481,3 +2708,295 @@ void InstallDrivers(void)
  	WriteMacInt32(dce + dCtlDriver, ROMBase + sony_offset + 0x600);
  	WriteMacInt16(dce + dCtlFlags, 0x4e00);
  }
@@ -5414,6 +5441,22 @@ index 5706c27..3b6c435 100644
 +		WriteMacInt32(hw + 0x08, rbe32(thw + 0x08));	// UniversalInfoTableBase
 +		WriteMacInt32(hw + 0x10, lut + 0x40);			// VectorLookupTable
 +		WriteMacInt32(hw + 0x14, lut);					// VectorMaskTable
++		// HWInfo+0xa8: the Trampoline's per-source group table (0x68fefcfc in 8.8's products, in the same page as the two
++		// tables above; 6.1's Trampoline leaves it 0). ROM 8.8's 68k interrupt dispatcher (ROM+0xecc2) reads the byte at
++		// [+0xa8] + 4 + source: negative, the classic handler table; else a 32-byte group entry at +0x144 + 32 * group,
++		// cascaded (an OpenPIC's IACK read at [entry+4] + 0x200a0) when its byte +14 is set. Left 0, the dispatcher read
++		// low memory: source 15 (sound DMA out) took its group from 0x13, the low byte of the illegal-instruction vector,
++		// and its entry from the cursor at 0x844. 9.2.2's extensions set that vector to 0x00de4038 at the Finder: group
++		// 0x38, "cascaded" at 0x60007000 (cursor bits), no vector read back, the handler never called, interrupt 8 never
++		// cleared: the freeze at the first sound after the Finder.
++		{ const uint32 gt = rbe32(thw + 0xa8), off = gt - 0x68fef000;
++		  if (off < 0xf40 - 0x144) {	// in that page, below the mask table: header, source bytes, group entries
++			const uint32 grp = SheepMem::Reserve(0xf40 - off);
++			Host2Mac_memcpy(grp, tbl + off, 0xf40 - off);
++			WriteMacInt32(hw + 0xa8, grp);
++			fprintf(stderr, "PROBE GRAFT: interrupt group table %08x (the Trampoline's %08x, %u bytes)\n", grp, gt, 0xf40 - off);
++		  } else if (gt)
++			fprintf(stderr, "PROBE GRAFT: HWInfo+0xa8 %08x outside the Trampoline's table page, left 0\n", gt); }
 +		WriteMacInt32(hw + 0x38, rbe32(thw + 0x38));	// RTAS_PrivDataArea (not used by our RTAS)
 +		for (uint32 o = 0x40; o <= 0x6c; o += 4) WriteMacInt32(hw + o, rbe32(thw + o));	// RTAS tokens
 +		if (getenv("PROBE_GRAFT_VECTORS")) for (uint32 o = 0x74; o <= 0x90; o += 4) WriteMacInt32(hw + o, rbe32(thw + o));
