@@ -1334,7 +1334,7 @@ index 0000000..e164e66
 +	of_str_prop(N_cpu, "device_type", "cpu");
 +	of_int_prop(N_cpu, "reg", {0});
 +	of_int_prop(N_cpu, "cpu-version", {0x00080202});
-+	of_int_prop(N_cpu, "clock-frequency", {266000000});
++	of_int_prop(N_cpu, "clock-frequency", {1000000000});	// 1 GHz, as main_okapia.cpp's CPUClockSpeed (a label: the timebase drives the clocks)
 +	of_int_prop(N_cpu, "bus-frequency", {66000000});
 +	of_int_prop(N_cpu, "timebase-frequency", {16600000});
 +	of_int_prop(N_cpu, "d-cache-size", {0x8000});

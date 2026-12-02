@@ -65,8 +65,11 @@ uint32 DRCacheAddr;
 
 // A 7400 with AltiVec, which is what main_unix.cpp assumes when it cannot ask
 // the host, and what the ROM is happiest being told.
+// The clock it is said to run at is a label (Gestalt, Apple System Profiler):
+// the Mac's clocks follow TimebaseSpeed. 1 GHz, as the NanoKernel 2 probe's
+// cpu node says (probe_of.cpp).
 uint32 PVR = 0x000c0000;
-int64  CPUClockSpeed = 100000000;
+int64  CPUClockSpeed = 1000000000;
 int64  BusClockSpeed = 100000000;
 int64  TimebaseSpeed =  25000000;
 
