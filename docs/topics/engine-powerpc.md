@@ -391,6 +391,12 @@ setting from `SPVolCtl` — see [Input](input.md).
   "Patch driver install routine", which on ROM 6.1 replaces the ROM's own driver installer; the probe runs both. Every
   SheepShaver patch on that route was inventoried: 13 ROM patch sites and 3 resource patches are enough to reach the
   Finder ([video and inventory](../notes/research/macos9-nanokernel2.md#the-video-and-sheepshavers-patches-probe-2026-12-02)).
+- **2026-12-02** — 9.1 in use on the probe's route, installed from its CD onto a disk and booted from it: input
+  through a 60 Hz VBL task doing `OP_IRQ`'s work, Shut Down and Restart through Cuda's power commands, the shared
+  folder, sound through 9.1's own driver on a modelled Burgundy, and no startup-disk wait (PRAM patch back, boot
+  nodes StartLib recognises). As experiments, the jit-ppc translator and a boot-time fast clock bring the installed
+  disk to the Finder in 9 s ([in use](../notes/research/macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02),
+  [speed](../notes/research/macos9-nanokernel2.md#speed-the-jit-and-a-fast-start-experiments-2026-12-02)).
 
 ## References
 

@@ -14,7 +14,9 @@
 > cold-started on the 9500's ROM. The five ways a Mac OS reaches its kernel are drawn in
 > [Boot paths](macos9-boot-paths.md).
 > 2026-12-02: the screen through SheepShaver's own video driver, after an inventory of every SheepShaver patch on that
-> route; Blue as a second oracle.
+> route; Blue as a second oracle. Later that day: 9.1 in use (input, Shut Down, Restart, the shared folder, sound
+> through 9.1's own driver on a modelled Burgundy, no startup-disk wait), installed from its CD onto a disk; and, as
+> experiments, the jit-ppc translator and a boot-time fast clock on that route.
 
 ## Where it stands
 
@@ -39,6 +41,12 @@ needs an MMU", does not hold:
   ([Finder](#91-at-the-finder-probe-2026-12-01)). Since 2026-12-02 the screen is SheepShaver's own driver, in
   1280×800, and 13 of SheepShaver's ROM patch sites and 3 of its resource patches are enough
   ([video and inventory](#the-video-and-sheepshavers-patches-probe-2026-12-02)).
+- **9.1 is usable on that route** since the evening of 2026-12-02: keyboard and mouse, Shut Down and Restart, the
+  shared folder, sound through 9.1's own `.DAVAudio` on a modelled Burgundy codec, and no 25 s startup-disk wait. 9.1
+  installs from its CD onto an empty disk and boots from it. The CD reaches the Finder in 20 s with the interpreter;
+  the installed disk in 9 s with the jit-ppc translator and a boot-time fast clock (experiments)
+  ([in use](#91-in-use-input-power-sound-startup-disk-probe-2026-12-02), [speed](#speed-the-jit-and-a-fast-start-experiments-2026-12-02)).
+  Still open: sound can stop for good after a DMA underrun, and 9.2.2 has not been tried with its own ROM file.
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -468,10 +476,137 @@ unneeded ones together, in runs of 200 s that must reach the Finder with the pic
 | The driver installer, in the form that runs both | 2177 | video but no Finder |
 | ADBOp | 2205 | no Finder |
 | Egret Manager | 2230 | hangs at Ticks 0 |
+| NVRAM routines → SheepShaver's XPRAM (added back later the same day) | 1610 | boots, but PRAM reads blank and is never saved: a 25 s startup-disk wait at every boot ([below](#the-25-s-startup-disk-wait)) |
 | Resources `boot` 3 (the `krnl` no-op, the boot stack), `citt` 45, `ltlk` 0 (AppleTalk) | `rsrc_patches.cpp` | SysError 3, stall at Ticks ≈ 3475, SysError 4 |
 
 - **Not checked yet**, because the runs are headless: shutdown, a change of resolution in Monitors, the clipboard,
   serial ports, Time Manager accuracy.
+
+## 9.1 in use: input, power, sound, startup disk (probe, 2026-12-02)
+
+The probe's card became a Mac one can use, in a window on the desktop host. Each item below was proven by a scripted
+headless run, then by the user's hands: a 9.1 installed from its CD onto an empty 300 MB disk, booted from that disk.
+Runs, logs and screenshots: `compat-assets/probes-os9/runs/card-use-2026-12-02.txt`, design notes sections from
+"Step: using the card" on.
+
+### Input: a VBL task does `OP_IRQ`'s work
+
+Under NanoKernel 2, SheepShaver's level-1 interrupt routine (`OP_IRQ`, `SheepShaver/src/emul_op.cpp:312-352`) never
+runs, and everything hung from it stops: ADB (mouse and keyboard), the video VBL, disk and CD polling, sound, serial,
+Ethernet. The probe installs, with `_VInstall`, a 60 Hz VBL task whose code calls an EMUL_OP marked `'OKVB'`. The hook
+does `OP_IRQ`'s work in the Mac's own interrupt context. A nested VBL from the timebase hook and a stub in the level-1
+vector were tried first: the first hangs the boot, the second is never called.
+
+### Shut Down and Restart: Cuda's power commands
+
+9.1 never calls `_PowerOff` here. It sends Cuda pseudo-commands through `_EgretDispatch` (A092): 0x0A to power
+down, 0x11 to restart. SheepShaver's "Disable Egret Manager" (`rom_patches.cpp:2230`) answers every call noErr and does
+nothing, so the Mac waited for a power cut. The probe routes that answer through a hook:
+- power down → `QuitEmulator()`, Okapia's normal stop (disk closed);
+- restart → the same, then a fresh start of the program (chime, firmware window, Option for the boot menu).
+
+A restart in place is not possible: the kernel was started from a grafted image and needs a cold start. About forty
+other Cuda commands at boot (PRAM, time) still get an empty answer.
+
+### Sound: 9.1's own driver on a modelled Burgundy
+
+- **SheepShaver's trick does not apply.** It renames the System's generic sound output component (`sdev/sing`) to
+  `awgc` and replaces its code (`rsrc_patches.cpp:491-520`). 9.1 has its own `sdev/awgc`, and its Audio extension
+  unregisters the System's copy at startup and installs a hardware set (`sdev`, `sind`, `soph` `awgc`) that drives the
+  chip through DBDMA.
+- **Both oracles play 9.1's sound through Apple's driver on a modelled chip.**
+  - Blue models a Burgundy codec behind `mac-io/davbus/sound` (`src/bootinfo.c:360-390`). At startup 9.1 makes 371
+    codec register writes and runs the output DBDMA channel.
+  - DingusPPC models a Screamer on its Beige G3 and a Burgundy on its B&W G3. On the Beige, 9.1 programs the codec,
+    the amplifier over I2C and the output channel.
+  - The probe's tree had no sound node, so 9.1 found no hardware.
+- **The probe's model.**
+  - A `davbus@14000` node with its `sound` child, as Apple's Open Firmware 3.1.1f4 builds it on DingusPPC's B&W G3
+    (`compatible "burgundy\0awacs"`, `model "343S0177"`).
+  - The codec's registers, and the output and input DBDMA channels, served from the guest's accesses and the host
+    clock, into Okapia's audio output.
+  - 9.1 loads `.DAVAudio` and `.AppleSoundInput` on them.
+  - One Trampoline fault had to be corrected: it gives mac-io's children a wrong `AAPL,address` base (0xD4C0135E +
+    `reg`). It was rewritten for davbus only; root cause not found.
+- **Choppy, then whole.** The first beeps were complete but choppy. A profile showed the guest at 8–14 MIPS, the
+  emulation thread spending about 80 % in `getenv()`: the probe's diagnostic switches were tested on every block. With
+  them cached, the interpreter runs 100–177 MIPS, and alert beeps play whole, in real time (243 ms runs, no gap over
+  2 ms).
+- **Not fixed: sound can stop for good after an underrun.** A run ends on the end STOP before the driver refills the
+  ring; the channel stays at status 0x8000 and later sounds never reach it, though the Sound Manager returns noErr. No
+  control or CommandPtr write follows, so no restart is lost: what the driver checks before restarting is still to be
+  read.
+
+### The 25 s startup-disk wait
+
+Every boot on this route waited 25 s in ROM 6.1's Start Manager. There were two waits, and each needed its own fix:
+- **`WaitForPollDrive`** (68k ROM+0x38E0). It returns at once when PRAM says not to wait (byte $01, bit 7);
+  otherwise it polls the ROM's SCSI Manager until the timeout (PRAM 0 means 25 s). SheepShaver's "Replace NVRAM
+  routines" patch (`rom_patches.cpp:1610`) had been removed from the allowlist as "not needed to boot". Without it,
+  PRAM reads blank and never persists. With it, SheepShaver's default XPRAM already says "don't wait".
+- **The search loop.** It accepts only the drive 9.1's StartLib matches to Open Firmware's `/chosen bootpath`, until
+  the same timeout. StartLib asks each driver DriverGestalt `nmrg` (its node's RegEntryID), `intf`, `dvrf` (the unit)
+  and `ofpt` (the partition). Blue answers them and documents why (`src/disk.c:546-570`, `src/bootinfo.c:440-465`).
+  The probe's bootpath named a node that did not exist.
+  - The probe now adds `okapia,cd@3` and `okapia,disk@4` under PCI, with a compatible no Apple driver claims. It points
+    `bootpath` and `boot-device` at the one Okapia boots, with the CD's partition map entry 9, as on a real B&W G3:
+    `…/mac-io@5/ata-3@20000/disk@0:9,\\:tbxi`, read from DingusPPC.
+  - SheepShaver's disk and CD drivers answer the four selectors, with `intf` = `scsi` as in Blue.
+  - The real ATA names were not used: they would wake 9.1's ATA driver on a chip nobody models.
+
+StartLib now matches at Ticks 48 instead of 1527. The CD reaches the Finder in 20 s instead of 40, the installed disk
+in 40 s instead of 70 (interpreter, the probe's runs on a loaded host; the table below was measured separately).
+
+## Speed: the JIT and a fast start (experiments, 2026-12-02)
+
+A separate session put the `jit-ppc` translator under this route: `jit-ppc` with the probe's diffs and the
+adaptations below, in a worktree, not committed. Write-up: design notes, "PowerPC JIT on this route" and following.
+Diffs: `compat-assets/probes-os9/nk2-jit/`.
+
+- **What the translator had to learn.**
+  - Mac RAM seen at address 0, and a second direct window for the ROM and the frame buffer.
+  - Every store outside RAM goes through the probe's device functions: Heathrow, Burgundy, DBDMA, VIA.
+  - `rfi`, `mtmsr`, `sc`, `tw`/`twi` (the NanoKernel calls) and the probe's opcodes end the block through the probe's
+    handlers. The jit-ppc series decoded `tw`/`twi` as ordinary instructions, which would run past a NanoKernel call.
+- **The translator is not where the boot time goes.** Translating and linking cost 0.4 s of CPU to the Finder, 3–5 %
+  of the boot; the ROM's share is a quarter of that. A persistent cache of translated ROM code would save at most
+  0.1 s.
+  - The table held 32 768 blocks against about 92 000 formed by a 9.1 boot, so 37–42 % of translations were redone
+    after flushes. At 131 072 blocks there are no flushes, and translation drops to 0.19 s. The cost is about 90 MB
+    of host memory instead of 25.
+  - Blocks average 7.7 instructions against Blue's 10.4. 74 % end on an unconditional `b`.
+- **The boot waits on the clock.** Under the JIT the guest runs 2.0–2.45 G instructions per second in tight loops,
+  above Blue's 1.2 G. Yet it executes 6.4 G instructions to reach a point the interpreter reaches with 1.5 G: the
+  rest is spinning until timers expire.
+- **Blue's answer is its clock**, not its translator. From power-on until the Finder idles, guest time runs 10× the
+  host's (`src/nk.c:1966-2200`).
+  - The prototype `guest_clock` does the same in Okapia's own layer. Every guest clock already reads one host counter
+    through Okapia's code: the timebase (`GetTicks_usec`), `Microseconds`, the Time Manager, the 60 Hz and 1 Hz ticks,
+    and the rate at which the CPU takes interrupts. The date stays on the host's real clock.
+  - It ends when the Finder idles, at the first input, after a time limit, and never while sound plays. Opt-in,
+    `OKAPIA_FASTSTART=10`.
+
+| Time to the Finder (M3, headless) | JIT, fast start | JIT | Interpreter, fast start | Interpreter |
+|---|---|---|---|---|
+| 9.1, installed disk | **9 s** | 14 s | 26 s | 29 s |
+| 9.1, CD | **4 s** | 9 s | 14 s | 20 s |
+| 7.6.1, 9500 ROM (NanoKernel 1), first idle | 3.2 s | 4.0 s | 15.7 s | 11.3 s |
+
+- **After a fast start**, all of these behaved as without one:
+  - the keyboard, three whole beeps, Shut Down, Restart (fast start again), the shared folder;
+  - the menu bar's clock, which showed the real time with Ticks 60 s ahead;
+  - the boot-time calibrations, identical with and without.
+- **On NanoKernel 1 it does not pay**: little gain with the JIT, and the interpreter slows down, taking ten times the
+  interrupts for the same work.
+- **Its known risk**: a program that times itself before the fast start ends sees a clock running 10× too fast. On the
+  7.6.1 image, a benchmark in Startup Items kept the Finder from idling until the time limit.
+
+## 9.2.2 on ROM 6.1 (one try)
+
+The 9.2.2 retail CD on the 9.1 card's configuration, with 9.1's ROM file 6.1 (NanoKernel 2.21): the chime, "Mac OS
+9.2", the extension parade, then a **Segment Loader error** (SysError 15) after four icons. The CD carries its own
+ROM file, 8.8.1 (NanoKernel 2.27), which is what a real Mac would load. Running it needs the Trampoline run and the
+graft for that file. Evidence: `compat-assets/probes-os9/runs/os922-rom61-*`.
 
 ## The MMU question
 
@@ -719,6 +854,17 @@ None is decided for the engine. The probe follows the second, the user's method 
   executes 68k code and data as instructions, and the damage (here a 68k stack in low memory) shows thousands of
   instructions and an interrupt later. Look for falls of `r1` and for fetches outside RAM and ROM, not at the faulting
   68k code.
+- **"Needed to boot" is too narrow a test for a patch.** The allowlist dropped SheepShaver's PRAM patch because 9.1
+  boots without it; it costs a 25 s wait at every boot and loses every PRAM setting. Judge a patch by boot time and by
+  what persists too.
+- **Headless timing misleads about sound.** A headless run reported a beep cut after 23 ms; in a window it was whole
+  but choppy. Judge sound in real time, and count frames per wall second against the rate.
+- **A beep test must ask for a sound.** Typing into SimpleText's read-only document brings up an alert whose first
+  stage is silent; a click outside the alert beeps.
+- **A diagnostic switch in a hot loop costs more than the emulation.** A `getenv()` tested on every block held the
+  interpreter to a tenth of its speed.
+- **The Trampoline's `AAPL,address` for mac-io's children is wrong under the fake Open Firmware** (0xD4C0135E +
+  `reg`): harmless while SheepShaver reaches those chips by other paths, fatal for a driver that maps its node.
 - **NanoKernel 1 hid SheepShaver bugs.** The fake SCSI Manager's result and the null video TVECT were latent because no
   code on the usual ROMs took those paths. ROM 6.1's parcels and a driver that never opens take them.
 
@@ -738,6 +884,11 @@ None is decided for the engine. The probe follows the second, the user's method 
   entry): a kpx bug, reproduced in the probe's document.
 - Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
 - Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
+- What 9.1's `.DAVAudio` checks before it restarts the output channel after an underrun.
+- Why the Trampoline computes mac-io's children's addresses from a wrong base under the fake Open Firmware.
+- Whether 9.2.2 boots with its own ROM file 8.8.1 on this route, and which other New World files and Systems do: the
+  next step is to run the Trampoline and the graft at each start for whatever file the startup volume carries.
+- Whether the Startup Disk control panel lists and selects the drives the probe presents.
 
 ## References
 
@@ -763,6 +914,10 @@ None is decided for the engine. The probe follows the second, the user's method 
   [`docs/architecture.md`](https://github.com/mcbridet/Blue/blob/main/docs/architecture.md),
   [`docs/bring-up.md`](https://github.com/mcbridet/Blue/blob/main/docs/bring-up.md), `docs/nk2-reference.md`; not yet
   read: `docs/findings.md`, `docs/devices.md`, `docs/jit.md`.
+- Blue, read for the sound, the startup disk and the clock: `src/bootinfo.c:268-300`, `:360-390`, `:440-465`;
+  `src/disk.c:546-570`; `src/burgundy.c`; `src/nk.c:1900-2200` (guest time, fast start, idle).
+- DBDMA: the CHRP I/O Device Reference; FreeBSD `sys/powerpc/include/dbdma.h`; QEMU `hw/misc/macio/mac_dbdma.c`
+  and its Screamer series (Mark Cave-Ayland's `screamer-v9.1.0` branch).
 - [Mac-on-Linux](https://github.com/threader/Mac-On-Linux_ppc) (`d833c88`): `src/kmod/emulation.S`, `emu.c`.
 - [Infinite Mac](https://github.com/mihaip/infinite-mac) `src/defs/machines.ts`, `disks.ts`, `CD-ROMs/System Software`.
 - Reports: [WinWorld, 9.1 and DSError(102)](https://forum.winworldpc.com/discussion/comment/124357); E-Maculation
