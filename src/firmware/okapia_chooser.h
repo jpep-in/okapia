@@ -90,6 +90,10 @@ struct TChooser
     char           Rom68k[64];
     char           RomPowerPC[64];
     bool           bVolumeRomFirst;     // PROBE: the volume's own ROM before romppc (PROBE_LIVE)
+    // What each says of itself (RomLabel): "Quadra 650", "$067C.23F2"; "" when
+    // its header does not say.
+    char           Rom68kName[24], Rom68kVersion[16];
+    char           RomPowerPCName[24], RomPowerPCVersion[16];
 };
 
 // Start, shut down, forget the PRAM and the other pages belong to the window

@@ -812,6 +812,8 @@ int main (void)
         pW[FindPopup ()].nChoice = 0;
         Operate (FindPopup ());
         Expect (strstr (RomLine (), "quadra650.rom") != 0, "a universal System on the 68k shows rom");
+        Expect (strstr (RomLine (), "Quadra 650 $067C.23F2 (quadra650.rom)") != 0,
+                "by what its header says, its file after it");
         pW[FindPopup ()].nChoice = 1;
         Operate (FindPopup ());
         Expect (strstr (RomLine (), "Mac OS ROM") != 0 && strstr (RomLine (), Str (StrRomOfVolume)) != 0

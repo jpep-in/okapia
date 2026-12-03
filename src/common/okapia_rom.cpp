@@ -38,7 +38,7 @@ static unsigned Be32 (const unsigned char *p)
     return (unsigned) p[0] << 24 | (unsigned) p[1] << 16 | (unsigned) p[2] << 8 | p[3];
 }
 
-static void Say (char *pOut, unsigned nSize, const char *pText)
+static void Say (char *pOut, size_t nSize, const char *pText)
 {
     snprintf (pOut, nSize, "%s", pText);
 }
@@ -265,4 +265,110 @@ bool DiskJudgementStarts (const TDiskJudgement &J)
 {
     return J.Verdict == DiskStarts68k || J.Verdict == DiskStartsPowerPC
         || J.Verdict == DiskStartsBoth;
+}
+
+/*
+ *  A ROM's short name and version, for the boot menu
+ */
+void RomLabelBytes (const unsigned char *pHeader, unsigned long nBytes, const char *pNanokernel,
+                    char *pName, size_t nNameSize, char *pVersion, size_t nVersionSize)
+{
+    Say (pName, nNameSize, "");
+    Say (pVersion, nVersionSize, "");
+    if (nBytes >= 11 && memcmp (pHeader, "<CHRP-BOOT>", 11) == 0)
+    {
+        // A "Mac OS ROM" copied as a plain file: its version was in the
+        // resource fork ('vers' 1), which a copy to the card does not keep.
+        Say (pName, nNameSize, "Mac OS ROM");
+        return;
+    }
+    if (nBytes < 0x14)
+    {
+        return;
+    }
+
+    // Named by checksum only where the machine is established: the ROMs
+    // Okapia was measured with (docs/topics/engine-68k.md), and the Power
+    // Macintosh 7200/7500/8500/9500's in the Technical Notes' ROM table
+    // (96CD923D, $077D.28F1). Any other is named by its family.
+    const unsigned nChecksum = Be32 (pHeader);
+    const unsigned nMajor    = Be16 (pHeader + 8);
+    const unsigned nMinor    = Be16 (pHeader + 0x12);
+    static const struct { unsigned nChecksum; const char *pName; } Known[] =
+    {
+        { QUADRA_CHECKSUM, "Quadra 650" },
+        { 0x368CADFEu,     "Mac IIci" },
+        { 0xB2E362A8u,     "Mac SE" },
+        { 0x96CD923Du,     "Power Mac 9500" },
+    };
+    const char *pKnown = 0;
+    for (const auto &k : Known)
+    {
+        if (k.nChecksum == nChecksum)
+        {
+            pKnown = k.pName;
+        }
+    }
+    if (pKnown != 0)
+    {
+        Say (pName, nNameSize, pKnown);
+    }
+    else if (nMajor == 0x077D && pNanokernel != 0 && strncmp (pNanokernel, "Boot ", 5) == 0)
+    {
+        // The nanokernel's name is the board's code name: TNT, Gazelle...
+        char Code[16];
+        size_t n = 0;
+        while (n + 1 < sizeof Code && pNanokernel[5 + n] > ' ' && pNanokernel[5 + n] < 0x7F)
+        {
+            Code[n] = pNanokernel[5 + n];
+            n++;
+        }
+        Code[n] = '\0';
+        snprintf (pName, nNameSize, "Power Mac %s", Code);
+    }
+    else
+    {
+        switch (nMajor)
+        {
+        case 0x0075: Say (pName, nNameSize, "Mac Plus"); break;
+        case 0x0276: Say (pName, nNameSize, "Mac SE");   break;
+        case 0x0178: Say (pName, nNameSize, "Mac II");   break;
+        default:                                         break;
+        }
+    }
+
+    // The minor version came with the 32-bit clean ROMs; the older ones leave
+    // the word at 0, and their major version is all there is.
+    if (nMajor == 0x067C || nMajor == 0x077D)
+    {
+        snprintf (pVersion, nVersionSize, "$%04X.%04X", nMajor, nMinor);
+    }
+    else if (pName != 0 && nNameSize > 0 && pName[0] != '\0')
+    {
+        snprintf (pVersion, nVersionSize, "$%04X", nMajor);
+    }
+}
+
+bool RomLabel (const char *pHostPath, char *pName, size_t nNameSize,
+               char *pVersion, size_t nVersionSize)
+{
+    Say (pName, nNameSize, "");
+    Say (pVersion, nVersionSize, "");
+    FILE *pFile = fopen (pHostPath, "rb");
+    if (pFile == 0)
+    {
+        return false;
+    }
+    unsigned char Header[32];
+    const unsigned long nGot = (unsigned long) fread (Header, 1, sizeof Header, pFile);
+    char Nanokernel[24] = "";
+    if (fseek (pFile, 0, SEEK_END) == 0 && (unsigned long) ftell (pFile) == PPC_ROM_SIZE
+        && fseek (pFile, (long) NANOKERNEL_ID, SEEK_SET) == 0)
+    {
+        const size_t n = fread (Nanokernel, 1, sizeof Nanokernel - 1, pFile);
+        Nanokernel[n] = '\0';
+    }
+    fclose (pFile);
+    RomLabelBytes (Header, nGot, Nanokernel, pName, nNameSize, pVersion, nVersionSize);
+    return true;
 }
