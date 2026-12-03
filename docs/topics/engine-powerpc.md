@@ -274,6 +274,14 @@ setting from `SPVolCtl` — see [Input](input.md).
   1.6 at "Welcome to Mac OS" — while 8.6 starts on 1.1 (2026-12-03). Upstream's own note says as much
   (`emul_op.cpp`, `7cc1bbc7`: "original iMac had a NewWorld ROM compatible system"). The pair that works is the one a
   real Mac shipped: a System and the file in its own System Folder.
+- **The identity chooses the sound driver.** The Sound Manager opens the `sdev` component of the machine it is told
+  it runs on, not the first one registered. Upstream renames the System's `sing` to `awgc` because its 9500 identity
+  expects AWACS on Grand Central; under the iMac identity (`PROBE_IMAC`, a New World "Mac OS ROM" with its boxFlag
+  `0x190` kept) 8.5 registers that `awgc` and never opens it, but opens `awac`, the Heathrow AWACS singer. Patch
+  0034 then sends `awac`'s code to SheepShaver's dispatch too, and 8.5 on ROM 1.1.2 has sound (2026-12-03). Two
+  traps on the way: the NanoKernel 2 route's `PROBE_RSRC_OFF` list (it undoes `thng`/`sift -16497`, upstream's sound
+  patch) silenced 8.5 until it was limited to that route; and the same identity is what makes the 8.5 installer put a
+  "Mac OS ROM" on the disk, which the 9500 identity never does.
 - **The ROM is loaded after the volumes are prepared**, because the startup volume may be where it comes from
   (`kernel_ppc.cpp`). Nothing before `CardPrepareVolumes()` may assume a ROM is in place.
 
