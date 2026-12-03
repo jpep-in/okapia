@@ -133,7 +133,8 @@ static void RomText (const TChooser *pChooser, int nSel)
     const TChooserVolume *p = &pChooser->Volumes[nSel];
     const char *pFile = 0;
     bool bOwn = false;
-    if (p->Engine == CPUPowerPC && pChooser->RomPowerPC[0] != '\0')
+    if (p->Engine == CPUPowerPC && pChooser->RomPowerPC[0] != '\0'
+        && !(pChooser->bVolumeRomFirst && p->Rom[0] != '\0'))
     {
         pFile = pChooser->RomPowerPC;
     }

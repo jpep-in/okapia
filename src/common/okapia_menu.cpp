@@ -118,6 +118,11 @@ static void GatherVolumes (TChooser *pChooser)
     const unsigned nFound = HfsInventory (Found, CHOOSER_MAX);
     CardRom ("rom", pChooser->Rom68k, sizeof pChooser->Rom68k);
     CardRom ("romppc", pChooser->RomPowerPC, sizeof pChooser->RomPowerPC);
+#ifdef OKAPIA_HOSTED
+    // PROBE: ProbeLiveGraft (kernel_ppc.cpp) puts the startup volume's own ROM
+    // before romppc, so the line beside the emulator says that order too.
+    pChooser->bVolumeRomFirst = getenv ("PROBE_LIVE") != 0;
+#endif
 
     pChooser->nCount   = 0;
     pChooser->nStartup = -1;
