@@ -15,9 +15,9 @@
   volume installed on a New World Mac, 8.5 to 9.0.4, starts with no ROM supplied: Mac OS 8.6 from its own file 1.4,
   and the retail Mac OS 8.5 CD (691-2157-A) from its 1.1.2, reached the Finder that way (2026-12-03). A System
   installed elsewhere has no such file (the retail 8.1 volume staged here has none) and needs `romppc`.
-  On branch `nk2-probe`, 8.6 on 1.4 still starts, but the 8.5 CD on 1.1.2 stops with Ticks at 0, with or without the
-  probe's switches, before and after the merge of this reader: something the probe changed for New World files
-  (2026-12-03, not yet found).
+  A PRAM whose Memory Manager byte (`$8A`, 0x25 in a new one) is 0 stops the 8.5 CD on 1.1.2 at once, Ticks never
+  counting; 8.6 on 1.4 and 9.x do not mind. The probe's `PROBE_XPRAM_NOVIDEO` cleared it with the display mode
+  until 2026-12-03 (`xpram_okapia.cpp`), and a card it ran on keeps the 0 until the byte is set back.
 
   | ROM | Form | Nanokernel at `0x30d064` | Mac OS |
   |---|---|---|---|
