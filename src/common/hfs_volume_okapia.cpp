@@ -22,6 +22,7 @@
 
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern "C" {
@@ -34,14 +35,15 @@ extern size_t Sys_read (void *fh, void *buffer, loff_t offset, size_t length);
 extern void *Sys_open (const char *name, bool read_only, bool is_cdrom);
 extern void Sys_close (void *fh);
 
-// Only two things are parsed by hand here, and both have a reason.
+// Only three things are parsed by hand here, and each has a reason.
 //
 // The clean/dirty bit has to be read *before* mounting, because mounting is
 // what repairs it — after that the answer is gone. And the volume has to be
 // located the way Basilisk locates it (find_hfs_partition, disk.cpp:120), not
 // the way libhfs would, because Basilisk is what will serve it to the Mac.
 // Everything else — name, geometry, counts, dates, blessed folder — comes from
-// hfs_vstat() rather than being reparsed here.
+// hfs_vstat() rather than being reparsed here. The third is HFS+, which libhfs
+// cannot read at all: only the ROM file is taken from it (PlusRomFile, below).
 enum
 {
     kMDBOffset = 1024,
@@ -600,29 +602,588 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
     return OpenBlessedFile (pVolume, "zsys", "MACS", 1, pName, nNameSize, 0);
 }
 
-unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize)
+/*
+ *  The ROM file on an HFS+ volume
+ *
+ *  The Mac OS 8.5 installer formats in HFS+ by default, and libhfs reads only
+ *  HFS. An HFS+ volume normally sits inside an HFS "wrapper" (TN1150, "HFS
+ *  Wrapper"), so that a Mac whose ROM knows only HFS still finds a volume: a
+ *  stub System and a text file, the real System Folder in the volume embedded
+ *  behind them. Mounted by libhfs, such a disk shows the wrapper and no
+ *  'tbxi'; a bare HFS+ volume does not mount at all.
+ *
+ *  What reading one file needs is therefore parsed here by hand, read-only,
+ *  through the same Sys_read the emulator serves the disk with: the volume
+ *  header, the catalog B-tree searched for the blessed folder's children, and
+ *  the extents overflow B-tree when the catalog or the file holds more than
+ *  the eight extents a fork record carries. Layouts and offsets are TN1150's.
+ *  Every number taken from the disk is checked before it is used as an offset
+ *  or a length: a damaged volume gives no ROM, never a fault. The two node
+ *  buffers are allocated for the call and freed with it; this runs at startup
+ *  and in the boot menu, never in the emulation loop.
+ */
+enum
 {
-    if (pName != 0 && nNameSize > 0)
+    kHfsSignature    = 0x4244,      // 'BD', the wrapper's MDB
+    kMdbAlBlkSiz     = 0x14,        // in it: allocation block size
+    kMdbAlBlSt       = 0x1C,        //   first allocation block, in 512-byte sectors
+    kMdbEmbedSig     = 0x7C,        //   signature of the embedded volume
+    kMdbEmbedExtent  = 0x7E,        //   where it is, in allocation blocks
+
+    kPlusSignature   = 0x482B,      // 'H+', the volume header
+    kPlusBlockSize   = 0x28,        // in it
+    kPlusFinderInfo  = 0x50,        //   finderInfo[0]: the blessed System Folder
+    kPlusExtentsFork = 0xC0,
+    kPlusCatalogFork = 0x110,
+    kForkExtents     = 16,          // in an HFSPlusForkData: eight (start, count)
+    kForkExtentsLen  = 64,
+
+    kExtentsFileID   = 3,
+    kCatalogFileID   = 4,
+
+    kNodeDescLen     = 14,          // BTNodeDescriptor
+    kNodeKind        = 8,
+    kNodeRecords     = 10,
+    kIndexNode       = 0x00,
+    kHeaderNode      = 0x01,
+    kLeafNode        = 0xFF,        // -1
+    kHdrRootNode     = 2,           // in the header record, after the descriptor
+    kHdrNodeSize     = 18,
+    kHdrMaxKeyLength = 20,
+    kHdrTotalNodes   = 22,
+    kHdrAttributes   = 38,
+    kVariableIndexKeys = 0x4,       // kBTVariableIndexKeysMask
+    kMaxTreeDepth    = 16,          // treeDepth is a byte; a real catalog is under 10
+
+    kFileRecord      = 2,           // HFSPlusCatalogFile, recordType
+    kFileRecordLen   = 248,
+    kFileID          = 8,
+    kFileType        = 48,          // userInfo.fdType
+    kFileDataFork    = 88
+};
+
+static uint64 BE64 (const uint8 *p)
+{
+    return ((uint64) BE32 (p) << 32) | BE32 (p + 4);
+}
+
+static bool IsPowerOfTwo (uint32 n, uint32 nMin, uint32 nMax)
+{
+    return n >= nMin && n <= nMax && (n & (n - 1)) == 0;
+}
+
+// One fork of one file: its length, and its first eight extents as the disk
+// has them (big-endian start block and block count, in allocation blocks).
+struct TPlusFork
+{
+    uint64 nSize;
+    uint32 nFileID;
+    uint8  Extents[kForkExtentsLen];
+};
+
+struct TPlusTree
+{
+    TPlusFork Fork;
+    uint8    *pNode;                // one node, nNodeSize bytes
+    uint32    nNodeSize;
+    uint32    nRoot;
+    uint32    nNodes;               // totalNodes, or what the fork holds if fewer
+    uint32    nIndexKeySpan;        // key bytes before an index record's pointer, when fixed
+    bool      bVariableIndexKeys;
+};
+
+struct TPlusVolume
+{
+    void     *fh;
+    loff_t    nBase;                // byte offset of the HFS+ volume in the image
+    uint32    nBlockSize;
+    uint32    nBlessed;
+    TPlusTree Extents;
+    TPlusTree Catalog;
+};
+
+static void PlusForkOf (const uint8 *pForkData, uint32 nFileID, TPlusFork *pFork)
+{
+    pFork->nSize   = BE64 (pForkData);
+    pFork->nFileID = nFileID;
+    memcpy (pFork->Extents, pForkData + kForkExtents, kForkExtentsLen);
+}
+
+static bool PlusFindOverflow (TPlusVolume *pVol, const TPlusFork *pFork, uint32 nStart, uint8 *pExtents);
+
+// nLength bytes at nOffset in a fork, across as many extents as it takes. The
+// first eight come with the fork; each further eight are an extents overflow
+// record keyed by the fork block they start at.
+static bool PlusForkRead (TPlusVolume *pVol, const TPlusFork *pFork, uint64 nOffset,
+                          uint8 *pBuffer, uint32 nLength)
+{
+    if (nOffset > pFork->nSize || nLength > pFork->nSize - nOffset)
     {
-        pName[0] = '\0';
+        return false;
     }
-    hfsvol *pVolume = MountReadOnly (pPath);
-    if (pVolume == 0)
+
+    uint8  Extents[kForkExtentsLen];
+    uint32 nFirst = 0;              // the fork block Extents[0] starts at
+    memcpy (Extents, pFork->Extents, sizeof Extents);
+
+    // A fork of 2^32 blocks is the format's own limit, so this many records of
+    // eight is more than any volume holds.
+    for (unsigned nGuard = 0; nLength > 0 && nGuard < 1u << 20; nGuard++)
+    {
+        const uint64 nBlock = nOffset / pVol->nBlockSize;
+        if (nBlock < nFirst)
+        {
+            nFirst = 0;
+            memcpy (Extents, pFork->Extents, sizeof Extents);
+        }
+
+        uint32 nCovered = nFirst;
+        int    nFound   = -1;
+        for (int e = 0; e < 8; e++)
+        {
+            const uint32 nCount = BE32 (Extents + 8 * e + 4);
+            if (nCount == 0)
+            {
+                return false;       // a hole: the fork is shorter than it says
+            }
+            if (nBlock < (uint64) nCovered + nCount)
+            {
+                nFound = e;
+                break;
+            }
+            nCovered += nCount;
+        }
+
+        if (nFound < 0)
+        {
+            if (!PlusFindOverflow (pVol, pFork, nCovered, Extents))
+            {
+                return false;
+            }
+            nFirst = nCovered;
+            continue;
+        }
+
+        const uint32 nStart = BE32 (Extents + 8 * nFound);
+        const uint32 nCount = BE32 (Extents + 8 * nFound + 4);
+        const uint64 nInto  = nOffset % pVol->nBlockSize;
+        const uint64 nLeft  = ((uint64) nCovered + nCount - nBlock) * pVol->nBlockSize - nInto;
+        const uint32 nChunk = nLength < nLeft ? nLength : (uint32) nLeft;
+        const loff_t nWhere = pVol->nBase
+                            + (loff_t) ((uint64) nStart + (nBlock - nCovered)) * pVol->nBlockSize
+                            + (loff_t) nInto;
+
+        if (Sys_read (pVol->fh, pBuffer, nWhere, nChunk) != nChunk)
+        {
+            return false;
+        }
+        pBuffer += nChunk;
+        nOffset += nChunk;
+        nLength -= nChunk;
+    }
+    return nLength == 0;
+}
+
+static bool PlusReadNode (TPlusVolume *pVol, TPlusTree *pTree, uint32 nNode)
+{
+    return nNode < pTree->nNodes
+        && PlusForkRead (pVol, &pTree->Fork, (uint64) nNode * pTree->nNodeSize, pTree->pNode, pTree->nNodeSize);
+}
+
+// Record nRecord of the node in pTree->pNode: where it starts (its key's length
+// field), and how long the whole record is. False when the node's offsets do not
+// hold together: each record lies between the descriptor and the offset table,
+// after the one before it.
+static bool PlusRecord (const TPlusTree *pTree, unsigned nRecord, const uint8 **ppRecord, unsigned *pnLength)
+{
+    const uint8   *pNode    = pTree->pNode;
+    const unsigned nRecords = BE16 (pNode + kNodeRecords);
+    const unsigned nTable   = pTree->nNodeSize - 2 * (nRecords + 1);
+    if (nRecord >= nRecords || 2 * (nRecords + 1) > pTree->nNodeSize - kNodeDescLen)
+    {
+        return false;
+    }
+
+    const unsigned nFrom = BE16 (pNode + pTree->nNodeSize - 2 * (nRecord + 1));
+    const unsigned nTo   = BE16 (pNode + pTree->nNodeSize - 2 * (nRecord + 2));
+    if (nFrom < kNodeDescLen || nTo <= nFrom || nTo > nTable)
+    {
+        return false;
+    }
+    *ppRecord = pNode + nFrom;
+    *pnLength = nTo - nFrom;
+    return true;
+}
+
+// The bytes a record's key takes, length field included, rounded to even as
+// the record's data starts on a word. 0 when the key overruns the record.
+static unsigned PlusKeySpan (const uint8 *pRecord, unsigned nLength)
+{
+    if (nLength < 2)
     {
         return 0;
     }
-    unsigned long nSize = 0;
-    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 0, pName, nNameSize, &nSize);
-    if (pFile != 0)
+    const unsigned nSpan = (2 + BE16 (pRecord) + 1) & ~1u;
+    return nSpan <= nLength ? nSpan : 0;
+}
+
+// Compare a record's key with the one wanted: negative, zero, positive as the
+// key sorts before, equal to, or after it.
+typedef int (*TPlusCompare) (const uint8 *pKey, unsigned nSpan, const void *pWanted);
+
+// Descend from the root to the leaf where the key wanted belongs: at each index
+// node, the child of the last record whose key is not after it (the first, when
+// all are). The leaf is left in pTree->pNode.
+static bool PlusFindLeaf (TPlusVolume *pVol, TPlusTree *pTree, TPlusCompare Compare, const void *pWanted)
+{
+    uint32 nNode = pTree->nRoot;
+    for (int nDepth = 0; nDepth < kMaxTreeDepth; nDepth++)
     {
-        hfs_close (pFile);
+        if (!PlusReadNode (pVol, pTree, nNode))
+        {
+            return false;
+        }
+        const uint8 nKind = pTree->pNode[kNodeKind];
+        if (nKind == kLeafNode)
+        {
+            return true;
+        }
+        if (nKind != kIndexNode)
+        {
+            return false;
+        }
+
+        const unsigned nRecords = BE16 (pTree->pNode + kNodeRecords);
+        bool bChild = false;
+        for (unsigned r = 0; r < nRecords; r++)
+        {
+            const uint8 *pRecord;
+            unsigned     nLength, nSpan;
+            if (!PlusRecord (pTree, r, &pRecord, &nLength) || (nSpan = PlusKeySpan (pRecord, nLength)) == 0)
+            {
+                return false;
+            }
+            if (bChild && Compare (pRecord, nSpan, pWanted) > 0)
+            {
+                break;
+            }
+            const unsigned nPointer = pTree->bVariableIndexKeys ? nSpan : pTree->nIndexKeySpan;
+            if (nPointer + 4 > nLength)
+            {
+                return false;
+            }
+            nNode  = BE32 (pRecord + nPointer);
+            bChild = true;
+        }
+        if (!bChild)
+        {
+            return false;
+        }
     }
-    else
+    return false;
+}
+
+// Extents overflow keys: fork type, file, first fork block (TN1150,
+// HFSPlusExtentKey), compared in that order.
+struct TPlusExtentKey
+{
+    uint8  nForkType;
+    uint32 nFileID;
+    uint32 nStart;
+};
+
+static int PlusCompareExtent (const uint8 *pKey, unsigned nSpan, const void *pWanted)
+{
+    const TPlusExtentKey *pW = (const TPlusExtentKey *) pWanted;
+    if (nSpan < 12)
     {
-        nSize = 0;
+        return 1;
     }
-    hfs_umount (pVolume);
-    return nSize;
+    if (pKey[2] != pW->nForkType)
+    {
+        return pKey[2] < pW->nForkType ? -1 : 1;
+    }
+    if (BE32 (pKey + 4) != pW->nFileID)
+    {
+        return BE32 (pKey + 4) < pW->nFileID ? -1 : 1;
+    }
+    if (BE32 (pKey + 8) != pW->nStart)
+    {
+        return BE32 (pKey + 8) < pW->nStart ? -1 : 1;
+    }
+    return 0;
+}
+
+// The data fork's eight extents that start at fork block nStart. The extents
+// file has none of its own (TN1150): its fork record is all of it.
+static bool PlusFindOverflow (TPlusVolume *pVol, const TPlusFork *pFork, uint32 nStart, uint8 *pExtents)
+{
+    if (pFork->nFileID == kExtentsFileID || pVol->Extents.pNode == 0)
+    {
+        return false;
+    }
+    const TPlusExtentKey Wanted = { 0, pFork->nFileID, nStart };
+    if (!PlusFindLeaf (pVol, &pVol->Extents, PlusCompareExtent, &Wanted))
+    {
+        return false;
+    }
+
+    const unsigned nRecords = BE16 (pVol->Extents.pNode + kNodeRecords);
+    for (unsigned r = 0; r < nRecords; r++)
+    {
+        const uint8 *pRecord;
+        unsigned     nLength, nSpan;
+        if (!PlusRecord (&pVol->Extents, r, &pRecord, &nLength) || (nSpan = PlusKeySpan (pRecord, nLength)) == 0)
+        {
+            return false;
+        }
+        if (PlusCompareExtent (pRecord, nSpan, &Wanted) == 0 && nLength - nSpan >= kForkExtentsLen)
+        {
+            memcpy (pExtents, pRecord + nSpan, kForkExtentsLen);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Catalog keys sort by parent folder, then by name. A folder's thread record
+// has the folder itself as parent and an empty name, so it sorts first among
+// that folder's children: searching for it finds the leaf where they begin,
+// with no Unicode name comparison to get right.
+static int PlusCompareFolder (const uint8 *pKey, unsigned nSpan, const void *pWanted)
+{
+    const uint32 nFolder = *(const uint32 *) pWanted;
+    if (nSpan < 8)
+    {
+        return 1;
+    }
+    const uint32 nParent = BE32 (pKey + 2);
+    if (nParent != nFolder)
+    {
+        return nParent < nFolder ? -1 : 1;
+    }
+    return BE16 (pKey + 6) == 0 ? 0 : 1;
+}
+
+static bool PlusOpenTree (TPlusVolume *pVol, TPlusTree *pTree)
+{
+    uint8 Header[512];              // the smallest node there is
+    if (!PlusForkRead (pVol, &pTree->Fork, 0, Header, sizeof Header) || Header[kNodeKind] != kHeaderNode)
+    {
+        return false;
+    }
+    const uint8 *pRec = Header + kNodeDescLen;
+    pTree->nNodeSize = BE16 (pRec + kHdrNodeSize);
+    if (!IsPowerOfTwo (pTree->nNodeSize, 512, 32768))
+    {
+        return false;
+    }
+    pTree->nRoot  = BE32 (pRec + kHdrRootNode);
+    pTree->nNodes = BE32 (pRec + kHdrTotalNodes);
+    if (pTree->nNodes > pTree->Fork.nSize / pTree->nNodeSize)
+    {
+        pTree->nNodes = (uint32) (pTree->Fork.nSize / pTree->nNodeSize);
+    }
+    pTree->nIndexKeySpan      = (2 + BE16 (pRec + kHdrMaxKeyLength) + 1) & ~1u;
+    pTree->bVariableIndexKeys = (BE32 (pRec + kHdrAttributes) & kVariableIndexKeys) != 0;
+    pTree->pNode = (uint8 *) malloc (pTree->nNodeSize);
+    return pTree->pNode != 0;
+}
+
+static void PlusClose (TPlusVolume *pVol)
+{
+    free (pVol->Extents.pNode);
+    free (pVol->Catalog.pNode);
+    if (pVol->fh != 0)
+    {
+        Sys_close (pVol->fh);
+    }
+}
+
+// Find the HFS+ volume — in the image, in its Apple_HFS partition, or behind an
+// HFS wrapper — and open its two B-trees. False, silently, for anything that is
+// not an HFS+ volume with a blessed folder: that is most volumes, and no error.
+static bool PlusOpen (TPlusVolume *pVol, const char *pPath)
+{
+    memset (pVol, 0, sizeof *pVol);
+    pVol->fh = Sys_open (CardPath (pPath), true, false);
+    if (pVol->fh == 0)
+    {
+        return false;
+    }
+
+    uint8 Block[512];
+    pVol->nBase = FindVolumeStart (pVol->fh);
+    if (Sys_read (pVol->fh, Block, pVol->nBase + kMDBOffset, sizeof Block) != sizeof Block)
+    {
+        return false;
+    }
+    if (BE16 (Block) == kHfsSignature && BE16 (Block + kMdbEmbedSig) == kPlusSignature)
+    {
+        pVol->nBase += (loff_t) BE16 (Block + kMdbAlBlSt) * 512
+                     + (loff_t) BE16 (Block + kMdbEmbedExtent) * BE32 (Block + kMdbAlBlkSiz);
+        if (Sys_read (pVol->fh, Block, pVol->nBase + kMDBOffset, sizeof Block) != sizeof Block)
+        {
+            return false;
+        }
+    }
+    if (BE16 (Block) != kPlusSignature)
+    {
+        return false;
+    }
+
+    pVol->nBlockSize = BE32 (Block + kPlusBlockSize);
+    pVol->nBlessed   = BE32 (Block + kPlusFinderInfo);
+    if (!IsPowerOfTwo (pVol->nBlockSize, 512, 1u << 20) || pVol->nBlessed == 0)
+    {
+        return false;
+    }
+    PlusForkOf (Block + kPlusExtentsFork, kExtentsFileID, &pVol->Extents.Fork);
+    PlusForkOf (Block + kPlusCatalogFork, kCatalogFileID, &pVol->Catalog.Fork);
+
+    // Without the extents file only a fragmented catalog or file is out of reach.
+    if (!PlusOpenTree (pVol, &pVol->Extents))
+    {
+        free (pVol->Extents.pNode);
+        pVol->Extents.pNode = 0;
+    }
+    return PlusOpenTree (pVol, &pVol->Catalog);
+}
+
+// HFS+ names are UTF-16, decomposed (TN1150, "Unicode Subtleties"): an accented
+// letter is its base letter and a combining mark. The menu shows MacRoman, as
+// libhfs gives HFS names; ASCII is kept, a combining mark dropped ("é" reads
+// "e"), and anything else becomes '?'.
+static void PlusName (const uint8 *pUnicode, unsigned nChars, char *pName, size_t nNameSize)
+{
+    size_t nOut = 0;
+    for (unsigned i = 0; i < nChars && nOut + 1 < nNameSize; i++)
+    {
+        const unsigned c = BE16 (pUnicode + 2 * i);
+        if (c >= 0x0300 && c <= 0x036F)
+        {
+            continue;
+        }
+        pName[nOut++] = c >= 0x20 && c < 0x7F ? (char) c : '?';
+    }
+    pName[nOut] = '\0';
+}
+
+// The 'tbxi' of an HFS+ volume's blessed folder: its data fork into pFile, its
+// name into pName. 1 found, 0 none, -1 the catalog could not be read.
+static int PlusFindRomFile (TPlusVolume *pVol, TPlusFork *pFile, char *pName, size_t nNameSize)
+{
+    TPlusTree *pTree = &pVol->Catalog;
+    if (!PlusFindLeaf (pVol, pTree, PlusCompareFolder, &pVol->nBlessed))
+    {
+        return -1;
+    }
+
+    // The folder's children follow its thread record, over as many leaves as
+    // they fill; the walk ends at the first record of another folder.
+    for (uint32 nVisited = 0; nVisited < pTree->nNodes; nVisited++)
+    {
+        const unsigned nRecords = BE16 (pTree->pNode + kNodeRecords);
+        for (unsigned r = 0; r < nRecords; r++)
+        {
+            const uint8 *pRecord;
+            unsigned     nLength, nSpan;
+            if (!PlusRecord (pTree, r, &pRecord, &nLength) || (nSpan = PlusKeySpan (pRecord, nLength)) < 8)
+            {
+                return -1;
+            }
+            const uint32 nParent = BE32 (pRecord + 2);
+            if (nParent < pVol->nBlessed)
+            {
+                continue;
+            }
+            if (nParent > pVol->nBlessed)
+            {
+                return 0;
+            }
+
+            const uint8 *pData = pRecord + nSpan;
+            if (nLength - nSpan < kFileRecordLen || BE16 (pData) != kFileRecord
+                || memcmp (pData + kFileType, "tbxi", 4) != 0)
+            {
+                continue;
+            }
+            const unsigned nChars = BE16 (pRecord + 6);
+            if (8 + 2 * nChars > nSpan)
+            {
+                return -1;
+            }
+            PlusForkOf (pData + kFileDataFork, BE32 (pData + kFileID), pFile);
+            if (pName != 0 && nNameSize > 0)
+            {
+                PlusName (pRecord + 8, nChars, pName, nNameSize);
+            }
+            return 1;
+        }
+
+        const uint32 nNext = BE32 (pTree->pNode);       // fLink
+        if (nNext == 0)
+        {
+            return 0;
+        }
+        if (!PlusReadNode (pVol, pTree, nNext) || pTree->pNode[kNodeKind] != kLeafNode)
+        {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+// HfsReadRomFile and HfsRomFileName on an HFS+ volume. With pBuffer null, only
+// the name and the size; otherwise the file read whole, or 0.
+static unsigned long PlusRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
+                                  char *pName, size_t nNameSize)
+{
+    TPlusVolume Vol;
+    TPlusFork   File;
+    unsigned long nGot = 0;
+    int nFound = 0;
+
+    if (PlusOpen (&Vol, pPath))
+    {
+        nFound = PlusFindRomFile (&Vol, &File, pName, nNameSize);
+    }
+    else if (Vol.nBlessed != 0)
+    {
+        nFound = -1;                // an HFS+ volume with a System, unreadable
+    }
+
+    if (nFound < 0)
+    {
+        CLogger::Get ()->Write (FROM, LogWarning, "%s: the HFS+ catalog cannot be read", pPath);
+    }
+    else if (nFound > 0 && pBuffer == 0)
+    {
+        nGot = (unsigned long) File.nSize;
+    }
+    else if (nFound > 0)
+    {
+        if (File.nSize > 0 && File.nSize <= nMax)
+        {
+            if (PlusForkRead (&Vol, &File, 0, (uint8 *) pBuffer, (uint32) File.nSize))
+            {
+                nGot = (unsigned long) File.nSize;
+            }
+            else
+            {
+                CLogger::Get ()->Write (FROM, LogWarning, "%s: \"%s\" cannot be read whole",
+                                        pPath, pName != 0 ? pName : "tbxi");
+            }
+        }
+        else
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "%s: \"%s\" is %llu bytes, more than the %lu a ROM file can be",
+                                    pPath, pName != 0 ? pName : "tbxi", (unsigned long long) File.nSize, nMax);
+        }
+    }
+
+    PlusClose (&Vol);
+    return nGot;
 }
 
 unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
@@ -633,10 +1194,12 @@ unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nM
         pName[0] = '\0';
     }
 
+    // libhfs first: a plain HFS volume, or the wrapper of an HFS+ one. A
+    // volume libhfs cannot mount may still be HFS+ without a wrapper.
     hfsvol *pVolume = MountReadOnly (pPath);
     if (pVolume == 0)
     {
-        return 0;
+        return PlusRomFile (pPath, pBuffer, nMax, pName, nNameSize);
     }
 
     // Type 'tbxi', creator 'chrp' on every file Apple shipped; the creator is
@@ -657,10 +1220,38 @@ unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nM
         }
         hfs_close (pFile);
     }
-
     hfs_umount (pVolume);
+
+    // None in the HFS view: an HFS wrapper shows only its stub System.
+    if (pFile == 0)
+    {
+        return PlusRomFile (pPath, pBuffer, nMax, pName, nNameSize);
+    }
     // A short read is a damaged volume or file: nothing half-read is handed on.
     return nGot == nSize ? nGot : 0;
+}
+
+unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize)
+{
+    if (pName != 0 && nNameSize > 0)
+    {
+        pName[0] = '\0';
+    }
+
+    hfsvol *pVolume = MountReadOnly (pPath);
+    if (pVolume == 0)
+    {
+        return PlusRomFile (pPath, 0, 0, pName, nNameSize);
+    }
+
+    unsigned long nSize = 0;
+    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 0, pName, nNameSize, &nSize);
+    if (pFile != 0)
+    {
+        hfs_close (pFile);
+    }
+    hfs_umount (pVolume);
+    return pFile != 0 ? nSize : PlusRomFile (pPath, 0, 0, pName, nNameSize);
 }
 
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)

@@ -139,7 +139,7 @@ hfs_%.o: $(LIBHFS)/%.c
 check_platform.o: check_platform.cpp
 	$(CXX) $(PLATFORM_CXXFLAGS) -MMD -MP -c -o $@ $<
 
-check_platform: check_platform.o $(PLATFORM_OBJS) $(HFS_OBJS)
+check_platform: check_platform.o hfsplus_image.o $(PLATFORM_OBJS) $(HFS_OBJS)
 	$(CXX) -o $@ $^
 
 # Okapia_Prefs written beside and renamed: prefs_okapia.cpp compiled as the
