@@ -173,6 +173,32 @@ nothing structural, passes it, since Mac OS clears it itself (below). Until
 2026-11-28 the check was `fsck_hfs -q`, which reads the clean flag and nothing else, so the earlier "verified on
 System 7.1 and 7.6" said only that bit 8 was set.
 
+### HFS+ volumes
+
+**libhfs reads HFS only.** The Mac OS 8.5 installer formats in HFS+ by default, inside an HFS *wrapper* (TN1150):
+a small HFS volume holding a stub System, a text file and, as a spared-blocks extent, the HFS+ volume
+(`drEmbedSigWord` `H+`, `drEmbedExtent`). libhfs mounts the wrapper and sees only that; a bare HFS+ volume it refuses.
+So the one thing read from HFS+ — the blessed folder's `Mac OS ROM` for the PowerPC engine — is parsed by hand,
+read-only, through `Sys_read` (`hfs_volume_okapia.cpp:1005`, `PlusOpen`): the volume found as Basilisk finds it
+(`FindVolumeStart`), the wrapper followed, then the volume header's `finderInfo[0]` (the blessed folder), the
+catalog B-tree descended to that folder's thread record and walked along the leaves while the parent stays the
+folder, and the extents overflow B-tree for a catalog or file past eight extents. Searching for the thread record
+(parent = folder, empty name) needs no Unicode name comparison, since the empty name sorts first. Every offset and
+length taken from the disk is bounded before use: a damaged volume gives no ROM, never a fault. Names come back
+ASCII, combining marks dropped (HFS+ stores `é` as `e` + U+0301).
+
+`HfsReadRomFile` and `HfsRomFileName` try libhfs first and fall back to this reader when the HFS view has no
+`tbxi` or does not mount. Tested on the host against volumes built to TN1150 at test time
+(`tests/host/hfsplus_image.cpp`: bare, in a partition map, in a libhfs-made wrapper, a three-level catalog, forks in
+twenty extents, fixed index keys, damaged volumes, a thousand random corruptions, once under AddressSanitizer), and
+on a real Mac OS 8.5 install: its `Mac OS ROM` 1.1.2, 1,901,826 bytes, byte-identical to what macOS's own HFS+
+driver reads (2026-12-03).
+
+**The startup check sees the wrapper, not the HFS+ volume.** Mac OS never mounts the wrapper, so its MDB stays at
+`drAtrb` `8200` (software-locked, spared blocks, never "unmounted"): `HfsInspect` reports it in use at every start
+and `HfsRepair` scavenges it. Measured on a copy (2026-12-03): the wrapper's bitmap untouched, `drLsMod` and
+`drWrCnt` rewritten, nothing else; the HFS+ volume itself is not checked. Open below.
+
 ## Status
 
 - [x] Raw images on the card, read and write; a SIGKILL leaves the volume structurally sound (2026-08-26)
@@ -206,6 +232,9 @@ System 7.1 and 7.6" said only that bit 8 was set.
 - [ ] FatFs fast seek (`FF_USE_FASTSEEK`) for large images — see the
       [bottleneck study](../notes/research/bottlenecks.md)
 - [ ] `hfsck`-level checks (MDB and B-trees) before trusting a repair on a damaged volume
+- [x] The `Mac OS ROM` read from HFS+ volumes, bare, partitioned or wrapped; host tests (2026-12-03)
+- [ ] HFS wrappers at the startup check: recognise one (`drEmbedSigWord` `H+`) and leave it alone, and read the HFS+
+      volume's own `kHFSVolumeUnmountedBit` instead (inventory, System version and repair still see the wrapper)
 
 ### Provisioning
 
@@ -274,10 +303,12 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
 - **2026-09-09** — Volumes as hard disk, read-only or CD-ROM from the boot menu; new volume.
 - **2026-09-15** — Card preparation moved to `card_okapia.cpp` for both engines; volumes past 2 GiB.
 - **2026-11-26** — An unrepaired dirty volume boots (7.0.1, 7.5.5, 8.1); the August refusal is not reproduced.
+- **2026-12-03** — HFS+ reader for the startup volume's ROM file; the wrapper seen by the startup check.
 
 ## References
 
 - `BasiliskII/src/disk.cpp:120`, `:161`; `cdrom.cpp:194`, `:324`; `Unix/sys_unix.cpp`
+- Apple TN1150, *HFS Plus Volume Format* (volume header, B-trees, catalog and extents keys, wrapper)
 - libhfs `volume.c:140`, `:241`, `:440`, `:1059`; `file.c:16`; `hfs.c:53`
 - BlueSCSI v2 `BlueSCSI_disk.cpp:2740`, `QuirksCheck.cpp`
 - circle-newlib `libgloss/circle/io.cpp` (`CGlueIoFatFs::LSeek`, `_lseek`), `cglueio.h`
