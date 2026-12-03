@@ -38,7 +38,7 @@ without looking away from it (`okapia_chooser.cpp`, columns `ColMounted` … `Co
 | Mount as | a pop-up in each row: Hard disk, Read-only (the `*` prefix), or CD-ROM (a `cdrom` line; a disc can be the startup volume, through the boot driver). A volume no line names yet is offered as a CD-ROM when its file is a CD image (`.iso`, `.toast`, `.cdr`, `IsCdImage()` in `okapia_menu.cpp`), as a hard disk otherwise; a `disk` line keeps the choice of a hard disk |
 | Startup | the one volume the Mac starts from; its `disk` line goes first (the order **is** the setting) |
 | line under the list | about the selected volume: its file, free space (a CD's size) and state, ready or in use |
-| Emulator | 68k (Basilisk II) or PowerPC (SheepShaver): active for a universal System, greyed but shown otherwise. Beside it, the ROM that would start the volume, in the engines' order (`RomText()` in `okapia_chooser.cpp`): `romppc` when the card holds it, then the volume's own "Mac OS ROM" ("du volume"), then `rom`; `rom` for the 68k. It changes with the emulator chosen |
+| Emulator | 68k (Basilisk II) or PowerPC (SheepShaver): active for a universal System, greyed but shown otherwise. Beside it, the ROM that would start the volume, in the engines' order (`RomText()` in `okapia_chooser.cpp`): `romppc` when the card holds it, then the volume's own "Mac OS ROM" with the short version of its `'vers'` 1, as the Finder's Get Info gives it ("Mac OS ROM 1.1.2 du volume"; HFS or HFS+, `HfsRomFileName()`), then `rom`; `rom` for the 68k. It changes with the emulator chosen |
 
 A list column is a mark (tick or radio), text or a pop-up (`TListColumn::Kind` in `okapia_widgets.h`), and leads
 the row or follows the name (`bLeading`). A pop-up cell opens the screen's one menu over the cell

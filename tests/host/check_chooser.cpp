@@ -814,7 +814,8 @@ int main (void)
         Expect (strstr (RomLine (), "quadra650.rom") != 0, "a universal System on the 68k shows rom");
         pW[FindPopup ()].nChoice = 1;
         Operate (FindPopup ());
-        Expect (strstr (RomLine (), "Mac OS ROM") != 0 && strstr (RomLine (), Str (StrRomOfVolume)) != 0,
+        Expect (strstr (RomLine (), "Mac OS ROM") != 0 && strstr (RomLine (), Str (StrRomOfVolume)) != 0
+                && strstr (RomLine (), "1.1") == 0,
                 "the same on the PowerPC shows its own Mac OS ROM");
         snprintf (s_Model.RomPowerPC, sizeof s_Model.RomPowerPC, "%s", "/newworld.rom");
         Operate (FindPopup ());
@@ -824,6 +825,16 @@ int main (void)
         pW[FindPopup ()].nChoice = 0;
         Operate (FindPopup ());
         Expect (strstr (RomLine (), Str (StrRomNone)) != 0, "no ROM at all says so");
+    }
+
+    // A volume whose ROM file states its version: the line gives it, as the
+    // Finder's Get Info does, between the name and "on this volume".
+    {
+        Open ();
+        Select (5);
+        char Want[64];
+        snprintf (Want, sizeof Want, "Mac OS ROM 1.1.2 %s", Str (StrRomOfVolume));
+        Expect (strstr (RomLine (), Want) != 0, "the volume's ROM with its version");
     }
 
     printf ("\n%u failure(s)\n", s_nFailures);

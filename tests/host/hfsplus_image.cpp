@@ -103,6 +103,7 @@ struct TFork
 {
     uint64_t             nSize = 0;
     uint32_t             nFileID = 0;
+    uint8_t              nForkType = 0;    // 0 data, 0xFF resource
     std::vector<TExtent> Extents;
 };
 
@@ -157,7 +158,7 @@ void Overflow (const TFork &Fork, std::vector<TRecord> &Out)
         {
             TRecord r;
             Add16 (r.Key, 10);
-            r.Key.push_back (0);    // data fork
+            r.Key.push_back (Fork.nForkType);
             r.Key.push_back (0);
             Add32 (r.Key, Fork.nFileID);
             Add32 (r.Key, nCovered);
@@ -358,7 +359,7 @@ std::vector<uint8_t> MakeHfsPlus (const THfsPlusSpec &Spec, THfsPlusLayout *pLay
     TAllocator Alloc { BlocksFor (4096, nBlockSize) };      // the volume header's blocks
 
     // The files' data first: the catalog records where it is.
-    std::vector<TFork> Files (Spec.nEntries);
+    std::vector<TFork> Files (Spec.nEntries), Resources (Spec.nEntries);
     for (unsigned i = 0; i < Spec.nEntries; i++)
     {
         const THfsPlusEntry &e = Spec.pEntries[i];
@@ -367,6 +368,11 @@ std::vector<uint8_t> MakeHfsPlus (const THfsPlusSpec &Spec, THfsPlusLayout *pLay
             Files[i].nSize   = e.nSize;
             Files[i].nFileID = e.nID;
             Files[i].Extents = Alloc.Take (BlocksFor (e.nSize, nBlockSize), e.nPieces);
+            Resources[i].nSize     = e.nResourceSize;
+            Resources[i].nFileID   = e.nID;
+            Resources[i].nForkType = 0xFF;
+            Resources[i].Extents   = Alloc.Take (BlocksFor (e.nResourceSize, nBlockSize),
+                                                 e.nResourcePieces);
         }
     }
 
@@ -389,6 +395,7 @@ std::vector<uint8_t> MakeHfsPlus (const THfsPlusSpec &Spec, THfsPlusLayout *pLay
         memcpy (&File[48], e.pType, 4);
         memcpy (&File[52], "chrp", 4);
         ForkData (&File[88], Files[i]);
+        ForkData (&File[168], Resources[i]);
         Catalog.push_back ({ CatalogKey (e.nParent, e.pName), File });
         Catalog.push_back ({ CatalogKey (e.nID, ""), ThreadRecord (4, e.nParent, e.pName) });
     }
@@ -406,6 +413,10 @@ std::vector<uint8_t> MakeHfsPlus (const THfsPlusSpec &Spec, THfsPlusLayout *pLay
     if (!Spec.bDropOverflow)
     {
         for (const TFork &f : Files)
+        {
+            Overflow (f, Extents);
+        }
+        for (const TFork &f : Resources)
         {
             Overflow (f, Extents);
         }
@@ -427,6 +438,7 @@ std::vector<uint8_t> MakeHfsPlus (const THfsPlusSpec &Spec, THfsPlusLayout *pLay
         if (!Spec.pEntries[i].bFolder)
         {
             WriteFork (Image, Files[i], Spec.pEntries[i].pData, nBlockSize);
+            WriteFork (Image, Resources[i], Spec.pEntries[i].pResource, nBlockSize);
         }
     }
     TBytes Nodes;

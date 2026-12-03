@@ -437,13 +437,33 @@ enum
     kTypeEntryLen   = 8
 };
 
-static bool ReadAt (hfsfile *pFile, unsigned long nOffset, void *pBuffer, unsigned long nLength)
+// A resource fork, wherever it lies: a file libhfs opened (an HFS volume), or
+// a fork the HFS+ reader found (its definitions are further down). The parser
+// below reads both through ReadAt and never asks which.
+struct TPlusVolume;
+struct TPlusFork;
+static bool PlusForkRead (TPlusVolume *pVol, const TPlusFork *pFork, uint64 nOffset,
+                          uint8 *pBuffer, uint32 nLength);
+
+struct TResFork
 {
-    if (hfs_seek (pFile, (long) nOffset, HFS_SEEK_SET) == (unsigned long) -1)
+    hfsfile         *pFile;
+    TPlusVolume     *pVol;
+    const TPlusFork *pFork;
+};
+
+static bool ReadAt (const TResFork &Fork, unsigned long nOffset, void *pBuffer, unsigned long nLength)
+{
+    if (Fork.pFile == 0)
+    {
+        return Fork.pVol != 0 && nLength <= 0xFFFFFFFFul
+            && PlusForkRead (Fork.pVol, Fork.pFork, nOffset, (uint8 *) pBuffer, (uint32) nLength);
+    }
+    if (hfs_seek (Fork.pFile, (long) nOffset, HFS_SEEK_SET) == (unsigned long) -1)
     {
         return false;
     }
-    return hfs_read (pFile, pBuffer, nLength) == nLength;
+    return hfs_read (Fork.pFile, pBuffer, nLength) == nLength;
 }
 
 // Locate one resource type in the map: where its reference list is, how many
@@ -452,11 +472,11 @@ static bool ReadAt (hfsfile *pFile, unsigned long nOffset, void *pBuffer, unsign
 //
 // Split out of FindResource because presence is a question of its own: the
 // System's flavour is read from two types whose data nobody wants.
-static bool FindTypeList (hfsfile *pFile, const char *pType,
+static bool FindTypeList (const TResFork &Fork, const char *pType,
                           uint32 *pnDataOff, uint32 *pnRefList, unsigned *pnRefs)
 {
     uint8 Header[kResHeaderLen];
-    if (!ReadAt (pFile, 0, Header, sizeof Header))
+    if (!ReadAt (Fork, 0, Header, sizeof Header))
     {
         return false;
     }
@@ -465,14 +485,14 @@ static bool FindTypeList (hfsfile *pFile, const char *pType,
     const uint32 nMapOff = BE32 (Header + 4);
 
     uint8 MapHead[4];
-    if (!ReadAt (pFile, nMapOff + kResMapTypeOff, MapHead, sizeof MapHead))
+    if (!ReadAt (Fork, nMapOff + kResMapTypeOff, MapHead, sizeof MapHead))
     {
         return false;
     }
     const uint32 nTypeList = nMapOff + BE16 (MapHead);
 
     uint8 Count[2];
-    if (!ReadAt (pFile, nTypeList, Count, sizeof Count))
+    if (!ReadAt (Fork, nTypeList, Count, sizeof Count))
     {
         return false;
     }
@@ -481,7 +501,7 @@ static bool FindTypeList (hfsfile *pFile, const char *pType,
     for (unsigned i = 0; i < nTypes; i++)
     {
         uint8 Entry[kTypeEntryLen];
-        if (!ReadAt (pFile, nTypeList + 2 + i * kTypeEntryLen, Entry, sizeof Entry))
+        if (!ReadAt (Fork, nTypeList + 2 + i * kTypeEntryLen, Entry, sizeof Entry))
         {
             return false;
         }
@@ -499,20 +519,21 @@ static bool FindTypeList (hfsfile *pFile, const char *pType,
 // Is there at least one resource of this type? Not the same question as
 // FindResource returning non-zero: that answers with a length, and a resource
 // of length zero exists just as much as any other.
-static bool HasResourceType (hfsfile *pFile, const char *pType)
+static bool HasResourceType (const TResFork &Fork, const char *pType)
 {
     uint32   nDataOff, nRefList;
     unsigned nRefs;
-    return FindTypeList (pFile, pType, &nDataOff, &nRefList, &nRefs);
+    return FindTypeList (Fork, pType, &nDataOff, &nRefList, &nRefs);
 }
 
-// Find one resource of the given type, preferring the lowest id, and leave the
-// fork positioned on its data. Returns its length, or 0.
-static unsigned long FindResource (hfsfile *pFile, const char *pType)
+// Find one resource of the given type, preferring the lowest id: its length,
+// or 0, and where its data starts in the fork. A libhfs file is also left
+// positioned on that data.
+static unsigned long FindResource (const TResFork &Fork, const char *pType, uint32 *pnData = 0)
 {
     uint32   nDataOff, nRefList;
     unsigned nRefs;
-    if (!FindTypeList (pFile, pType, &nDataOff, &nRefList, &nRefs))
+    if (!FindTypeList (Fork, pType, &nDataOff, &nRefList, &nRefs))
     {
         return 0;
     }
@@ -525,7 +546,7 @@ static unsigned long FindResource (hfsfile *pFile, const char *pType)
     for (unsigned i = 0; i < nRefs; i++)
     {
         uint8 Ref[kRefEntryLen];
-        if (!ReadAt (pFile, nRefList + i * kRefEntryLen, Ref, sizeof Ref))
+        if (!ReadAt (Fork, nRefList + i * kRefEntryLen, Ref, sizeof Ref))
         {
             return 0;
         }
@@ -544,11 +565,62 @@ static unsigned long FindResource (hfsfile *pFile, const char *pType)
     }
 
     uint8 Length[4];
-    if (!ReadAt (pFile, nDataOff + nBest, Length, sizeof Length))
+    if (!ReadAt (Fork, nDataOff + nBest, Length, sizeof Length))
     {
         return 0;
     }
-    return BE32 (Length);       // the fork is now positioned on the data itself
+    if (pnData != 0)
+    {
+        *pnData = nDataOff + nBest + 4;
+    }
+    return BE32 (Length);       // a libhfs file is now positioned on the data itself
+}
+
+// A 'vers' resource's short version string, "1.1.2", from what was read of it:
+// BCD major, minor and bugfix in one BCD byte, stage, prerelease, region, then
+// the Pascal string. Its length byte is data from the volume, so it is clamped
+// to what was actually read and to the destination — in that order, because a
+// short read is the case where trusting it reads someone else's bytes.
+static bool VersShort (const uint8 *pVers, unsigned long nGot, char *pOut, size_t nOutSize)
+{
+    if (nGot < 7 || nOutSize == 0)
+    {
+        return false;
+    }
+    unsigned long nShort = pVers[6];
+    if (nShort > nGot - 7)
+    {
+        nShort = nGot - 7;
+    }
+    if (nShort > nOutSize - 1)
+    {
+        nShort = nOutSize - 1;
+    }
+    memcpy (pOut, pVers + 7, nShort);
+    pOut[nShort] = '\0';
+    return true;
+}
+
+// The short version of a fork's lowest 'vers', or "" when it has none. Ids
+// compare unsigned in FindResource, so an owned resource's negative id sorts
+// after 1: 9.1's "Mac OS ROM" holds 'vers' -21202 "6.1f9", 1 "6.1" and 2 "1.1",
+// and 1 is read, the one the Finder's Get Info shows (checked against macOS's
+// own reading of the file, 2026-12-03).
+static void ForkVersion (const TResFork &Fork, char *pOut, size_t nOutSize)
+{
+    if (pOut == 0 || nOutSize == 0)
+    {
+        return;
+    }
+    pOut[0] = '\0';
+    uint32 nData = 0;
+    const unsigned long nLength = FindResource (Fork, "vers", &nData);
+    uint8 Vers[7 + 32];
+    const unsigned long nWanted = nLength < sizeof Vers ? nLength : sizeof Vers;
+    if (nWanted >= 7 && ReadAt (Fork, nData, Vers, nWanted))
+    {
+        VersShort (Vers, nWanted, pOut, nOutSize);
+    }
 }
 
 // Open a file of the blessed folder by type (and creator, unless null), on the
@@ -676,7 +748,10 @@ enum
     kFileRecordLen   = 248,
     kFileID          = 8,
     kFileType        = 48,          // userInfo.fdType
-    kFileDataFork    = 88
+    kFileDataFork    = 88,
+    kFileResourceFork = 168,        // after the data fork's 80-byte HFSPlusForkData
+    kDataForkType    = 0x00,        // HFSPlusExtentKey.forkType
+    kResourceForkType = 0xFF
 };
 
 static uint64 BE64 (const uint8 *p)
@@ -695,6 +770,7 @@ struct TPlusFork
 {
     uint64 nSize;
     uint32 nFileID;
+    uint8  nForkType;               // data or resource: the overflow file keys on it
     uint8  Extents[kForkExtentsLen];
 };
 
@@ -719,10 +795,12 @@ struct TPlusVolume
     TPlusTree Catalog;
 };
 
-static void PlusForkOf (const uint8 *pForkData, uint32 nFileID, TPlusFork *pFork)
+static void PlusForkOf (const uint8 *pForkData, uint32 nFileID, TPlusFork *pFork,
+                        uint8 nForkType = kDataForkType)
 {
-    pFork->nSize   = BE64 (pForkData);
-    pFork->nFileID = nFileID;
+    pFork->nSize     = BE64 (pForkData);
+    pFork->nFileID   = nFileID;
+    pFork->nForkType = nForkType;
     memcpy (pFork->Extents, pForkData + kForkExtents, kForkExtentsLen);
 }
 
@@ -931,7 +1009,7 @@ static int PlusCompareExtent (const uint8 *pKey, unsigned nSpan, const void *pWa
     return 0;
 }
 
-// The data fork's eight extents that start at fork block nStart. The extents
+// The fork's eight extents that start at fork block nStart. The extents
 // file has none of its own (TN1150): its fork record is all of it.
 static bool PlusFindOverflow (TPlusVolume *pVol, const TPlusFork *pFork, uint32 nStart, uint8 *pExtents)
 {
@@ -939,7 +1017,7 @@ static bool PlusFindOverflow (TPlusVolume *pVol, const TPlusFork *pFork, uint32 
     {
         return false;
     }
-    const TPlusExtentKey Wanted = { 0, pFork->nFileID, nStart };
+    const TPlusExtentKey Wanted = { pFork->nForkType, pFork->nFileID, nStart };
     if (!PlusFindLeaf (pVol, &pVol->Extents, PlusCompareExtent, &Wanted))
     {
         return false;
@@ -1087,8 +1165,10 @@ static void PlusName (const uint8 *pUnicode, unsigned nChars, char *pName, size_
 }
 
 // The 'tbxi' of an HFS+ volume's blessed folder: its data fork into pFile, its
-// name into pName. 1 found, 0 none, -1 the catalog could not be read.
-static int PlusFindRomFile (TPlusVolume *pVol, TPlusFork *pFile, char *pName, size_t nNameSize)
+// resource fork into pResource, its name into pName. 1 found, 0 none, -1 the
+// catalog could not be read.
+static int PlusFindRomFile (TPlusVolume *pVol, TPlusFork *pFile, TPlusFork *pResource,
+                            char *pName, size_t nNameSize)
 {
     TPlusTree *pTree = &pVol->Catalog;
     if (!PlusFindLeaf (pVol, pTree, PlusCompareFolder, &pVol->nBlessed))
@@ -1131,6 +1211,8 @@ static int PlusFindRomFile (TPlusVolume *pVol, TPlusFork *pFile, char *pName, si
                 return -1;
             }
             PlusForkOf (pData + kFileDataFork, BE32 (pData + kFileID), pFile);
+            PlusForkOf (pData + kFileResourceFork, BE32 (pData + kFileID), pResource,
+                        kResourceForkType);
             if (pName != 0 && nNameSize > 0)
             {
                 PlusName (pRecord + 8, nChars, pName, nNameSize);
@@ -1152,18 +1234,20 @@ static int PlusFindRomFile (TPlusVolume *pVol, TPlusFork *pFile, char *pName, si
 }
 
 // HfsReadRomFile and HfsRomFileName on an HFS+ volume. With pBuffer null, only
-// the name and the size; otherwise the file read whole, or 0.
+// the name, the size and the version (when pVersion is given); otherwise the
+// file read whole, or 0.
 static unsigned long PlusRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
-                                  char *pName, size_t nNameSize)
+                                  char *pName, size_t nNameSize,
+                                  char *pVersion = 0, size_t nVersionSize = 0)
 {
     TPlusVolume Vol;
-    TPlusFork   File;
+    TPlusFork   File, Resource;
     unsigned long nGot = 0;
     int nFound = 0;
 
     if (PlusOpen (&Vol, pPath))
     {
-        nFound = PlusFindRomFile (&Vol, &File, pName, nNameSize);
+        nFound = PlusFindRomFile (&Vol, &File, &Resource, pName, nNameSize);
     }
     else if (Vol.nBlessed != 0)
     {
@@ -1177,6 +1261,11 @@ static unsigned long PlusRomFile (const char *pPath, void *pBuffer, unsigned lon
     else if (nFound > 0 && pBuffer == 0)
     {
         nGot = (unsigned long) File.nSize;
+        if (pVersion != 0 && Resource.nSize > 0)
+        {
+            const TResFork Fork = { 0, &Vol, &Resource };
+            ForkVersion (Fork, pVersion, nVersionSize);
+        }
     }
     else if (nFound > 0)
     {
@@ -1248,27 +1337,42 @@ unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nM
     return nGot == nSize ? nGot : 0;
 }
 
-unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize)
+unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize,
+                              char *pVersion, size_t nVersionSize)
 {
     if (pName != 0 && nNameSize > 0)
     {
         pName[0] = '\0';
     }
+    if (pVersion != 0 && nVersionSize > 0)
+    {
+        pVersion[0] = '\0';
+    }
 
     hfsvol *pVolume = MountReadOnly (pPath);
     if (pVolume == 0)
     {
-        return PlusRomFile (pPath, 0, 0, pName, nNameSize);
+        return PlusRomFile (pPath, 0, 0, pName, nNameSize, pVersion, nVersionSize);
     }
 
+    // Opened on its resource fork, where the Finder reads the version too; the
+    // size asked for is the data fork's, the ROM itself.
+    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 1, pName, nNameSize, 0);
     unsigned long nSize = 0;
-    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 0, pName, nNameSize, &nSize);
     if (pFile != 0)
     {
+        hfsdirent Ent;
+        nSize = hfs_fstat (pFile, &Ent) == 0 ? Ent.u.file.dsize : 0;
+        if (pVersion != 0)
+        {
+            const TResFork Fork = { pFile, 0, 0 };
+            ForkVersion (Fork, pVersion, nVersionSize);
+        }
         hfs_close (pFile);
     }
     hfs_umount (pVolume);
-    return pFile != 0 ? nSize : PlusRomFile (pPath, 0, 0, pName, nNameSize);
+    return pFile != 0 ? nSize
+                      : PlusRomFile (pPath, 0, 0, pName, nNameSize, pVersion, nVersionSize);
 }
 
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)
@@ -1287,10 +1391,11 @@ bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)
     {
         // Asked before 'vers', because FindResource leaves the fork positioned
         // on the data it found and the read below depends on that.
-        pVersion->bNativeCode = HasResourceType (pFile, "cfrg");
+        const TResFork Fork = { pFile, 0, 0 };
+        pVersion->bNativeCode = HasResourceType (Fork, "cfrg");
 
         {
-            unsigned long nLength = FindResource (pFile, "vers");
+            unsigned long nLength = FindResource (Fork, "vers");
             uint8 Vers[24];
             memset (Vers, 0, sizeof Vers);
 
@@ -1306,23 +1411,7 @@ bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)
                 pVersion->nMajor  = ((Vers[0] >> 4) & 0x0F) * 10 + (Vers[0] & 0x0F);
                 pVersion->nMinor  = (Vers[1] >> 4) & 0x0F;
                 pVersion->nBugfix = Vers[1] & 0x0F;
-
-                // The Pascal string's own length byte is data from the volume,
-                // so it is clamped to what was actually read and to the
-                // destination — in that order, because a short read is the
-                // case where trusting the length byte reads someone else's
-                // bytes, or the stack.
-                unsigned nShort = Vers[6];
-                if (nShort > nGot - 7)
-                {
-                    nShort = (unsigned) (nGot - 7);
-                }
-                if (nShort > sizeof pVersion->Short - 1)
-                {
-                    nShort = sizeof pVersion->Short - 1;
-                }
-                memcpy (pVersion->Short, Vers + 7, nShort);
-                pVersion->Short[nShort] = '\0';
+                VersShort (Vers, nGot, pVersion->Short, sizeof pVersion->Short);
 
                 bOk = true;
             }
