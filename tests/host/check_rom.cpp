@@ -155,6 +155,40 @@ int main ()
         Expect (F.Kind == R.Kind, What);
     }
 
+    printf ("\nA ROM's name and version, for the boot menu\n");
+    {
+        auto Label = [] (const std::vector<unsigned char> &D, const char *pNk, const char *pName, const char *pVers)
+        {
+            char Name[32], Version[16];
+            RomLabelBytes (D.data (), D.size (), pNk, Name, sizeof Name, Version, sizeof Version);
+            return strcmp (Name, pName) == 0 && strcmp (Version, pVers) == 0;
+        };
+        std::vector<unsigned char> H (32, 0);
+        auto Header = [&] (unsigned nSum, unsigned nMajor, unsigned nMinor)
+        {
+            H.assign (32, 0);
+            H[0] = nSum >> 24; H[1] = nSum >> 16; H[2] = nSum >> 8; H[3] = nSum;
+            H[8] = nMajor >> 8; H[9] = nMajor;
+            H[0x12] = nMinor >> 8; H[0x13] = nMinor;
+            return H;
+        };
+        Expect (Label (Header (0xF1ACAD13, 0x067C, 0x23F2), "", "Quadra 650", "$067C.23F2"),
+                "the Quadra ROM: its name and $major.minor");
+        Expect (Label (Header (0x96CD923D, 0x077D, 0x28F1), "Boot TNT 0.1p", "Power Mac 9500", "$077D.28F1"),
+                "the 9500's: named by checksum before its nanokernel");
+        Expect (Label (Header (0x12345678, 0x077D, 0x40F2), "Boot Gazelle 1.0", "Power Mac Gazelle", "$077D.40F2"),
+                "another Old World: its board's code name");
+        Expect (Label (Header (0x12345678, 0x067C, 0x1234), "", "", "$067C.1234"),
+                "an unknown 32-bit clean ROM: the version alone");
+        Expect (Label (Header (0x9779D2C4, 0x0178, 0x0000), "", "Mac II", "$0178"),
+                "a Mac II ROM: no minor version before the 32-bit clean ones");
+        std::vector<unsigned char> Chrp (32, 0);
+        memcpy (Chrp.data (), "<CHRP-BOOT>", 11);
+        Expect (Label (Chrp, "", "Mac OS ROM", ""), "a New World file copied plain: its name, no version");
+        std::vector<unsigned char> Short (8, 0);
+        Expect (Label (Short, "", "", ""), "eight bytes: nothing said");
+    }
+
     printf ("\n%u failure(s)\n", s_nFailures);
     return s_nFailures == 0 ? 0 : 1;
 }

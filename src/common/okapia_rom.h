@@ -23,6 +23,8 @@
 #ifndef _okapia_rom_h
 #define _okapia_rom_h
 
+#include <stddef.h>
+
 enum TRomKind
 {
     RomUnusable,                        // not a ROM either engine can start
@@ -61,6 +63,18 @@ bool RomIdentify (const char *pHostPath, TRomFacts *pFacts);
 
 // The same from bytes already read (and the rules' tests).
 void RomIdentifyBytes (const unsigned char *pData, unsigned long nBytes, TRomFacts *pFacts);
+
+// What the boot menu says of a ROM file beside the emulator, read from its
+// header alone (32 bytes, and a 4 MB file's nanokernel name): a short name,
+// "Quadra 650", "Power Mac 9500", "Power Mac Gazelle", or "Mac OS ROM" for a
+// New World file; and its version, "$067C.23F2" — the major version at offset
+// 8 and the minor at 0x12, as the Macintosh Technical Notes' ROM table and
+// Apple System Profiler give it ("$77D.28F1"). Either is "" when the file does
+// not say. False when it cannot be read.
+bool RomLabel (const char *pHostPath, char *pName, size_t nNameSize,
+               char *pVersion, size_t nVersionSize);
+void RomLabelBytes (const unsigned char *pHeader, unsigned long nBytes, const char *pNanokernel,
+                    char *pName, size_t nNameSize, char *pVersion, size_t nVersionSize);
 
 // Whether a file of this size and name is worth asking about: a directory
 // listing has disk images and logs too.
