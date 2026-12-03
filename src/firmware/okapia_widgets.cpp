@@ -492,6 +492,10 @@ static void DrawList (TSurface *pSurface, const TTheme *pTheme, const TWidget *p
 
 void WidgetDraw (TSurface *pSurface, const TTheme *pTheme, const TWidget *pWidget)
 {
+    if (pWidget->nState & StateHidden)
+    {
+        return;
+    }
     switch (pWidget->Type)
     {
     case WidgetLabel:
@@ -619,7 +623,7 @@ int WidgetHit (const TWidget *pList, unsigned nCount, int nX, int nY)
     for (int i = (int) nCount - 1; i >= 0; i--)
     {
         const TWidget *p = &pList[i];
-        if (p->nState & StateDisabled)
+        if (p->nState & (StateDisabled | StateHidden))
         {
             continue;
         }
@@ -652,7 +656,7 @@ void WidgetSetState (TWidget *pWidget, unsigned nState)
 
 bool WidgetFocusable (const TWidget *pWidget)
 {
-    if (pWidget->nState & (StateDisabled | StateNoFocus))
+    if (pWidget->nState & (StateDisabled | StateNoFocus | StateHidden))
     {
         return false;
     }
