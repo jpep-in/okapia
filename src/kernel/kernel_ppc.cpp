@@ -209,6 +209,9 @@ static double s_LiveT0;
 static void ProbeLiveGraft (void)
 {
     if (getenv ("PROBE_LIVE") == 0 || getenv ("PROBE_TRAMP") != 0) return;
+    // A restart re-executes this process with its environment: the ROM the last startup volume grafted is still named
+    // there, and a volume with no ROM file of its own (8.5 installed here) started on it instead of on romppc.
+    if (getenv ("PROBE_LIVE_GRAFTED") != 0) { unsetenv ("PROBE_ROMPPC"); unsetenv ("PROBE_LIVE_GRAFTED"); }
     const double t0 = ProbeNow ();
 
     // The startup volume: OKAPIA_BOOT=cd|disk, else the CD when bootdriver is the CD driver's, else the first disk
@@ -262,6 +265,7 @@ static void ProbeLiveGraft (void)
     fprintf (stderr, "PROBE LIVE: startup volume %s, its \"%s\" (%lu bytes, hash %016llx), boot device %s\n", pVolume, Name, nROM, h, Dev);
 
     setenv ("PROBE_ROMPPC", RomCard, 1);
+    setenv ("PROBE_LIVE_GRAFTED", "1", 1);
     snprintf (s_LiveDev, sizeof s_LiveDev, "%s", Dev); snprintf (s_LiveRom, sizeof s_LiveRom, "%s", RomHost);
     snprintf (s_LiveProducts, sizeof s_LiveProducts, "%s", Products); snprintf (s_LiveLog, sizeof s_LiveLog, "%s", Log);
     snprintf (s_LiveRomCard, sizeof s_LiveRomCard, "%s", RomCard); s_LiveT0 = t0;
