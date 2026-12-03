@@ -200,6 +200,23 @@ next visit of the seam), at Shut Down and when the engine stops; a run ended by 
 nothing. Level 2 is a build: `make -C src/hosts/desktop PPCEXTRA=-DPPC_FLIGHT_RECORDER=2` into a clean `OUT`. In
 `testppc`, `TESTPPC_FLIGHT=PATH` does the same for one vector.
 
+### The PowerPC stall sampler and zero-divide trap
+
+For a Macintosh that hangs or quits with no illegal instruction to show for it, the desktop PowerPC engine has two
+probes in its seam (`src/common/sheepshaver/cpu_ticks_okapia.cpp`, hosted only, reading the CPU through the
+probe's `ppc_probe_regs()`):
+
+- **`kill -USR1 <pid>`** (the log says the pid: `STALL sampler ready`) dumps the registers once — PowerPC, back
+  chain, and the 68k state when the ROM's emulator runs (68k PC in r24, D0–D7 in r8–r15, A0–A6 in r16–r22, A7 in
+  r1) — then samples the next 3,000 visits of the seam and prints the PowerPC and 68k PCs seen most, the three most
+  frequent 68k ones with their registers, code and stack. A loop shows as two or three PCs; a processor idle in the
+  NanoKernel's doze loop (`MSR[POW]`) as two RAM addresses near `0x202c00` on the NK2 route. The user can drive the
+  Mac by hand meanwhile, which scripted mouse moves on this engine cannot.
+- **`PROBE_DIV0=1`** puts a 68k stub in front of vector 5 (and again whenever the System replaces it) that records
+  the exception frame and chains to the handler it found: `PROBE DIV0 #n` gives the faulting instruction's address,
+  `CurApName` and the code around it, while Mac OS goes on to its own "error of type 4".
+- **`PROBE_TIMEDBRA=n`** holds `TimeDBRA` and its three siblings at `n`, for code that times DBRAs against them.
+
 ### GDB and hardware debugging
 
 `run-qemu.sh [kernel] -s -S` waits for GDB on `:1234`: breakpoints, stepping, memory inspection. On hardware: UART

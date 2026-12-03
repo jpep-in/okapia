@@ -46,11 +46,19 @@ without them):
   256 MB, 0x05600000 with 128 MB) into a fixed-layout file. The JIT's
   second window falls back to the block above the RAM's other name when
   the whole block's bounds make no immediate (256 MB).
+- Diagnosis, 2026-12-03: ppc_probe_regs() hands a port's seam the
+  whole register file, for Okapia's stall sampler (SIGUSR1) and its
+  zero-divide trap (PROBE_DIV0). PROBE_UNIV_LOG prints the ROM's own
+  UniversalInfo before the 9500's is written over it; PROBE_IMAC keeps
+  a New World ROM file's boxFlag (0x190, machine 406) and names the
+  device tree iMac,1 (the Setup Assistant's network hang it was tried
+  against turned out to be LocalTalk's, macemu 0046).
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
 docs/notes/research/macos9-nanokernel2.md on branch system9. Blue
 (AGPL-3.0) and DingusPPC were read as oracles; no code was copied.
+
 
 diff --git a/BasiliskII/src/cdrom.cpp b/BasiliskII/src/cdrom.cpp
 index 581190d..60faadc 100644
@@ -2216,10 +2224,21 @@ index 0000000..d9d6dec
 +uint32 probe_nring[256][6]; unsigned probe_nring_pos;	// PROBE: native block ring (ppc-cpu.cpp)
 +uint32 probe_shim_lo[2] = {0x22d5c0, 0x22eff0}, probe_shim_len[2] = {0x1a00, 0x1450}, probe_rts0 = 0x3ac8;	// PROBE: the USB shims (rom_patches.cpp finds them per ROM)
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-index cf3b977..ea4ddf6 100755
+index cf3b977..084763b 100755
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -204,8 +204,12 @@ sheepshaver_cpu::sheepshaver_cpu()
+@@ -182,6 +182,10 @@ public:
+ 	void sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
+ 		{ *p_pc = pc(); *p_r24 = gpr(24); *p_depth = get_execute_depth(); }
+ 
++	// PROBE: the whole register file, for a port's stall sampler
++	void probe_regs(uint32 *p_gpr, uint32 *p_pc, uint32 *p_lr, uint32 *p_ctr)
++		{ for (int i = 0; i < 32; i++) p_gpr[i] = gpr(i); *p_pc = pc(); *p_lr = lr(); *p_ctr = ctr(); }
++
+ 	// Make sure the SIGSEGV handler can access CPU registers
+ 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+ };
+@@ -204,8 +208,12 @@ sheepshaver_cpu::sheepshaver_cpu()
  		enable_jit();
  #endif
  #if PPC_ENABLE_JIT_ARM64
@@ -2233,7 +2252,7 @@ index cf3b977..ea4ddf6 100755
  	ppc_jit_arm64_irq_hook = jit_test_irq;
  #endif
  }
-@@ -257,7 +261,9 @@ void sheepshaver_cpu::execute_emul_op(uint32 emul_op)
+@@ -257,7 +265,9 @@ void sheepshaver_cpu::execute_emul_op(uint32 emul_op)
  	r68.a[7] = gpr(1);
  	uint32 saved_cr = get_cr() & 0xff9fffff; // mask_operand::compute(11, 8)
  	uint32 saved_xer = get_xer();
@@ -2243,7 +2262,7 @@ index cf3b977..ea4ddf6 100755
  	set_cr(saved_cr);
  	set_xer(saved_xer);
  	for (int i = 0; i < 8; i++)
-@@ -939,6 +945,11 @@ void init_emul_ppc(void)
+@@ -939,6 +949,11 @@ void init_emul_ppc(void)
  	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
  	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
  	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
@@ -2255,7 +2274,23 @@ index cf3b977..ea4ddf6 100755
  
  #if ENABLE_MON
  	// Install "regs" command in cxmon
-@@ -1040,6 +1051,20 @@ void emul_ppc(uint32 entry)
+@@ -965,6 +980,15 @@ bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
+ 	return true;
+ }
+ 
++// PROBE: the registers as the seam sees them, for a stall sampler
++bool ppc_probe_regs(uint32 *p_gpr, uint32 *p_pc, uint32 *p_lr, uint32 *p_ctr)
++{
++	if (ppc_cpu == NULL)
++		return false;
++	ppc_cpu->probe_regs(p_gpr, p_pc, p_lr, p_ctr);
++	return true;
++}
++
+ // And how often each GPR was read or written since the last call (32
+ // counts, then zeroed): false unless built with PPC_PROFILE_REGS_USE.
+ bool ppc_regs_use(uint64 *p_counts)
+@@ -1040,6 +1064,20 @@ void emul_ppc(uint32 entry)
  	ppc_cpu->start_log();
  #endif
  	// start emulation loop and enable code translation or caching
@@ -2276,7 +2311,7 @@ index cf3b977..ea4ddf6 100755
  	ppc_cpu->execute(entry);
  }
  
-@@ -1059,6 +1084,39 @@ void TriggerInterrupt(void)
+@@ -1059,6 +1097,39 @@ void TriggerInterrupt(void)
  #endif
  }
  
@@ -2316,7 +2351,7 @@ index cf3b977..ea4ddf6 100755
  void HandleInterrupt(powerpc_registers *r)
  {
  #ifdef USE_SDL_VIDEO
-@@ -1066,6 +1124,9 @@ void HandleInterrupt(powerpc_registers *r)
+@@ -1066,6 +1137,9 @@ void HandleInterrupt(powerpc_registers *r)
  	SDL_PumpEvents();
  #endif
  
@@ -2326,7 +2361,7 @@ index cf3b977..ea4ddf6 100755
  	// Do nothing if interrupts are disabled
  	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
  		return;
-@@ -1153,6 +1214,8 @@ void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector)
+@@ -1153,6 +1227,8 @@ void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector)
  // Execute NATIVE_OP routine
  void sheepshaver_cpu::execute_native_op(uint32 selector)
  {
@@ -2335,7 +2370,7 @@ index cf3b977..ea4ddf6 100755
  #if EMUL_TIME_STATS
  	native_exec_count++;
  	const clock_t native_exec_start = clock();
-@@ -1355,3 +1418,5 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
+@@ -1355,3 +1431,5 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
  	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
  	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
  }
@@ -3967,10 +4002,18 @@ index fc28779..a62f7cc 100755
  }
  #endif
 diff --git a/SheepShaver/src/name_registry.cpp b/SheepShaver/src/name_registry.cpp
-index 89819d6..4da920f 100644
+index 89819d6..d0a5cb8 100644
 --- a/SheepShaver/src/name_registry.cpp
 +++ b/SheepShaver/src/name_registry.cpp
-@@ -38,14 +38,18 @@ static uint32 rcec_tvect = 0;
+@@ -27,6 +27,7 @@
+ #include "user_strings.h"
+ #include "emul_op.h"
+ #include "thunks.h"
++#include "rom_patches.h"
+ 
+ #define DEBUG 0
+ #include "debug.h"
+@@ -38,14 +39,18 @@ static uint32 rcec_tvect = 0;
  static inline int16 RegistryCStrEntryCreate(uintptr arg1, const char *arg2, uint32 arg3)
  {
  	SheepString arg2str(arg2);
@@ -3991,7 +4034,7 @@ index 89819d6..4da920f 100644
  }
  static inline int16 RegistryPropertyCreateStr(uintptr arg1, const char *arg2, const char *arg3)
  {
-@@ -67,9 +71,31 @@ static const uint8 ethernet_driver[] = {
+@@ -67,9 +72,31 @@ static const uint8 ethernet_driver[] = {
  #endif
  };
  
@@ -4023,7 +4066,7 @@ index 89819d6..4da920f 100644
  // Helper for a <uint32, uint32> pair
  struct SheepPair : public SheepArray<8> {
  	SheepPair(uint32 base, uint32 size) : SheepArray<8>()
-@@ -81,8 +107,138 @@ struct SheepPair : public SheepArray<8> {
+@@ -81,8 +108,138 @@ struct SheepPair : public SheepArray<8> {
   *  Patch Name Registry during startup
   */
  
@@ -4162,7 +4205,22 @@ index 89819d6..4da920f 100644
  	SheepVar32 u32;
  	D(bug("Patching Name Registry..."));
  
-@@ -328,6 +484,7 @@ void DoPatchNameRegistry(void)
+@@ -91,6 +248,14 @@ void DoPatchNameRegistry(void)
+ 	if (!RegistryCStrEntryCreate(0, "Devices:device-tree", device_tree.addr())) {
+ 		u32.set_value(BusClockSpeed);
+ 		RegistryPropertyCreate(device_tree.addr(), "clock-frequency", u32.addr(), 4);
++		if (ROMType == ROMTYPE_NEWWORLD && getenv("PROBE_IMAC")) {	// PROBE: the iMac (Rev A) a New World ROM file was made for
++			RegistryPropertyCreateStr(device_tree.addr(), "model", "iMac,1");
++			static const char compatible[] = "iMac,1\0MacRISC\0Power Macintosh";
++			SheepArray<sizeof(compatible)> c;
++			Host2Mac_memcpy(c.addr(), compatible, sizeof(compatible));
++			RegistryPropertyCreate(device_tree.addr(), "compatible", c.addr(), sizeof(compatible));
++			fprintf(stderr, "PROBE IMAC: device-tree model iMac,1, compatible iMac,1 MacRISC Power Macintosh\n");
++		} else
+ 		RegistryPropertyCreateStr(device_tree.addr(), "model", "Power Macintosh");
+ 
+ 		// Create "AAPL,ROM"
+@@ -328,6 +493,7 @@ void DoPatchNameRegistry(void)
  		// Create "video"
  		SheepRegEntryID video;
  		if (!RegistryCStrEntryCreate(device_tree.addr(), "video", video.addr())) {
@@ -4170,7 +4228,7 @@ index 89819d6..4da920f 100644
  			RegistryPropertyCreateStr(video.addr(), "AAPL,connector", "monitor");
  			RegistryPropertyCreateStr(video.addr(), "device_type", "display");
  			SheepArray<sizeof(video_driver)> the_video_driver;
-@@ -363,6 +520,8 @@ void PatchNameRegistry(void)
+@@ -363,6 +529,8 @@ void PatchNameRegistry(void)
  		QuitEmulator();
  	}
  
@@ -4180,7 +4238,7 @@ index 89819d6..4da920f 100644
  	ExecuteNative(NATIVE_PATCH_NAME_REGISTRY);
  }
 diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
-index 5706c27..96c6cf0 100644
+index 5706c27..d1fa4ba 100644
 --- a/SheepShaver/src/rom_patches.cpp
 +++ b/SheepShaver/src/rom_patches.cpp
 @@ -25,6 +25,7 @@
@@ -4765,7 +4823,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("powermac_id %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x203c);			// move.l	#id,d0
-@@ -1507,9 +1677,12 @@ static bool patch_68k(void)
+@@ -1507,11 +1677,19 @@ static bool patch_68k(void)
  	*wp = htons(0x4ed6);			// jmp	(a6)
  
  	// Patch UniversalInfo
@@ -4779,18 +4837,27 @@ index 5706c27..96c6cf0 100644
 +		if ((base = find_rom_data(0x14000, 0x18000, univ_info_dat, sizeof(univ_info_dat))) == 0) { fprintf(stderr, "PROBE missing at rom_patches.cpp:%d\n", __LINE__); base = PROBE_JUNK; }
  		D(bug("universal_info %08lx\n", base));
  		lp = (uint32 *)(ROMBaseHost + base - 0x14);
++		if (getenv("PROBE_IMAC") || getenv("PROBE_UNIV_LOG")) {	// PROBE: the ROM's own UniversalInfo, before the 9500's is written over it
++			fprintf(stderr, "PROBE UNIV at ROM+%x:", (unsigned)(base - 0x14));
++			for (int k = 0; k < 0x68 / 4; k++) fprintf(stderr, " %08x", ntohl(lp[k]));
++			fprintf(stderr, "\n");
++		}
  		lp[0x00 >> 2] = htonl(ADDR_MAP_PATCH_SPACE - (base - 0x14));
-@@ -1520,7 +1693,8 @@ static bool patch_68k(void)
+ 		lp[0x10 >> 2] = htonl(0xcc003d11);		// Make it like the PowerMac 9500 UniversalInfo
+ 		lp[0x14 >> 2] = htonl(0x3fff0401);
+@@ -1520,7 +1698,10 @@ static bool patch_68k(void)
  		lp[0x24 >> 2] = htonl(0xc301bf26);
  		lp[0x28 >> 2] = htonl(0x00000861);
  		lp[0x58 >> 2] = htonl(0x30200000);
 -		lp[0x60 >> 2] = htonl(0x0000003d);
-+		if (!(probe_nk2 && getenv("PROBE_GRAFT"))) lp[0x60 >> 2] = htonl(0x0000003d);	// HYBRID: boxFlag left as the ROM has it (0x190 -> mach 406)
++		if (getenv("PROBE_IMAC"))		// PROBE: the iMac's boxFlag kept, so Gestalt says machine 406 (New World)
++			fprintf(stderr, "PROBE IMAC: boxFlag kept as the ROM has it (%08x)\n", ntohl(lp[0x60 >> 2]));
++		else if (!(probe_nk2 && getenv("PROBE_GRAFT"))) lp[0x60 >> 2] = htonl(0x0000003d);	// HYBRID: boxFlag left as the ROM has it (0x190 -> mach 406)
 +		else fprintf(stderr, "PROBE: universal_info applied without boxFlag 61 (ROM keeps %08x)\n", ntohl(lp[0x60 >> 2]));
  	} else if (ROMType == ROMTYPE_ZANZIBAR) {
  		base = 0x12b70;
  		lp = (uint32 *)(ROMBaseHost + base - 0x14);
-@@ -1548,7 +1722,7 @@ static bool patch_68k(void)
+@@ -1548,7 +1729,7 @@ static bool patch_68k(void)
  	}
  
  	// Construct AddrMap for NewWorld ROM
@@ -4799,7 +4866,7 @@ index 5706c27..96c6cf0 100644
  		lp = (uint32 *)(ROMBaseHost + ADDR_MAP_PATCH_SPACE);
  		memset(lp - 10, 0, 0x128);
  		lp[-10] = htonl(0x0300001c);
-@@ -1571,19 +1745,19 @@ static bool patch_68k(void)
+@@ -1571,19 +1752,19 @@ static bool patch_68k(void)
  
  	// Don't initialize VIA (via Universal)
  	static const uint8 via_init_dat[] = {0x08, 0x00, 0x00, 0x02, 0x67, 0x00, 0x00, 0x2c, 0x24, 0x68, 0x00, 0x08};
@@ -4822,7 +4889,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("via_init3 %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp = htons(0x4ed6);			// jmp	(a6)
-@@ -1591,16 +1765,18 @@ static bool patch_68k(void)
+@@ -1591,16 +1772,18 @@ static bool patch_68k(void)
  	// Don't RunDiags, get BootGlobs pointer directly
  	if (ROMType == ROMTYPE_NEWWORLD) {
  		static const uint8 run_diags_dat[] = {0x60, 0xff, 0x00, 0x0c};
@@ -4843,7 +4910,7 @@ index 5706c27..96c6cf0 100644
  		wp = (uint16 *)(ROMBaseHost + base - 6);
  		*wp++ = htons(0x4df9);			// lea	xxx,a6
  		*wp++ = htons((RAMBase + RAMSize - 0x1c) >> 16);
-@@ -1609,7 +1785,7 @@ static bool patch_68k(void)
+@@ -1609,7 +1792,7 @@ static bool patch_68k(void)
  
  	// Replace NVRAM routines
  	static const uint8 nvram1_dat[] = {0x48, 0xe7, 0x01, 0x0e, 0x24, 0x68, 0x00, 0x08, 0x08, 0x83, 0x00, 0x1f};
@@ -4852,7 +4919,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("nvram1 %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(M68K_EMUL_OP_XPRAM1);
-@@ -1617,21 +1793,21 @@ static bool patch_68k(void)
+@@ -1617,21 +1800,21 @@ static bool patch_68k(void)
  
  	if (ROMType == ROMTYPE_NEWWORLD) {
  		static const uint8 nvram2_dat[] = {0x48, 0xe7, 0x1c, 0xe0, 0x4f, 0xef, 0xff, 0xb4};
@@ -4877,7 +4944,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("nvram4 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base + 16);
  		*wp++ = htons(0x1a2e);			// move.b	($000f,a6),d5
-@@ -1644,13 +1820,13 @@ static bool patch_68k(void)
+@@ -1644,13 +1827,13 @@ static bool patch_68k(void)
  		*wp = htons(M68K_RTS);
  
  		static const uint8 nvram5_dat[] = {0x0c, 0x80, 0x03, 0x00, 0x00, 0x00, 0x66, 0x0a, 0x70, 0x00, 0x21, 0xf8, 0x02, 0x0c, 0x01, 0xe4};
@@ -4893,7 +4960,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("nvram6 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);
  		*wp++ = htons(0x7000);			// moveq	#0,d0
-@@ -1668,14 +1844,14 @@ static bool patch_68k(void)
+@@ -1668,14 +1851,14 @@ static bool patch_68k(void)
  		}
  	} else {
  		static const uint8 nvram2_dat[] = {0x4e, 0xd6, 0x06, 0x41, 0x13, 0x00};
@@ -4910,7 +4977,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("nvram3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base + 2);
  		*wp++ = htons(M68K_EMUL_OP_XPRAM3);
-@@ -1717,20 +1893,21 @@ static bool patch_68k(void)
+@@ -1717,20 +1900,21 @@ static bool patch_68k(void)
  
  	// Fix MemTop/BootGlobs during system startup
  	static const uint8 mem_top_dat[] = {0x2c, 0x6c, 0xff, 0xec, 0x2a, 0x4c, 0xdb, 0xec, 0xff, 0xf4};
@@ -4935,7 +5002,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("scc_init %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(M68K_EMUL_OP_RESET);
-@@ -1738,7 +1915,7 @@ static bool patch_68k(void)
+@@ -1738,7 +1922,7 @@ static bool patch_68k(void)
  
  	// Don't EnableExtCache (via 0x1f6) and don't DisableIntSources(via 0x1fc)
  	static const uint8 ext_cache_dat[] = {0x4e, 0x7b, 0x00, 0x02};
@@ -4944,7 +5011,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("ext_cache %08lx\n", base));
  	loc = ReadMacInt32(ROMBase + base + 6);
  	wp = (uint16 *)(ROMBaseHost + loc + base + 6);
-@@ -1749,7 +1926,7 @@ static bool patch_68k(void)
+@@ -1749,7 +1933,7 @@ static bool patch_68k(void)
  
  	// Fake CPU speed test (SetupTimeK)
  	static const uint8 timek_dat[] = {0x0c, 0x38, 0x00, 0x04, 0x01, 0x2f, 0x6d, 0x3c};
@@ -4953,7 +5020,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("timek %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x31fc);			// move.w	#xxx,TimeDBRA
-@@ -1768,7 +1945,7 @@ static bool patch_68k(void)
+@@ -1768,7 +1952,7 @@ static bool patch_68k(void)
  
  	// Relocate jump tables ($2000..)
  	static const uint8 jump_tab_dat[] = {0x41, 0xfa, 0x00, 0x0e, 0x21, 0xc8, 0x20, 0x10, 0x4e, 0x75};
@@ -4962,7 +5029,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("jump_tab %08lx\n", base));
  	lp = (uint32 *)(ROMBaseHost + base + 16);
  	for (;;) {
-@@ -1785,7 +1962,7 @@ static bool patch_68k(void)
+@@ -1785,7 +1969,7 @@ static bool patch_68k(void)
  
  	// Create SysZone at start of Mac RAM (SetSysAppZone, via 0x22a)
  	static const uint8 sys_zone_dat[] = {0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x40, 0x00};
@@ -4971,7 +5038,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("sys_zone %08lx\n", base));
  	lp = (uint32 *)(ROMBaseHost + base);
  	*lp++ = htonl(RAMBase ? RAMBase : 0x3000);
-@@ -1794,8 +1971,9 @@ static bool patch_68k(void)
+@@ -1794,8 +1978,9 @@ static bool patch_68k(void)
  	// Set boot stack at RAMBase+4MB and fix logical/physical RAM size (CompBootStack)
  	// The RAM size fix must be done after InitMemMgr!
  	static const uint8 boot_stack_dat[] = {0x08, 0x38, 0x00, 0x06, 0x24, 0x0b};
@@ -4982,7 +5049,7 @@ index 5706c27..96c6cf0 100644
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x207c);			// move.l	#RAMBase+0x3ffffe,a0
  	*wp++ = htons((RAMBase + 0x3ffffe) >> 16);
-@@ -1805,8 +1983,9 @@ static bool patch_68k(void)
+@@ -1805,8 +1990,9 @@ static bool patch_68k(void)
  
  	// Get PowerPC page size (InitVMemMgr, via 0x240)
  	static const uint8 page_size_dat[] = {0x20, 0x30, 0x81, 0xf2, 0x5f, 0xff, 0xef, 0xd8, 0x00, 0x10};
@@ -4993,7 +5060,7 @@ index 5706c27..96c6cf0 100644
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x203c);			// move.l	#$1000,d0
  	*wp++ = htons(0);
-@@ -1816,8 +1995,9 @@ static bool patch_68k(void)
+@@ -1816,8 +2002,9 @@ static bool patch_68k(void)
  
  	// Gestalt PowerPC page size, CPU type, RAM size (InitGestalt, via 0x25c)
  	static const uint8 page_size2_dat[] = {0x26, 0x79, 0x5f, 0xff, 0xef, 0xd8, 0x25, 0x6b, 0x00, 0x10, 0x00, 0x1e};
@@ -5004,7 +5071,7 @@ index 5706c27..96c6cf0 100644
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x257c);			// move.l	#$1000,$1e(a2)
  	*wp++ = htons(0);
-@@ -1864,7 +2044,7 @@ static bool patch_68k(void)
+@@ -1864,7 +2051,7 @@ static bool patch_68k(void)
  	// Don't write to GC interrupt mask register (via 0x262)
  	if (ROMType != ROMTYPE_NEWWORLD) {
  		static const uint8 gc_mask_dat[] = {0x83, 0xa8, 0x00, 0x24, 0x4e, 0x71};
@@ -5013,7 +5080,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("gc_mask %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);
  		*wp++ = htons(M68K_NOP);
-@@ -1880,7 +2060,7 @@ static bool patch_68k(void)
+@@ -1880,7 +2067,7 @@ static bool patch_68k(void)
  		*wp = htons(M68K_NOP);
  
  		static const uint8 gc_mask2_dat[] = {0x02, 0xa8, 0x00, 0x00, 0x00, 0x80, 0x00, 0x24};
@@ -5022,7 +5089,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("gc_mask2 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);
  		if (ROMType == ROMTYPE_GOSSAMER) {
-@@ -1909,7 +2089,7 @@ static bool patch_68k(void)
+@@ -1909,7 +2096,7 @@ static bool patch_68k(void)
  
  	// Don't initialize Cuda (via 0x274)
  	static const uint8 cuda_init_dat[] = {0x08, 0xa9, 0x00, 0x04, 0x16, 0x00, 0x4e, 0x71, 0x13, 0x7c, 0x00, 0x84, 0x1c, 0x00, 0x4e, 0x71};
@@ -5031,7 +5098,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("cuda_init %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(M68K_NOP);
-@@ -1922,7 +2102,7 @@ static bool patch_68k(void)
+@@ -1922,7 +2109,7 @@ static bool patch_68k(void)
  
  	// Patch GetCPUSpeed (via 0x27a) (some ROMs have two of them)
  	static const uint8 cpu_speed_dat[] = {0x20, 0x30, 0x81, 0xf2, 0x5f, 0xff, 0xef, 0xd8, 0x00, 0x04, 0x4c, 0x7c};
@@ -5040,7 +5107,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("cpu_speed %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x203c);			// move.l	#(MHz<<16)|MHz,d0
-@@ -1940,7 +2120,7 @@ static bool patch_68k(void)
+@@ -1940,7 +2127,7 @@ static bool patch_68k(void)
  
  	// Don't poke VIA in InitTimeMgr (via 0x298)
  	static const uint8 time_via_dat[] = {0x40, 0xe7, 0x00, 0x7c, 0x07, 0x00, 0x28, 0x78, 0x01, 0xd4, 0x43, 0xec, 0x10, 0x00};
@@ -5049,7 +5116,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("time_via %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x4cdf);			// movem.l	(sp)+,d0-d5/a0-a4
-@@ -1950,7 +2130,7 @@ static bool patch_68k(void)
+@@ -1950,7 +2137,7 @@ static bool patch_68k(void)
  	// Don't read from 0xff800000 (Name Registry, Open Firmware?) (via 0x2a2)
  	// Remove this if FE03 works!!
  	static const uint8 open_firmware_dat[] = {0x2f, 0x79, 0xff, 0x80, 0x00, 0x00, 0x00, 0xfc};
@@ -5058,7 +5125,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("open_firmware %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(0x2f7c);			// move.l		#deadbeef,0xfc(a7)
-@@ -1963,7 +2143,7 @@ static bool patch_68k(void)
+@@ -1963,7 +2150,7 @@ static bool patch_68k(void)
  
  	// Don't EnableExtCache (via 0x2b2)
  	static const uint8 ext_cache2_dat[] = {0x4f, 0xef, 0xff, 0xec, 0x20, 0x4f, 0x10, 0xbc, 0x00, 0x01, 0x11, 0x7c, 0x00, 0x1b};
@@ -5067,7 +5134,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("ext_cache2 %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp = htons(M68K_RTS);
-@@ -1971,8 +2151,9 @@ static bool patch_68k(void)
+@@ -1971,8 +2158,9 @@ static bool patch_68k(void)
  	// Don't install Time Manager task for 60Hz interrupt (Enable60HzInts, via 0x2b8)
  	if (ROMType == ROMTYPE_NEWWORLD || ROMType == ROMTYPE_GOSSAMER) {
  		static const uint8 tm_task_dat[] = {0x30, 0x3c, 0x4e, 0x2b, 0xa9, 0xc9};
@@ -5078,7 +5145,7 @@ index 5706c27..96c6cf0 100644
  		wp = (uint16 *)(ROMBaseHost + base + 28);
  		*wp++ = htons(M68K_NOP);
  		*wp++ = htons(M68K_NOP);
-@@ -1982,7 +2163,7 @@ static bool patch_68k(void)
+@@ -1982,7 +2170,7 @@ static bool patch_68k(void)
  		*wp = htons(M68K_NOP);
  	} else {
  		static const uint8 tm_task_dat[] = {0x20, 0x3c, 0x73, 0x79, 0x73, 0x61};
@@ -5087,7 +5154,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("tm_task %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base - 6);
  		*wp++ = htons(M68K_NOP);
-@@ -1995,10 +2176,10 @@ static bool patch_68k(void)
+@@ -1995,10 +2183,10 @@ static bool patch_68k(void)
  		uint32 dsl_offset = find_rom_resource(FOURCC('n','l','i','b'), -16401);
  		if (ROMType == ROMTYPE_ZANZIBAR) {
  			static const uint8 dsl_pvr_dat[] = {0x40, 0x82, 0x00, 0x40, 0x38, 0x60, 0xef, 0x80, 0x3c, 0x63, 0x60, 0x00, 0x80, 0x83, 0x00, 0x00, 0x54, 0x84, 0x84, 0x3e};
@@ -5100,7 +5167,7 @@ index 5706c27..96c6cf0 100644
  		}
  		D(bug("dsl_pvr %08lx\n", base));
  		lp = (uint32 *)(ROMBaseHost + base + 12);
-@@ -2007,13 +2188,13 @@ static bool patch_68k(void)
+@@ -2007,13 +2195,13 @@ static bool patch_68k(void)
  		// Don't read bus clock from 0x5fffef88 in DriverServicesLib (via 0x316)
  		if (ROMType == ROMTYPE_ZANZIBAR) {
  			static const uint8 dsl_bus_dat[] = {0x81, 0x07, 0x00, 0x00, 0x39, 0x20, 0x42, 0x40, 0x81, 0x62, 0xff, 0x20};
@@ -5116,7 +5183,7 @@ index 5706c27..96c6cf0 100644
  			D(bug("dsl_bus %08lx\n", base));
  			lp = (uint32 *)(ROMBaseHost + base);
  			*lp = htonl(0x80800000 + XLM_BUS_CLOCK);	// lwz	r4,(bus clock speed)
-@@ -2030,7 +2211,7 @@ static bool patch_68k(void)
+@@ -2030,7 +2218,7 @@ static bool patch_68k(void)
  	if (1) {
  		uint32 hpchk_offset = find_rom_resource(FOURCC('n','l','i','b'), 10);
  		static const uint8 hpchk_dat[] = {0x80, 0x80, 0x03, 0x16, 0x94, 0x21, 0xff, 0xb0, 0x83, 0xc4, 0x00, 0x04};
@@ -5125,7 +5192,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("macpgm %08lx\n", base));
  		lp = (uint32 *)(ROMBaseHost + base);
  		*lp = htonl(0x80800000 + XLM_ZERO_PAGE);		// lwz	r4,(zero page)
-@@ -2038,7 +2219,7 @@ static bool patch_68k(void)
+@@ -2038,7 +2226,7 @@ static bool patch_68k(void)
  
  	// Patch Name Registry
  	static const uint8 name_reg_dat[] = {0x70, 0xff, 0xab, 0xeb};
@@ -5134,7 +5201,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("name_reg %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp = htons(M68K_EMUL_OP_NAME_REGISTRY);
-@@ -2049,7 +2230,7 @@ static bool patch_68k(void)
+@@ -2049,7 +2237,7 @@ static bool patch_68k(void)
  	static const uint8 scsi_mgr_a_dat[] = {0x4e, 0x56, 0x00, 0x00, 0x20, 0x3c, 0x00, 0x00, 0x04, 0x0c, 0xa7, 0x1e};
  	static const uint8 scsi_mgr_b_dat[] = {0x4e, 0x56, 0x00, 0x00, 0x2f, 0x0c, 0x20, 0x3c, 0x00, 0x00, 0x04, 0x0c, 0xa7, 0x1e};
  	if ((base = find_rom_data(0x1c000, 0x28000, scsi_mgr_a_dat, sizeof(scsi_mgr_a_dat))) == 0) {
@@ -5143,7 +5210,7 @@ index 5706c27..96c6cf0 100644
  	}
  	D(bug("scsi_mgr %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
-@@ -2110,21 +2291,21 @@ static bool patch_68k(void)
+@@ -2110,21 +2298,21 @@ static bool patch_68k(void)
  
  	// Don't wait in ADBInit (via 0x36c)
  	static const uint8 adb_init_dat[] = {0x08, 0x2b, 0x00, 0x05, 0x01, 0x5d, 0x66, 0xf8};
@@ -5168,7 +5235,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("check_load %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	*wp++ = htons(M68K_JMP);
-@@ -2144,8 +2325,14 @@ static bool patch_68k(void)
+@@ -2144,8 +2332,14 @@ static bool patch_68k(void)
  		sony_offset = find_rom_resource(FOURCC('D','R','V','R'), 4, true);		// First DRVR 4 is .MFMFloppy
  	if (sony_offset == 0) {
  		sony_offset = find_rom_resource(FOURCC('n','d','r','v'), -20196);		// NewWorld 1.6 has "PCFloppy" ndrv
@@ -5184,7 +5251,7 @@ index 5706c27..96c6cf0 100644
  		lp = (uint32 *)(ROMBaseHost + rsrc_ptr + 8);
  		*lp = htonl(FOURCC('D','R','V','R'));
  		wp = (uint16 *)(ROMBaseHost + rsrc_ptr + 12);
-@@ -2176,11 +2363,24 @@ static bool patch_68k(void)
+@@ -2176,11 +2370,24 @@ static bool patch_68k(void)
  
  	// Patch driver install routine
  	static const uint8 drvr_install_dat[] = {0xa7, 0x1e, 0x21, 0xc8, 0x01, 0x1c, 0x4e, 0x75};
@@ -5210,7 +5277,7 @@ index 5706c27..96c6cf0 100644
  
  	// Don't install serial drivers from ROM
  	if (ROMType == ROMTYPE_ZANZIBAR || ROMType == ROMTYPE_NEWWORLD || ROMType == ROMTYPE_GOSSAMER) {
-@@ -2205,6 +2405,33 @@ static bool patch_68k(void)
+@@ -2205,6 +2412,33 @@ static bool patch_68k(void)
  	// Replace ADBOp()
  	memcpy(ROMBaseHost + find_rom_trap(0xa07c), adbop_patch, sizeof(adbop_patch));
  
@@ -5244,7 +5311,7 @@ index 5706c27..96c6cf0 100644
  	// Replace Time Manager
  	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa058));
  	*wp++ = htons(M68K_EMUL_OP_INSTIME);
-@@ -2229,15 +2456,15 @@ static bool patch_68k(void)
+@@ -2229,15 +2463,15 @@ static bool patch_68k(void)
  
  	// Disable Egret Manager
  	static const uint8 egret_dat[] = {0x2f, 0x30, 0x81, 0xe2, 0x20, 0x10, 0x00, 0x18};
@@ -5265,7 +5332,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("shutdown %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);
  	if (ROMType == ROMTYPE_ZANZIBAR)
-@@ -2253,7 +2480,7 @@ static bool patch_68k(void)
+@@ -2253,7 +2487,7 @@ static bool patch_68k(void)
  
  	// Patch VIA interrupt handler
  	static const uint8 via_int_dat[] = {0x70, 0x7f, 0xc0, 0x29, 0x1a, 0x00, 0xc0, 0x29, 0x1c, 0x00};
@@ -5274,7 +5341,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("via_int %08lx\n", base));
  	uint32 level1_int = ROMBase + base;
  	wp = (uint16 *)(ROMBaseHost + base);	// Level 1 handler
-@@ -2264,7 +2491,7 @@ static bool patch_68k(void)
+@@ -2264,7 +2498,7 @@ static bool patch_68k(void)
  	*wp = htons(M68K_NOP);
  
  	static const uint8 via_int2_dat[] = {0x13, 0x7c, 0x00, 0x02, 0x1a, 0x00, 0x4e, 0x71, 0x52, 0xb8, 0x01, 0x6a};
@@ -5283,7 +5350,7 @@ index 5706c27..96c6cf0 100644
  	D(bug("via_int2 %08lx\n", base));
  	wp = (uint16 *)(ROMBaseHost + base);	// 60Hz handler
  	*wp++ = htons(M68K_EMUL_OP_IRQ);
-@@ -2274,7 +2501,7 @@ static bool patch_68k(void)
+@@ -2274,7 +2508,7 @@ static bool patch_68k(void)
  
  	if (ROMType == ROMTYPE_NEWWORLD) {
  		static const uint8 via_int3_dat[] = {0x48, 0xe7, 0xf0, 0xf0, 0x76, 0x01, 0x60, 0x26};
@@ -5292,7 +5359,7 @@ index 5706c27..96c6cf0 100644
  		D(bug("via_int3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
  		*wp++ = htons(M68K_JMP);
-@@ -2481,3 +2708,299 @@ void InstallDrivers(void)
+@@ -2481,3 +2715,299 @@ void InstallDrivers(void)
  	WriteMacInt32(dce + dCtlDriver, ROMBase + sony_offset + 0x600);
  	WriteMacInt16(dce + dCtlFlags, 0x4e00);
  }
