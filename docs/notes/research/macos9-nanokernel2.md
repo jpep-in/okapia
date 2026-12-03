@@ -17,6 +17,12 @@
 > route; Blue as a second oracle. Later that day: 9.1 in use (input, Shut Down, Restart, the shared folder, sound
 > through 9.1's own driver on a modelled Burgundy, no startup-disk wait), installed from its CD onto a disk; and, as
 > experiments, the jit-ppc translator and a boot-time fast clock on that route.
+> That evening: **9.2.2 at the Finder on its own ROM file 8.8**, and the route made to adapt to the startup volume (its
+> own ROM file, Apple's Trampoline run once per file, patches found by name); the probe committed on the research
+> branch `nk2-probe` (5c487a5), not for `main`.
+> 2026-12-03: 9.2.2's freeze at its first sound and 9.1's short holes fixed; an AltiVec interpreter bug that tore 9.2.2's
+> menus at 32 bits per pixel fixed (patch 0045); the G4 said to run at 1 GHz; a Restart back to the boot menu; any Mac
+> RAM size up to 256 MB.
 
 ## Where it stands
 
@@ -46,7 +52,16 @@ needs an MMU", does not hold:
   installs from its CD onto an empty disk and boots from it. The CD reaches the Finder in 20 s with the interpreter;
   the installed disk in 9 s with the jit-ppc translator and a boot-time fast clock (experiments)
   ([in use](#91-in-use-input-power-sound-startup-disk-probe-2026-12-02), [speed](#speed-the-jit-and-a-fast-start-experiments-2026-12-02)).
-  Still open: sound can stop for good after a DMA underrun, and 9.2.2 has not been tried with its own ROM file.
+- **9.2.2 reaches the Finder on its own ROM file**, 8.8 (NanoKernel 2.27), since the evening of 2026-12-02, after five
+  walls, each a probe assumption written for 6.1 ([9.2.2](#922-on-its-own-rom-file-88-probe-2026-12-02)).
+- **The route adapts to the startup volume** as a New World Mac does: it reads that volume's own ROM file, runs Apple's
+  Trampoline on it once and caches what comes out, and reads what differs between kernels from the kernels' own code.
+  9.2.2 boots with every ROM file from 8.8 to 10.2.1 (NanoKernels 2.27 and 2.28)
+  ([adaptation](#the-route-adapts-to-the-startup-volume-probe-2026-12-02)).
+- **Since 2026-12-03** sound is whole on both Systems, 9.2.2's menus are right at 32 bits per pixel, the Mac sees a G4 at
+  1 GHz, a Restart goes back to the boot menu, and Mac RAM can be anything up to 256 MB
+  ([since](#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03)). The route needs a desktop host: the Trampoline
+  stage runs in a child process, which Circle cannot start.
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
 are not recorded yet.
@@ -532,10 +547,11 @@ other Cuda commands at boot (PRAM, time) still get an empty answer.
   emulation thread spending about 80 % in `getenv()`: the probe's diagnostic switches were tested on every block. With
   them cached, the interpreter runs 100–177 MIPS, and alert beeps play whole, in real time (243 ms runs, no gap over
   2 ms).
-- **Not fixed: sound can stop for good after an underrun.** A run ends on the end STOP before the driver refills the
-  ring; the channel stays at status 0x8000 and later sounds never reach it, though the Sound Manager returns noErr. No
-  control or CommandPtr write follows, so no restart is lost: what the driver checks before restarting is still to be
-  read.
+- **Sound stopped for good after an underrun, fixed the same day.** The Heathrow model dropped a DMA interrupt once
+  the dispatcher had looked at it, and the dispatcher sometimes looked without calling the handler. Two half-buffer
+  interrupts lost, the ring ran into its end STOP and the driver, still waiting for them, never restarted it. A DMA
+  interrupt now stays pending until the handler's CLEAR names its bit (`PROBE_SND_IRQACK=1`); SndTest plays to the end
+  in 3 runs out of 3, where it froze in 4 out of 4.
 
 ### The 25 s startup-disk wait
 
@@ -605,8 +621,120 @@ Diffs: `compat-assets/probes-os9/nk2-jit/`.
 
 The 9.2.2 retail CD on the 9.1 card's configuration, with 9.1's ROM file 6.1 (NanoKernel 2.21): the chime, "Mac OS
 9.2", the extension parade, then a **Segment Loader error** (SysError 15) after four icons. The CD carries its own
-ROM file, 8.8.1 (NanoKernel 2.27), which is what a real Mac would load. Running it needs the Trampoline run and the
-graft for that file. Evidence: `compat-assets/probes-os9/runs/os922-rom61-*`.
+ROM file, 8.8 (file version 8.8f1, NanoKernel 2.27), which is what a real Mac would load. Running it needs the
+Trampoline run and the graft for that file: [next section](#922-on-its-own-rom-file-88-probe-2026-12-02). Evidence: `compat-assets/probes-os9/runs/os922-rom61-*`.
+
+## 9.2.2 on its own ROM file 8.8 (probe, 2026-12-02)
+
+The 9.2.2 Update CD's file is version 8.8f1, byte-identical to the collection's `nw-8.8.rom`. Apple's Trampoline from
+that file passes on the fake Open Firmware once the probe reads its other payload form (uncompressed parcels,
+`AAPL,toolbox-parcels`, where 6.1 has an LZSS image). NanoKernel 2.27 then greets, builds its address spaces, hands
+over to the 68k emulator, and loops. Five walls followed; none needed bisecting SheepShaver's patches, each was named by
+reading what the failing code expected, and each was a probe assumption written for 6.1 and 2.21:
+
+1. **The kernel bank was one page short.** `InitBuiltin` sizes the kernel's reserved area from the RAM size plus a
+   constant, `ori r10,r10,0xb001` in 2.21, `0xc001` in 2.27, then searches the banks backwards for one that holds it.
+   The probe's bank was exactly 2.21's size, so 2.27 fell back to the top of the RAM bank: its system context was
+   elsewhere, and `ReturnFromException` resumed the emulator's entry forever.
+2. **ConfigInfo's LowMemInit list moved** (`+0xb0`: 0xfd4 in 6.1, 0xff4 in 8.8). The probe wrote the 68k reset vector
+   at a fixed offset; it now walks the list and sets key 4.
+3. **The InfoRecord page lives in the IRP under 2.27**, not in the kernel data page. The 68k start code looks for
+   HWInfo's 'Hnfo' there before it takes the New World path.
+4. **The USB shim hook was keyed to 6.1's addresses.** The shims' PEF containers are now found by name
+   (`USBShimKeyboard`, `USBShimMouse`) and the do-nothing routine by its bytes (`7000 4e75`).
+5. **A G3 thermal sensor, then a CPU plug-in's nap.** An extension polls THRM1 for a reading kpx never gave; it now
+   answers a steady 45 °C. After the Finder, the idle task naps with `mtmsr` (POW and EE) and `b *`; kpx checked for
+   interrupts only when EE rose, so it never woke. `mtmsr` now also checks when POW is set.
+
+Then the Finder, about 21 s after launch, headless, with mouse, keyboard, Shut Down, Restart, the shared folder and
+sound. The sixth wall was sound: the Trampoline gave mac-io's children another wrong base than under 6.1, which led to
+its root cause (below).
+
+## The route adapts to the startup volume (probe, 2026-12-02)
+
+Until then the probe carried a frozen ROM file, frozen Trampoline products and a list of SheepShaver patch sites by
+source line, all made for 6.1. Behind `PROBE_LIVE=1` and `PROBE_PATCH_BYNAME=1` it now does what a New World Mac's
+firmware does, at each start of the PowerPC engine (`kernel_ppc.cpp`, `ProbeLiveGraft`):
+
+1. **The startup volume**: the CD or disk the boot menu chose.
+2. **Its ROM file**: the file of type `tbxi` in the blessed folder, whatever its name, read with libhfs on HFS volumes
+   and with a small HFS+ reader on HFS+ ones (an installed 9.1 disk is HFS+ inside an HFS wrapper, where libhfs sees
+   only the wrapper's placeholder files).
+3. **The boot device**: the first `Apple_HFS` entry of the partition map (9.1 CD: 9, 9.2.2 CD: 8, a plain disk: none).
+4. **The cache key**: FNV-1a over the ROM file, plus the boot device, the RAM size and the version of the fake
+   tree. `probe-cache/` on the card holds the decoded ROM and the products.
+5. **The Trampoline stage**, when nothing is cached: the same executable, in a child process, on a throwaway copy of
+   the card, stops at the NanoKernel's entry and dumps the three regions the graft reads (2.3 s; 0.02 s when cached).
+   A ROM file with NanoKernel 1 skips the stage and takes SheepShaver's own route.
+
+**What differs between kernels is read from the kernel, not from a table of versions:**
+
+| adaptation | read from | 6.1 / NK 2.21 | 8.8 / NK 2.27 |
+|---|---|---|---|
+| the kernel bank, exactly the kernel's area | `InitBuiltin`'s constant and HTAB shift, found by their neighbours | `0xb001` | `0xc001`; 2.11/2.13 shift `0x00ff`, not `0x01ff` |
+| the 68k reset vector | ConfigInfo+0xb0, key 4 of the list | CI+0xfd4 | CI+0xff4 |
+| the InfoRecord page | the kernel's `EWA.PA_IRP` (KDP − 0x20), at each use | 0: the KDP page | the IRP |
+| the USB shim hook | the shims' PEF names, a `7000 4e75` | +0x22d5c0 | +0x224c80 |
+
+A bank larger than the kernel's area is not harmless: 9.1 stops at once when the pages below it become RAM the probe
+does not model. Hence "exactly". A version gate was tried first and failed at once: NanoKernel 2.24 (ROM 7.9.1)
+already keeps the InfoRecord in the IRP.
+
+**The mac-io base, at its root.** The wrong `AAPL,address` of every mac-io child (0xD4C0135E + `reg` from 6.1's
+Trampoline, 0xFD55FC20 + `reg` from 8.8's) came from the fake tree: its `mac-io` node had a `reg` with the
+config-space entry only and absolute `ranges`. Apple's firmware publishes the BAR in `reg`, BAR-relative `ranges` and
+the BAR's place in `assigned-addresses`. With that shape the Trampoline computes every child's address itself, and the
+post-fixes are gone.
+
+**SheepShaver's patches by name** (`rom_patches.cpp`, `probe_patch_names[]`). Every search and write site of
+SheepShaver's patcher has a name, a purpose, a window of the ROM where a New World match is believable, and its fate on
+this route: kept, or its bytes restored. A match outside its window is refused. The list is the same from 6.1 to
+10.2.1, where the line lists had to be redone per ROM; on 6.1 and 8.8 it restores the same sites as they did. A refused
+site must write nowhere: SheepShaver derives addresses from what a search returned, and an empty result once sent its
+writes at random.
+
+**The matrix** (each volume with its own file and with others forced, 60 s headless runs):
+
+| volume | ROM files that reach the Finder | the others |
+|---|---|---|
+| 9.1 CD and installed 9.1 disk | **6.1, its own** | 6.7.1 to 10.2.1: "unimplemented trap" after "Welcome to Mac OS"; 2.5.1, 3.8: black |
+| 9.2.2 CD | **8.8, its own**; 8.9.1, 9.0.1, 9.6.1, 10.2.1 | 6.1 to 8.6.1: Segment Loader error after four extension icons; 3.8: black |
+| any | | 1.1 (NanoKernel 1): SheepShaver's route, and "This startup disk will not work on this Macintosh model", as on real hardware |
+
+Every volume boots with its own file, and 9.2.2 with every file of its generation and later. The failures are pairs
+a real Mac never meets: it always loads the startup volume's own file. Files 2.5.1 and 3.8 (NanoKernels 2.11 and 2.13,
+the 8.6 and 9.0 generation) now get their kernel at the right place, but 28 of SheepShaver's sites fall outside the
+9.x windows; measuring windows for that generation needs a volume of that generation.
+
+**9.2.2's second start.** After a first start, 9.2.2 stopped before the Finder, its desktop drawn. The cause is the
+display mode Mac OS saves in PRAM ($80–$8A, 1280×800 in millions of colours): opened in that mode from the start,
+9.2.2 stops; a first start opens at 640×480 and switches after the Finder. `PROBE_XPRAM_NOVIDEO=1` forgets that mode
+at each start. Root cause not chased.
+
+## Sound, the display, the G4, Restart, 256 MB (probe, 2026-12-03)
+
+- **9.2.2 froze at its first sound after the Finder: HWInfo+0xa8 was left 0.** ROM 8.8's 68k interrupt dispatcher
+  looks up each source in an interrupt group table at `[HWInfo+0xa8]`; the probe builds its own HWInfo and had not
+  copied that pointer. Until the Finder an unrelated low-memory byte happened to send the dispatcher down the classic
+  path; an extension then changed it, the dispatcher took a "cascaded" entry made of cursor bits, called no handler and
+  looped. The table is now copied from the Trampoline's products. 6.1's Trampoline leaves that field 0, so 9.1 is
+  unchanged. Three whole beeps where every run froze before.
+- **9.1's short holes: no lead in the host's queue.** The model handed the host frames just in time, and SDL pulls
+  1024-frame buffers: the first pull after a start found less than one and played silence for the rest. Each sound
+  now starts with up to 30 ms of silence queued (`PROBE_SND_LEAD_MS`): 9 alerts out of 9 whole, no hole.
+- **9.2.2's menus torn at 32 bits per pixel: kpx's AltiVec.** 9.2.2's anti-aliased text blender is AltiVec code, and
+  kpx's vector routines wrote vD element by element while still reading a source that vD may name (`vmrghb v17,v0,v17`):
+  the text colour came out black, and white text on a highlight was blended toward black. Each affected routine now
+  builds its result aside (patch 0045, for upstream too; jit-test's AltiVec vectors cover it). See [AltiVec](#altivec).
+- **The G4 at 1 GHz.** PVR 0x000c0000 (MPC7400), and `CPUClockSpeed` and the fake tree's cpu node say 1 GHz. It is a
+  label for Gestalt and Apple System Profiler: the Mac's clocks follow the timebase, unchanged.
+- **Restart back to the boot menu.** On SheepShaver's route `ether_reset` shows the boot menu during the Mac's own
+  reset. This route restarts on Cuda's restart command instead, so the desktop host's next process now opens the menu
+  itself (`OKAPIA_REBOOT_TO_MENU`).
+- **Any Mac RAM size up to 256 MB.** NanoKernel 2 sizes its HTAB from the RAM: 2 MB up to 256 MB, 4 MB above, and 256 MB
+  plus the kernel's area is above. The kernel bank is now `[0x68fb0000, 0x69400000)`, so the kernel data stay at
+  0x68ffe000. With 256 MB the Trampoline puts the device tree at 0x0ab00000, not 0x05600000: the stage finds it through
+  ConfigInfo's page map. About This Computer shows 256 MB.
 
 ## The MMU question
 
@@ -741,6 +869,9 @@ Blue's bring-up of 9.0 names three causes of a slow or failing startup that are 
   `docs/notes/research/jit-ppc.md` on the `jit-ppc` branch), so no application chooses a vector path there.
 - **With a version 2 interface of our own**, vector registers, VRSAVE and VSCR must be saved with each task's state.
   Blue saves GPRs, FPRs, CR, LR, CTR, XER, FPSCR and PC only, and Classic left it to Mach's save areas.
+- **Mac OS 9.2.2 does use it**, without any application asking: its anti-aliased text blender is AltiVec code. That is
+  how a kpx bug from 2004 showed: results written into vD while vD was still a source
+  ([2026-12-03](#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03), patch 0045).
 
 ## Which ROM file for which System
 
@@ -781,7 +912,8 @@ disk like the rest of their System.
 
 **For Okapia.** The 68k side already chooses its ROM by System (SE, Mac II or Quadra). The PowerPC side would take the
 blessed System Folder's `tbxi` file when there is one, and fall back to the supplied file (TNT) otherwise. libhfs,
-already in the tree, reads it.
+already in the tree, reads it. The probe does this since 2026-12-02, HFS+ included
+([adaptation](#the-route-adapts-to-the-startup-volume-probe-2026-12-02)).
 
 | Systems | Route |
 |---|---|
@@ -814,8 +946,10 @@ None is decided for the engine. The probe follows the second, the user's method 
    Multiprocessing Services and AltiVec save code. The parcels and device tree come from Apple's Trampoline run once
    behind a fake Open Firmware (about 700 lines with the tree) and grafted at their own logical addresses; interrupts
    go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. **9.1 reaches the
-   Finder** this way. Still to do: SheepShaver's video driver in the tree, 9.2.2, the `sc −3` above for 9.2.1 and
-   later, translations other than identity.
+   Finder** this way, and **9.2.2** on its own file since 2026-12-02, with the route reading each volume's file and
+   adapting to its kernel. Still to do: the 8.6 and 9.0 generation (needs those volumes), the `sc −3` above for 9.2.1,
+   translations other than identity, the Pi (the Trampoline stage needs a process; its products could be prepared on
+   the desktop).
    - **Variant, Old World:** the same kernel taken from the System's `krnl` 0 and cold-started on the 9500's ROM, which
      Okapia already uses. No Open Firmware, Trampoline or graft: the ROM's ConfigInfo is complete, and SheepShaver's
      video, ADB and Name Registry stay as they are. It stops much earlier (trap `$AA6B`, before `boot` 3 ends), and 9.2
@@ -863,8 +997,16 @@ None is decided for the engine. The probe follows the second, the user's method 
   stage is silent; a click outside the alert beeps.
 - **A diagnostic switch in a hot loop costs more than the emulation.** A `getenv()` tested on every block held the
   interpreter to a tenth of its speed.
-- **The Trampoline's `AAPL,address` for mac-io's children is wrong under the fake Open Firmware** (0xD4C0135E +
-  `reg`): harmless while SheepShaver reaches those chips by other paths, fatal for a driver that maps its node.
+- **A fake device tree must have Apple's shape, not just Apple's values.** A `mac-io` node with absolute `ranges` and
+  no BAR in `reg` gave every child a wrong `AAPL,address`, a different one per ROM file; the post-fixes hid it until
+  9.2.2's driver mapped its node.
+- **A constant taken from one kernel version is a wall for the next.** The kernel bank, the reset vector's slot, the
+  InfoRecord page and the USB shims' addresses were all right for 2.21 and wrong for 2.27. A version gate failed at
+  once too (2.24 already behaves like 2.27): read the value from the kernel's code or data.
+- **A cache must name everything its contents depend on.** The Trampoline's products depend on the ROM file, the boot
+  device, the fake tree and the RAM size; each one left out once meant starting with stale products.
+- **A structure the probe rebuilds must copy every pointer the ROM reads.** HWInfo+0xa8 left 0 worked by chance until
+  an extension changed an unrelated low-memory byte.
 - **NanoKernel 1 hid SheepShaver bugs.** The fake SCSI Manager's result and the null video TVECT were latent because no
   code on the usual ROMs took those paths. ROM 6.1's parcels and a driver that never opens take them.
 
@@ -884,10 +1026,12 @@ None is decided for the engine. The probe follows the second, the user's method 
   entry): a kpx bug, reproduced in the probe's document.
 - Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
 - Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
-- What 9.1's `.DAVAudio` checks before it restarts the output channel after an underrun.
-- Why the Trampoline computes mac-io's children's addresses from a wrong base under the fake Open Firmware.
-- Whether 9.2.2 boots with its own ROM file 8.8.1 on this route, and which other New World files and Systems do: the
-  next step is to run the Trampoline and the graft at each start for whatever file the startup volume carries.
+- Which trap is unimplemented when 9.1 starts on a newer ROM file (6.7.1 and later); it matters only for pairs a real
+  Mac never meets.
+- Why 9.2.2 stops when it opens the screen in the mode it saved in PRAM.
+- Where SheepShaver's patch sites sit in the 8.6 and 9.0 generation's files (2.5.1, 3.8), measured against volumes of
+  that generation.
+- Why the Heathrow dispatcher sometimes looks at a pending DMA interrupt without calling its handler.
 - Whether the Startup Disk control panel lists and selects the drives the probe presents.
 
 ## References
