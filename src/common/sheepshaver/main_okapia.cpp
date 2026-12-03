@@ -83,8 +83,10 @@ uintptr VMBaseDiff;
 // 1.6 GB apart and covering that with one offset would mean reserving 1.6 GB to
 // use 20 KB of it. vm.hpp routes accesses here instead; see the same patch.
 uint8 gZeroPage[0x3000];
-// PROBE (NanoKernel 2 loader): one bank for [0x68fc0000, 0x69200000), the v1 Kernel Data included (0x68ffe000)
-uint8 gKernelBank[0x240000];
+// PROBE (NanoKernel 2 loader): one bank for [0x68fb0000, 0x69400000), the v1 Kernel Data included (0x68ffe000).
+// The kernel's reserved area ends at HTABORG 0x69000000 + the HTAB, which NanoKernel 2 sizes from PhysicalMemorySize:
+// 2 MB up to 256 MB, 4 MB above (Mac RAM 256 MB + the area): [0x68fb2000, 0x69400000) for 256 MB under 2.27.
+uint8 gKernelBank[0x450000];
 uint32 probe_nk2, probe_nk2_ram, probe_nk2_rambase, probe_nk2_rombase;
 uint32 probe_irp_phys = 0x68ffe000;
 // PROBE: the physical page behind the InfoRecord page 0x5fffe000. NK 2.2x from some version on keeps it in the IRP
@@ -92,9 +94,9 @@ uint32 probe_irp_phys = 0x68ffe000;
 // InfoRecord in the KDP page. Read at each use: the kernel writes it during its init.
 uint32 probe_irp_page (void)
 {
-    const uint8 *q = &gKernelBank[0x68ffdfe0 - 0x68fc0000];
+    const uint8 *q = &gKernelBank[0x68ffdfe0 - 0x68fb0000];
     const uint32 irp = (uint32) q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3];
-    return irp - 0x68fc0000 < 0x240000 && (irp & 0xfff) == 0 ? irp : 0x68ffe000;
+    return irp - 0x68fb0000 < sizeof gKernelBank && (irp & 0xfff) == 0 ? irp : 0x68ffe000;
 }	// PROBE: physical page behind the InfoRecord page 0x5fffe000: KDP under NK 2.21, the IRP (KDP - 10 pages) from 2.27
 
 // And everything outside the block: the Macintosh's device space, which nothing
@@ -316,9 +318,12 @@ bool MacROMLoad (const char *pFileName)
         {
             fprintf (stderr, "PROBE NanoKernel %x.%02x at ROM+0x%x: Trampoline-like entry, RAM %u MB at logical 0\n",
                      nVersion >> 8, nVersion & 0xff, nKernel, (unsigned) (RAMSize >> 20));
-            if (RAMSize != 0x08000000)
+            // Mac RAM is Bank0 at logical = physical 0 and must stay below the port's block (guest 0x10000000), and
+            // the kernel's area (HTAB 4 MB at most) must fit gKernelBank: up to 256 MB, what the boot menu offers.
+            if (RAMSize > 0x10000000)
             {
-                fprintf (stderr, "PROBE the kernel bank arithmetic is for 128 MB exactly (ramsize 134217728)\n");
+                fprintf (stderr, "PROBE the NanoKernel 2 route takes 256 MB of Mac RAM at most (ramsize %u MB)\n",
+                         (unsigned) (RAMSize >> 20));
                 return false;
             }
             probe_nk2 = nVersion;

@@ -37,6 +37,15 @@ without them):
   (PROBE_SND_LEAD_MS; without it, a 7 to 14 ms hole near the start of
   every 9.1 alert) and dumps ROM and RAM at the first coalesced sound
   interrupt (PROBE_FREEZE_DUMP=<prefix>).
+- Mac RAM, 2026-12-03: any size up to 256 MB, not only 128 MB. The
+  kernel bank is [0x68fb0000, 0x69400000) (vm.hpp, the JIT's third
+  window): above 256 MB of PhysicalMemorySize NanoKernel 2's HTAB is
+  4 MB, so the kernel's area ends at 0x69400000 and KDP stays at
+  0x68ffe000. probe_of.cpp takes the Trampoline's products from where
+  its ConfigInfo page map and r9 say (the tree is at 0x0ab00000 with
+  256 MB, 0x05600000 with 128 MB) into a fixed-layout file. The JIT's
+  second window falls back to the block above the RAM's other name when
+  the whole block's bounds make no immediate (256 MB).
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
@@ -1023,7 +1032,7 @@ index 0000000..393faee
 +	return noErr;
 +}
 diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
-index d17415f..6f95d01 100644
+index d17415f..e214ed2 100644
 --- a/SheepShaver/src/emul_op.cpp
 +++ b/SheepShaver/src/emul_op.cpp
 @@ -49,6 +49,9 @@
@@ -1138,9 +1147,9 @@ index d17415f..6f95d01 100644
  		case OP_SCSI_ATOMIC:		// SCSIAtomic() replacement
  			D(bug("SCSIAtomic\n"));
  			r->d[0] = (uint32)-7887;
-+			{ extern uint32 probe_nk2;	// PROBE: SCSI Manager 4.3 callers read scsiResult in the parameter block, not d0
++			{ extern uint32 probe_nk2, probe_nk2_ram;	// PROBE: SCSI Manager 4.3 callers read scsiResult in the parameter block, not d0
 +			  const uint32 pb = r->a[0], len = pb ? ReadMacInt16(pb + 6) : 0;
-+			  if (probe_nk2 && !PROBE_GETENV("PROBE_SCSI_D0_ONLY") && pb > 0x1000 && pb < 0x08000000 && len >= 0x20 && len < 0x400) {
++			  if (probe_nk2 && !PROBE_GETENV("PROBE_SCSI_D0_ONLY") && pb > 0x1000 && pb < probe_nk2_ram && len >= 0x20 && len < 0x400) {
 +				static int n; if (n++ < 10) fprintf(stderr, "PROBE SCSIAtomic: pb %08x length %04x function %02x -> scsiResult -7887\n", pb, len, ReadMacInt8(pb + 8));
 +				WriteMacInt16(pb + 10, (uint16)-7887);
 +			  } }
@@ -1177,10 +1186,10 @@ index d17415f..6f95d01 100644
 +}
 diff --git a/SheepShaver/src/kpx_cpu/probe_of.cpp b/SheepShaver/src/kpx_cpu/probe_of.cpp
 new file mode 100644
-index 0000000..4b8fe61
+index 0000000..d9d6dec
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/probe_of.cpp
-@@ -0,0 +1,1003 @@
+@@ -0,0 +1,1025 @@
 +#include <unistd.h>
 +/*
 + *  probe_of.cpp - PROBE: a fake Open Firmware client interface for Apple's Trampoline
@@ -1705,15 +1714,37 @@ index 0000000..4b8fe61
 +	fprintf(stderr, "PROBE TRAMP: access outside RAM at %08x\n", a);
 +}
 +
-+void probe_tramp_dump(powerpc_cpu *)
++void probe_tramp_dump(powerpc_cpu *cpu)
 +{
 +	const char *f = PROBE_GETENV("PROBE_TRAMP_DUMP"); if (!f) return;
 +	FILE *o = fopen(f, "wb"); if (!o) return;
 +	extern uint32 probe_nk2_ram;
-+	if (PROBE_GETENV("PROBE_TRAMP_SPARSE")) {	// PROBE (live graft): only what the graft reads, in a sparse file of the RAM's size
-+		static const uint32 part[3][2] = {{0x3000, 0x1000}, {0x8000, 0x1000}, {0x05600000, 0x180000}};
-+		for (int k = 0; k < 3; k++) { fseek(o, part[k][0], SEEK_SET); for (uint32 a = part[k][0]; a < part[k][0] + part[k][1]; a += 0x1000) fwrite(Mac2HostAddr(a), 1, 0x1000, o); }
-+		fflush(o); if (ftruncate(fileno(o), probe_nk2_ram) != 0) fprintf(stderr, "PROBE TRAMP: ftruncate failed\n");
++	if (PROBE_GETENV("PROBE_TRAMP_SPARSE")) {	// PROBE (live graft): only what the graft reads, in a sparse file
++		// The products file has a fixed layout, whatever the RAM size: the page the Trampoline maps at logical 0x68fef000
++		// at +0x3000, its HWInfo at +0x8000, its tree segment (logical 0x64000000) at +0x5600000: where a 128 MB
++		// Trampoline puts them. Elsewhere they are where its ConfigInfo (r3) page map says (segment 6) and r9 points.
++		const uint32 ci = cpu ? cpu->get_register(powerpc_registers::GPR(3)).i : 0x3000;
++		const uint32 hw = cpu ? cpu->get_register(powerpc_registers::GPR(9)).i : 0x8000;
++		uint32 page = 0x3000, tree = 0x05600000, tree_pages = 0x180;
++		if (ci + 0x1000 <= probe_nk2_ram) {
++			const uint32 pmo = ReadMacInt32(ci + 0xbc), pms = ReadMacInt32(ci + 0xb8);
++			for (uint32 q = ReadMacInt32(ci + 0xcc + 8 * 6); q + 8 <= pms && pmo + q + 8 <= 0x1000; q += 8) {
++				const uint32 l = ReadMacInt32(ci + pmo + q), p = ReadMacInt32(ci + pmo + q + 4);
++				if (l == 0x0000ffff) break;	// a full-segment PMDT ends the segment's list
++				if ((l >> 16) == 0x4000) { tree = p & ~0xfff; tree_pages = (l & 0xffff) + 1; }
++				if ((l >> 16) == 0x8fef) page = p & ~0xfff;
++			}
++		}
++		if (tree_pages > 0x180) { fprintf(stderr, "PROBE TRAMP: tree segment of %#x pages, the products keep 0x180\n", tree_pages); tree_pages = 0x180; }
++		const uint32 part[3][3] = {{0x3000, page, 0x1000}, {0x8000, hw, 0x1000}, {0x05600000, tree, tree_pages << 12}};
++		for (int k = 0; k < 3; k++) {
++			if (part[k][1] + part[k][2] > probe_nk2_ram) { fprintf(stderr, "PROBE TRAMP: product at %08x outside RAM\n", part[k][1]); continue; }
++			fseek(o, part[k][0], SEEK_SET);
++			for (uint32 a = 0; a < part[k][2]; a += 0x1000) fwrite(Mac2HostAddr(part[k][1] + a), 1, 0x1000, o);
++		}
++		fprintf(stderr, "PROBE TRAMP: products from RAM %u MB: page 68fef000 at %08x, HWInfo at %08x, tree at %08x (%#x pages)\n",
++			probe_nk2_ram >> 20, page, hw, tree, tree_pages);
++		fflush(o); if (ftruncate(fileno(o), 0x05780000) != 0) fprintf(stderr, "PROBE TRAMP: ftruncate failed\n");
 +	} else
 +	for (uint32 a = 0; a < probe_nk2_ram; a += 0x1000) fwrite(Mac2HostAddr(a), 1, 0x1000, o);
 +	fclose(o); fprintf(stderr, "PROBE TRAMP: RAM dumped to %s\n", f);
@@ -2311,7 +2342,7 @@ index cf3b977..ea4ddf6 100755
 +
 +#include "probe_of.cpp"
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index e5af091..e9b9561 100644
+index e5af091..b88e4d1 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 @@ -46,6 +46,10 @@
@@ -2439,7 +2470,7 @@ index e5af091..e9b9561 100644
 +// with nothing of the probe's in front of it. Checked in a load or store's
 +// stub before the cold thunk, without flags (NZCV may hold a CR field):
 +// (EA - low) >> shift, minus the size in those units, negative inside.
-+// Also the kernel bank [0x68FD4000, 0x69200000) (KDP, PSA, EDP, HTAB), which vm.hpp
++// Also the kernel bank [0x68FB0000, 0x69400000) (KDP, PSA, EDP, HTAB), which vm.hpp
 +// serves from gKernelBank and nothing of the probe's hooks: the third window.
 +struct xwin_t {
 +	uint32 low;
@@ -2453,7 +2484,7 @@ index e5af091..e9b9561 100644
  
  typedef uint64 (*enter_fn)(void *code);
  enter_fn jit_enter;
-@@ -476,8 +558,44 @@ void emit_poison(void)
+@@ -476,8 +558,54 @@ void emit_poison(void)
  void build_thunks(powerpc_cpu *cpu)
  {
  	powerpc_registers *regs = ppc_jit_access::regs(cpu);
@@ -2465,41 +2496,51 @@ index e5af091..e9b9561 100644
 +#ifdef VM_PORT_PLACES_GUEST
 +	if (probe_nk2 && gGuestSize && (uint64)gGuestLow + gGuestSize <= 0x5fffe000 && gGuestLow >= probe_nk2_ram
 +		&& !env_ulong("PROBE_JIT_NOWIN2", 0)) {
-+		const int sh = __builtin_ctz(gGuestLow | gGuestSize);
-+		const uint32 units = gGuestSize >> (sh < 31 ? sh : 31);
-+		if (units <= 0xfff || (!(units & 0xfff) && units <= 0xfff000)) {
-+			win2_ok = true;
-+			xwin_t &w = xwin[n_xwin++];
-+			w.low = gGuestLow;
-+			w.shift = sh;
-+			w.units = units;
-+			w.delta = (uint64)((uintptr)VMBaseDiff - guest_base());
++		// The whole block if its bounds make immediates (128 MB: [10000000, 19590000)), else the part
++		// above the RAM's other name, which this route's Mac never uses: ROM, frame buffer (256 MB:
++		// [20000000, 21590000), the whole block's 0x1159 units of 64 KB being no immediate)
++		for (int part = 0; part < 2 && !win2_ok; part++) {
++			if (part && probe_nk2_ram >= gGuestSize) break;
++			const uint32 low = part ? gGuestLow + probe_nk2_ram : gGuestLow;
++			const uint32 size = part ? gGuestSize - probe_nk2_ram : gGuestSize;
++			const int sh = __builtin_ctz(low | size);
++			const uint32 units = size >> (sh < 31 ? sh : 31);
++			if (units <= 0xfff || (!(units & 0xfff) && units <= 0xfff000)) {
++				win2_ok = true;
++				xwin_t &w = xwin[n_xwin++];
++				w.low = low;
++				w.shift = sh;
++				w.units = units;
++				w.delta = (uint64)((uintptr)VMBaseDiff - guest_base());
++			}
 +		}
 +	}
 +	if (probe_nk2 && !env_ulong("PROBE_JIT_NOWIN3", 0)) {
 +		xwin_t &w = xwin[n_xwin++];
-+		// As vm.hpp routes it (nk2-probe-88, 20:09): one fixed bank [0x68fc0000, 0x69200000)
-+		// in gKernelBank, 0x240000 bytes, whatever part of it the kernel at hand reserves
-+		// (sized from the ROM by probe_nk2_setup): the mapping does not move with it
-+		w.low = 0x68fc0000;
-+		w.shift = 18;					// 256 KB units: 9 of them
-+		w.units = 0x240000 >> 18;
-+		w.delta = (uint64)((uintptr)gKernelBank - 0x68fc0000u - guest_base());
++		// As vm.hpp routes it: one fixed bank [0x68fb0000, 0x69400000) in gKernelBank,
++		// 0x450000 bytes, whatever part of it the kernel at hand reserves (sized from the
++		// ROM and the RAM by probe_nk2_setup): the mapping does not move with it
++		w.low = 0x68fb0000;
++		w.shift = 16;					// 64 KB units: 0x45 of them
++		w.units = 0x450000 >> 16;
++		w.delta = (uint64)((uintptr)gKernelBank - 0x68fb0000u - guest_base());
 +	}
 +	if (probe_nk2) {
 +		static bool told;
 +		if (!told) {
 +			told = true;
 +			fprintf(stderr, "ppc-jit: NanoKernel 2 probe: direct window [0, %08x) at the RAM; second window [%08x, %08x) %s; kernel bank %s\n",
-+				guest_size(), gGuestLow, gGuestLow + gGuestSize, win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)",
-+				n_xwin > (win2_ok ? 1u : 0u) ? "[68fc0000, 69200000) in the stubs" : "cold");
++				guest_size(), win2_ok ? xwin[0].low : gGuestLow,
++				win2_ok ? xwin[0].low + (xwin[0].units << xwin[0].shift) : gGuestLow + gGuestSize,
++				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)",
++				n_xwin > (win2_ok ? 1u : 0u) ? "[68fb0000, 69400000) in the stubs" : "cold");
 +		}
 +	}
 +#endif
  	write_begin();
  	uint32 *start = code_ptr;
  
-@@ -490,7 +608,7 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -490,7 +618,7 @@ void build_thunks(powerpc_cpu *cpu)
  	STP_x(25, 26, SP, 64);
  	STP_x(27, 28, SP, 80);
  	MOV_ximm(X_REGS, (uintptr)regs);
@@ -2508,7 +2549,7 @@ index e5af091..e9b9561 100644
  	MOV_ximm(X_SIZE, guest_size());
  	move_pinned(false);
  	LDR_wi(W_CR, X_REGS, OFF_CR);
-@@ -632,6 +750,39 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -632,6 +760,39 @@ void build_thunks(powerpc_cpu *cpu)
  	ADD_xi(SP, SP, 144);
  	RET();
  
@@ -2548,7 +2589,7 @@ index e5af091..e9b9561 100644
  	// The cached FPRs (d16-d31) around a stub's call to C, which may
  	// clobber them, while the block goes on with them afterwards. Kept in
  	// memory, not on the stack: a handler that leaves exits from inside
-@@ -730,7 +881,15 @@ struct block_entry {
+@@ -730,7 +891,15 @@ struct block_entry {
  	uint32 head;			// its entry's own first word, while it is marked
  	bool marked;
  };
@@ -2565,7 +2606,7 @@ index e5af091..e9b9561 100644
  const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
  const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
  block_entry *block_table;
-@@ -948,6 +1107,8 @@ struct stub_t {
+@@ -948,6 +1117,8 @@ struct stub_t {
  	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
  	bool fcached;			// d16-d31 hold FPRs there
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
@@ -2574,7 +2615,7 @@ index e5af091..e9b9561 100644
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -984,6 +1145,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -984,6 +1155,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fprf = cx.fprf;
  	t->fprf_single = cx.fprf_single;
  	t->fcached = false;
@@ -2583,7 +2624,7 @@ index e5af091..e9b9561 100644
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -1406,11 +1569,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
+@@ -1406,11 +1579,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
  	switch (op >> 26) {
  	case 6: case 17: case 46: case 47:
  		return false;
@@ -2598,7 +2639,7 @@ index e5af091..e9b9561 100644
  			return false;
  		}
  	}
-@@ -2217,6 +2383,25 @@ int translate_dcbz(uint32 op)
+@@ -2217,6 +2393,25 @@ int translate_dcbz(uint32 op)
  enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
         M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
  
@@ -2624,7 +2665,7 @@ index e5af091..e9b9561 100644
  // The value stfs stores, as fp_store_single_convert computes it, from FPR r
  // into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
  // as the host's FPCR stands, as the handler's C conversion) inside. No flag.
-@@ -2305,6 +2490,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -2305,6 +2500,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	emit(word ^ UXTW);
  	cold->access = word;
  	cold->back = code_ptr;
@@ -2635,7 +2676,7 @@ index e5af091..e9b9561 100644
  	switch (kind) {
  	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
  		if (kind == M_LWZ) REV_w(t, t);
-@@ -2637,6 +2826,25 @@ int translate_fp(uint32 op)
+@@ -2637,6 +2836,25 @@ int translate_fp(uint32 op)
  	return r;
  }
  
@@ -2661,7 +2702,7 @@ index e5af091..e9b9561 100644
  int translate_native(uint32 op)
  {
  	switch (op >> 26) {
-@@ -2669,6 +2877,7 @@ int translate_native(uint32 op)
+@@ -2669,6 +2887,7 @@ int translate_native(uint32 op)
  		case 33: return translate_crop(op, 1, false, true);			// crnor
  		case 193: return translate_crop(op, 2, false, false);		// crxor
  		case 289: return translate_crop(op, 2, true, false);		// creqv
@@ -2669,7 +2710,7 @@ index e5af091..e9b9561 100644
  		}
  		return T_NONE;
  	}
-@@ -2738,6 +2947,8 @@ int translate_native(uint32 op)
+@@ -2738,6 +2957,8 @@ int translate_native(uint32 op)
  		case 150: return translate_stwcx(op);
  		case 19: return translate_mfcr(op);
  		case 144: return translate_mtcrf(op);
@@ -2678,7 +2719,7 @@ index e5af091..e9b9561 100644
  		case 598: case 854:								// sync, eieio
  		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
  			return T_NEXT;								// kpx's nop
-@@ -2803,6 +3014,21 @@ bool declined(uint32 op)
+@@ -2803,6 +3024,21 @@ bool declined(uint32 op)
  	return false;
  }
  
@@ -2700,7 +2741,7 @@ index e5af091..e9b9561 100644
  // The code that follows the block's end
  void emit_stubs(void)
  {
-@@ -2810,8 +3036,37 @@ void emit_stubs(void)
+@@ -2810,8 +3046,37 @@ void emit_stubs(void)
  		const stub_t &t = stubs[i];
  		if (t.tbz) fix14(t.branch, code_ptr);
  		else fix19(t.branch, code_ptr);
@@ -2738,7 +2779,7 @@ index e5af091..e9b9561 100644
  			// The access again, as vm.hpp routes it: [x20, x16], x16 the
  			// thunk's offset; the block goes on after its own access
  			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
-@@ -2883,13 +3138,107 @@ void emit_stubs(void)
+@@ -2883,13 +3148,107 @@ void emit_stubs(void)
  
  // Translates the block at pc, into its entry if it has one; everything is
  // forgotten first if any table is short of room (flush_generation then moves)
@@ -2846,7 +2887,7 @@ index e5af091..e9b9561 100644
  	cx.cpu = cpu;
  	cx.pc = pc;
  	blk_pc = pc;
-@@ -2907,8 +3256,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2907,8 +3266,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	unsigned n = 0;
  	bool ended = false;
  	while (n < sw.block_max) {
@@ -2858,7 +2899,7 @@ index e5af091..e9b9561 100644
  		const uint32 opcode = vm_read_memory_4(cx.pc);
  		src_words[n_src + n] = opcode;
  		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
-@@ -2940,6 +3291,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2940,6 +3301,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		}
  		if (r == T_END) {
  			ended = true;
@@ -2871,7 +2912,7 @@ index e5af091..e9b9561 100644
  			break;
  		}
  		cx.pc += 4;
-@@ -2950,6 +3307,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2950,6 +3317,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
  	}
  	blk_last = ended ? cx.pc : cx.pc - 4;
@@ -2882,7 +2923,7 @@ index e5af091..e9b9561 100644
  	// A stub is reached from wherever its branch was, where w29 may not hold
  	// the copy yet: stubs read the file
  	cx.gslot = -1;
-@@ -3072,10 +3433,12 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
+@@ -3072,10 +3443,12 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
  		if (e->src + e->n == n_src)
  			n_src = e->src;
  		stats.in_place++;
@@ -2895,7 +2936,7 @@ index e5af091..e9b9561 100644
  	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
  	if (generation == flush_generation) {
  		write_begin();
-@@ -3115,6 +3478,30 @@ void print_stats(void)
+@@ -3115,6 +3488,30 @@ void print_stats(void)
  	char line[1024];
  	ppc_jit_arm64_report(line, sizeof line);
  	fprintf(stderr, "ppc-jit: %s\n", line);
@@ -2926,7 +2967,7 @@ index e5af091..e9b9561 100644
  	if (forms_report(line, sizeof line, 30))
  		fprintf(stderr, "ppc-jit: interpreted %s\n", line);
  }
-@@ -3146,8 +3533,9 @@ void jit_ppc_host_poll(void)
+@@ -3146,8 +3543,9 @@ void jit_ppc_host_poll(void)
  	const uint64 now = poll_now();
  	if (now < poll_next)
  		return;
@@ -2937,7 +2978,7 @@ index e5af091..e9b9561 100644
  #endif
  }
  #endif
-@@ -3157,14 +3545,16 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+@@ -3157,14 +3555,16 @@ int ppc_jit_arm64_report(char *buf, size_t size)
  	return snprintf(buf, size,
  		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
  		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
@@ -2956,7 +2997,7 @@ index e5af091..e9b9561 100644
  }
  
  bool ppc_jit_arm64_init(void)
-@@ -3193,6 +3583,17 @@ bool ppc_jit_arm64_init(void)
+@@ -3193,6 +3593,17 @@ bool ppc_jit_arm64_init(void)
  	if (sw.lut_bits > 16)
  		sw.lut_bits = 16;
  	sw.stats = env_ulong("PPC_JIT_STATS", 0);
@@ -2974,7 +3015,7 @@ index e5af091..e9b9561 100644
  	sw.forms = env_ulong("PPC_JIT_FORMS", sw.stats != 0) != 0;
  	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
  	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
-@@ -3209,7 +3610,7 @@ bool ppc_jit_arm64_init(void)
+@@ -3209,7 +3620,7 @@ bool ppc_jit_arm64_init(void)
  			sw.decline[sw.n_decline++] = opcd | (xo << 16);
  			d = *end ? end + 1 : end;
  		}
@@ -2983,7 +3024,7 @@ index e5af091..e9b9561 100644
  	if (sw.code_size < 256 * 1024)
  		sw.code_size = 256 * 1024;
  	if (const char *d = getenv("PPC_JIT_DUMP"))
-@@ -3346,6 +3747,14 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3346,6 +3757,14 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  		if (flush_pending)
  			flush_all(cpu);
  		const uint32 pc = regs->pc;
@@ -2998,7 +3039,7 @@ index e5af091..e9b9561 100644
  		block_entry *e = block_find(pc);
  		uint32 *code;
  		if (e) {
-@@ -3355,15 +3764,47 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3355,15 +3774,47 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  			code = compile_block(cpu, pc);
  		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
  			// Its exit branches straight here from now on
@@ -3047,7 +3088,7 @@ index e5af091..e9b9561 100644
  			// As a port's tick does: its flag, then the trigger
  			test_count[0] = 0;
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
-index c96a214..7d37714 100644
+index c96a214..5e0a39f 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 @@ -1,3 +1,7 @@
@@ -3302,9 +3343,9 @@ index c96a214..7d37714 100644
 +static void probe_shim_hook_at(uint32 xpc)
 +{
 +	// The shims' ranges and the "moveq #0,d0; rts" found by name in the ROM (rom_patches.cpp, nk2-probe-88)
-+	extern uint32 probe_nk2_rombase, probe_shim_lo[2], probe_shim_len[2], probe_rts0; const uint32 o = xpc - probe_nk2_rombase;
++	extern uint32 probe_nk2_rombase, probe_nk2_ram, probe_shim_lo[2], probe_shim_len[2], probe_rts0; const uint32 o = xpc - probe_nk2_rombase;
 +	if ((o - probe_shim_lo[0] < probe_shim_len[0] || o - probe_shim_lo[1] < probe_shim_len[1]) && PROBE_GETENV("PROBE_SHIM_HOOK")) { const uint32 em = vm_read_memory_4(0x2b6);
-+		if (em > 0x1000 && em < 0x08000000 && vm_read_memory_4(em + 0x294) == 0) { vm_write_memory_4(em + 0x294, probe_nk2_rombase + probe_rts0); fprintf(stderr, "PROBE SHIM HOOK: ExpandMem+0x294 = ROM+0x%x (moveq #0,d0; rts)\n", probe_rts0); } }
++		if (em > 0x1000 && em < probe_nk2_ram && vm_read_memory_4(em + 0x294) == 0) { vm_write_memory_4(em + 0x294, probe_nk2_rombase + probe_rts0); fprintf(stderr, "PROBE SHIM HOOK: ExpandMem+0x294 = ROM+0x%x (moveq #0,d0; rts)\n", probe_rts0); } }
 +}
 +bool powerpc_cpu::probe_jit_hooked(uint32 xpc)
 +{
@@ -3359,9 +3400,9 @@ index c96a214..7d37714 100644
 +					fprintf(stderr, "C16 r24=%08x ticks=%u a7=%08x d0=%08x d1=%08x a0=%08x a1=%08x [a7]=%08x %08x\nC16 bytes %08x:", gpr(24), vm_read_memory_4(0x16a), gpr(1), gpr(8), gpr(9), gpr(16), gpr(17), vm_read_memory_4(gpr(1)), vm_read_memory_4(gpr(1) + 4), a);
 +					for (uint32 q = a; q < a + 0x100; q += 4) fprintf(stderr, " %08x", vm_read_memory_4(q)); fprintf(stderr, "\n");
 +					uint32 b = 0x3030; const uint32 lim = vm_read_memory_4(0x3040); for (int k = 0; k < 100000 && b < lim; k++) { const uint32 sz = vm_read_memory_4(b + 8); if (!sz || (sz & 3)) break; if (0x16d22 - b < sz) { fprintf(stderr, "C16 heap block %08x [%08x %08x %08x %08x] data %08x\n", b, vm_read_memory_4(b), vm_read_memory_4(b + 4), sz, vm_read_memory_4(b + 12), b + 16); break; } b += sz; } } }
-+				{ static int us; extern uint32 probe_nk2_rombase; extern uint32 probe_shim_lo[2], probe_shim_len[2], probe_rts0; const uint32 o = pc() - probe_nk2_rombase;	// HYBRID: USBShimKeyboard / USBShimMouse reached?
++				{ static int us; extern uint32 probe_nk2_rombase, probe_nk2_ram; extern uint32 probe_shim_lo[2], probe_shim_len[2], probe_rts0; const uint32 o = pc() - probe_nk2_rombase;	// HYBRID: USBShimKeyboard / USBShimMouse reached?
 +				  if ((o - probe_shim_lo[0] < probe_shim_len[0] || o - probe_shim_lo[1] < probe_shim_len[1]) && PROBE_GETENV("PROBE_SHIM_HOOK")) { const uint32 em = vm_read_memory_4(0x2b6);	// test: a harmless ADB hook for the shims
-+					if (em > 0x1000 && em < 0x08000000 && vm_read_memory_4(em + 0x294) == 0) { vm_write_memory_4(em + 0x294, probe_nk2_rombase + probe_rts0); fprintf(stderr, "PROBE SHIM HOOK: ExpandMem+0x294 = ROM+0x%x (moveq #0,d0; rts)\n", probe_rts0); } }
++					if (em > 0x1000 && em < probe_nk2_ram && vm_read_memory_4(em + 0x294) == 0) { vm_write_memory_4(em + 0x294, probe_nk2_rombase + probe_rts0); fprintf(stderr, "PROBE SHIM HOOK: ExpandMem+0x294 = ROM+0x%x (moveq #0,d0; rts)\n", probe_rts0); } }
 +				  if (us < 6 && (o - probe_shim_lo[0] < probe_shim_len[0] || o - probe_shim_lo[1] < probe_shim_len[1]) && PROBE_GETENV("PROBE_USBSHIM")) { static uint32 lastpg; if ((o & ~0xff) != lastpg) { lastpg = o & ~0xff; us++;
 +					const uint32 em = vm_read_memory_4(0x2b6); fprintf(stderr, "USBSHIM pc=ROM+%x lr=%08x ticks=%u ExpandMem=%08x +290..29c: %08x %08x %08x %08x\n", o, lr(), vm_read_memory_4(0x16a), em,
 +						vm_read_memory_4(em + 0x290), vm_read_memory_4(em + 0x294), vm_read_memory_4(em + 0x298), vm_read_memory_4(em + 0x29c)); } } }
@@ -3811,10 +3852,10 @@ index 61aef37..f9dbbe0 100644
  {
  	uint64 ticks;
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-index fc28779..a52343c 100755
+index fc28779..a62f7cc 100755
 --- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-@@ -235,17 +235,35 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+@@ -235,17 +235,36 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
  {
  	uintptr a = vm_wrap_address(addr);
  #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK) || defined(VM_PORT_PLACES_GUEST)
@@ -3828,15 +3869,16 @@ index fc28779..a52343c 100755
  	if (a < 0x3000) return &gZeroPage[a];
  #endif
 -	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
-+	// PROBE: the kernel bank [0x68fc0000, 0x69200000): reserved area, PSA, KDP (0x68ffe000), EDP, HTAB (0x69000000) (NK 2.27 reserves one page more than 2.21: 0x22d000)
-+	if ((uint32)(a - 0x68fc0000) < 0x240000) return &gKernelBank[a - 0x68fc0000];
++	// PROBE: the kernel bank [0x68fb0000, 0x69400000): reserved area, PSA, KDP (0x68ffe000), EDP, HTAB (0x69000000, 2 MB
++	// up to 256 MB of PhysicalMemorySize, 4 MB above); NK 2.27 reserves one page more than 2.21 (0x22d000 for 128 MB)
++	if ((uint32)(a - 0x68fb0000) < 0x450000) return &gKernelBank[a - 0x68fb0000];
 +	{ extern uint8 gGraft64[0x180000]; if ((uint32)(a - 0x64000000) < 0x180000) return &gGraft64[a - 0x64000000]; }
 +	{ extern uint32 probe_heathrow, probe_heathrow_base; extern uint8 gHeathrowRegs[0x40]; extern void probe_heathrow_read_log(uint32);	// HYBRID: Heathrow interrupt registers
 +	  if (probe_heathrow && (uint32)(a - probe_heathrow_base - 0x10) < 0x20) { probe_heathrow_read_log(a); return &gHeathrowRegs[a - probe_heathrow_base]; } }	// HYBRID: the Trampoline's tree
 +	{ extern uint32 probe_snd; extern uint8 gSndCodec[0x100], gSndDma[0x200]; extern void probe_snd_read(uint32);	// HYBRID: davbus codec and audio DBDMA (PROBE_SND)
 +	  if (probe_snd) { if ((uint32)(a - 0xf3014000) < 0x100) { probe_snd_read(a); return &gSndCodec[a - 0xf3014000]; } if ((uint32)(a - 0xf3008800) < 0x200) { probe_snd_read(a); return &gSndDma[a - 0xf3008800]; } } }
-+	{ extern uint32 probe_irp_page(void); if ((a & ~0xfff) == 0x5fffe000) return &gKernelBank[probe_irp_page() - 0x68fc0000 + (a & 0xfff)];	// InfoRecord page: the kernel's IRP if it keeps one (EWA.PA_IRP), else KDP (2.21)
-+	  if ((a & ~0xfff) == 0x5ffff000) return &gKernelBank[0x68fff000 - 0x68fc0000 + (a & 0xfff)]; }
++	{ extern uint32 probe_irp_page(void); if ((a & ~0xfff) == 0x5fffe000) return &gKernelBank[probe_irp_page() - 0x68fb0000 + (a & 0xfff)];	// InfoRecord page: the kernel's IRP if it keeps one (EWA.PA_IRP), else KDP (2.21)
++	  if ((a & ~0xfff) == 0x5ffff000) return &gKernelBank[0x68fff000 - 0x68fb0000 + (a & 0xfff)]; }
 +	if (probe_nk2_rombase) {
 +		if ((a & ~0xfffff) == 0x68000000) return (uint8 *)(VMBaseDiff + probe_nk2_rombase + 0x300000 + (a & 0xfffff));	// BAT: image +3 MB
 +		if ((uint32)a >= 0xffc00000) return (uint8 *)(VMBaseDiff + probe_nk2_rombase + (a - 0xffc00000));	// BAT: the 4 MB image
@@ -3853,7 +3895,7 @@ index fc28779..a52343c 100755
  #endif
  	return (uint8 *)(VMBaseDiff + a);
  }
-@@ -286,37 +304,56 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
+@@ -286,37 +305,56 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
  }
  static inline void vm_write_memory_1(vm_addr_t addr, uint32 value)
  {
@@ -3910,7 +3952,7 @@ index fc28779..a52343c 100755
  	uint8 * const m = (uint8 *)vm_do_get_real_address(addr);
  	return memset(m, c, n);
  }
-@@ -327,11 +364,13 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
+@@ -327,11 +365,13 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
  }
  static inline void *vm_memcpy(vm_addr_t dest, const void *src, size_t n)
  {
@@ -4138,7 +4180,7 @@ index 89819d6..4da920f 100644
  	ExecuteNative(NATIVE_PATCH_NAME_REGISTRY);
  }
 diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
-index 5706c27..2fea74b 100644
+index 5706c27..96c6cf0 100644
 --- a/SheepShaver/src/rom_patches.cpp
 +++ b/SheepShaver/src/rom_patches.cpp
 @@ -25,6 +25,7 @@
@@ -5250,7 +5292,7 @@ index 5706c27..2fea74b 100644
  		D(bug("via_int3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
  		*wp++ = htons(M68K_JMP);
-@@ -2481,3 +2708,295 @@ void InstallDrivers(void)
+@@ -2481,3 +2708,299 @@ void InstallDrivers(void)
  	WriteMacInt32(dce + dCtlDriver, ROMBase + sony_offset + 0x600);
  	WriteMacInt16(dce + dCtlFlags, 0x4e00);
  }
@@ -5260,14 +5302,16 @@ index 5706c27..2fea74b 100644
 + *  PROBE: a Trampoline-like entry for NanoKernel 2 (compat-assets/probes-os9/nk2-loader-design.md)
 + *
 + *  Called once the v1 Kernel Data block is written (main.cpp), just before the CPU starts at the kernel's first
-+ *  word. Physical = logical everywhere: Bank0 is Mac RAM at 0, the last bank [0x68fd4000, 0x69200000) is exactly
-+ *  the kernel's reserved area, so HTABORG = 0x69000000 and KDP = 0x68ffe000 (tools/nk2arith.py).
++ *  word. Physical = logical everywhere: Bank0 is Mac RAM at 0, the last bank is exactly the kernel's reserved area,
++ *  ending at HTABORG 0x69000000 + the HTAB, so KDP = 0x68ffe000 for any RAM size up to 256 MB (tools/nk2arith.py):
++ *  [0x68fd4000, 0x69200000) for 128 MB under 2.21, [0x68fb3000, 0x69400000) for 256 MB under 2.27 (4 MB HTAB).
 + */
 +
 +uint32 probe_nk2_gpr[32]; uint32 probe_graft_lut; uint32 probe_emu_off = 0x460000;
 +uint32 probe_nk2_rtas_stub;
-+static uint32 NK2_BANK_START = 0x68fd4000, NK2_BANK_SIZE = 0x22c000;	// sized by probe_nk2_setup to the kernel at hand, exactly: 2.21 0x22c000, 2.27 0x22d000
-+static uint32 NK2_BANK_END = 0x69200000; static const uint32 NK2_BANK_MAX = 0x240000;	// gKernelBank: [0x68fc0000, 0x69200000)
++static uint32 NK2_BANK_START = 0x68fd4000, NK2_BANK_SIZE = 0x22c000;	// sized by probe_nk2_setup to the kernel and the RAM at hand, exactly: 128 MB 2.21 0x22c000, 2.27 0x22d000; 256 MB 2.27 0x44d000
++static uint32 NK2_BANK_END = 0x69200000;
++static const uint32 NK2_KBANK_BASE = 0x68fb0000, NK2_KBANK_END = 0x69400000;	// gKernelBank (main_okapia.cpp, vm.hpp, the JIT's third window)
 +
 +static void wbe32(uint8 *p, uint32 v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 +static void wbe16(uint8 *p, uint32 v) { p[0] = v >> 8; p[1] = v; }
@@ -5280,7 +5324,7 @@ index 5706c27..2fea74b 100644
 +
 +	// The kernel's reserved area, as InitBuiltin sizes it: ((PhysicalMemorySize - 1 + 4 MB) >> 10 & 0x3ff000) + HTAB size
 +	// + the constant of "lis r10,0; ori r10,r10,X; add r15,r15,r10" (2.21: 0xb001, 2.27: 0xc001). It must fit the last bank,
-+	// below 0x69200000, or the kernel takes the top of Bank0 and nothing the probe maps at identity is where it expects.
++	// below gKernelBank's end, or the kernel takes the top of Bank0 and nothing the probe maps at identity is where it expects.
 +	{ static const uint8 seq[] = {0x3d, 0xef, 0x00, 0x40, 0x55, 0xef, 0xb2, 0xa6, 0x7d, 0xef, 0x72, 0x14, 0x3d, 0x40, 0x00, 0x00};
 +	  const uint32 at = find_rom_data(0x310000, 0x330000, seq, sizeof(seq));
 +	  const uint32 k = at ? (ntohl(*(uint32 *)(ROMBaseHost + at + 16)) & 0xffff) : 0xc001;
@@ -5293,11 +5337,13 @@ index 5706c27..2fea74b 100644
 +	  }
 +	  // Exactly the kernel's area: free pages below it are RAM to the kernel, and 2.21's 68k start then sees memory the
 +	  // probe does not model (SysError 3 at Ticks 0 with a 0x240000 bank). It ends where the HTAB, aligned on its size,
-+	  // puts KDP (HTABORG - 8 KB) at 0x68ffe000: HTABORG 0x69000000, end 0x69000000 + HTAB size.
++	  // puts KDP (HTABORG - 8 KB) at 0x68ffe000: HTABORG 0x69000000 (aligned for HTABs up to 16 MB), end 0x69000000 + HTAB
++	  // size. The HTAB doubles above 256 MB of PhysicalMemorySize, which 256 MB of Mac RAM plus this area is: 4 MB.
 +	  NK2_BANK_END = 0x69000000 + r14 + 1;
-+	  if (need <= NK2_BANK_MAX && NK2_BANK_END <= 0x69200000) { NK2_BANK_SIZE = need; NK2_BANK_START = NK2_BANK_END - need; }
-+	  fprintf(stderr, "PROBE NK2: kernel area %#x bytes (constant %#x%s, HTAB %#x), bank [%08x, %08x)%s\n", need, k, at ? "" : ", not found: assumed", r14 + 1,
-+		NK2_BANK_START, NK2_BANK_END, need <= NK2_BANK_MAX ? "" : ": TOO BIG for gKernelBank, the kernel will take the top of Bank0"); }
++	  const bool fits = NK2_BANK_END <= NK2_KBANK_END && NK2_BANK_END - need >= NK2_KBANK_BASE;
++	  if (fits) { NK2_BANK_SIZE = need; NK2_BANK_START = NK2_BANK_END - need; }
++	  fprintf(stderr, "PROBE NK2: RAM %u MB, kernel area %#x bytes (constant %#x%s, HTAB %#x), bank [%08x, %08x)%s\n", RAMSize >> 20, need, k,
++		at ? "" : ", not found: assumed", r14 + 1, NK2_BANK_START, NK2_BANK_END, fits ? "" : ": TOO BIG for gKernelBank, the kernel will take the top of Bank0"); }
 +
 +	// ConfigInfo: emulator and dispatch table at identity addresses (as patch_nanokernel_boot did)
 +	{ const uint32 emu = getenv("PROBE_EMU_ORIG") ? 0x360000 : 0x460000;	// HYBRID test: 6.1's own emulator in place, not SheepShaver's copy at +1 MB
