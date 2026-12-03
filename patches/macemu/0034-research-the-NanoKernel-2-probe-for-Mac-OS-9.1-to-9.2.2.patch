@@ -53,6 +53,14 @@ without them):
   a New World ROM file's boxFlag (0x190, machine 406) and names the
   device tree iMac,1 (the Setup Assistant's network hang it was tried
   against turned out to be LocalTalk's, macemu 0046).
+- Sound on SheepShaver's route, 2026-12-03: PROBE_RSRC_OFF applies on
+  the NanoKernel 2 route only (it undid 8.5's sdev/sing patch, the one
+  sound SheepShaver has there). Under the iMac identity (PROBE_IMAC with
+  a NanoKernel 1 "Mac OS ROM") the Sound Manager opens 'awac', the
+  Heathrow AWACS singer, never the 'awgc' that upstream's rename makes of
+  SheepShaver's 'sing' for the 9500: awac's code goes to SheepShaver's
+  dispatch then (what PROBE_AWAC does by hand). PROBE_AUDIOLOG logs the
+  Sound Manager's first calls to that component.
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
@@ -1040,7 +1048,7 @@ index 0000000..393faee
 +	return noErr;
 +}
 diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
-index d17415f..e214ed2 100644
+index d17415f..2be43c3 100644
 --- a/SheepShaver/src/emul_op.cpp
 +++ b/SheepShaver/src/emul_op.cpp
 @@ -49,6 +49,9 @@
@@ -1139,7 +1147,16 @@ index d17415f..e214ed2 100644
  	D(bug("EmulOp %04x at %08x\n", selector, pc));
  	switch (selector) {
  		case OP_BREAK:				// Breakpoint
-@@ -310,8 +392,11 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -194,6 +276,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+ 
+ 		case OP_AUDIO_DISPATCH:		// Audio component functions
+ 			r->d[0] = AudioDispatch(r->a[3], r->a[4]);
++			{ static unsigned n; if (PROBE_GETENV("PROBE_AUDIOLOG") && n++ < 60)	// PROBE: the Sound Manager's calls to SheepShaver's component
++				fprintf(stderr, "PROBE AUDIO what %d -> %d (Ticks %u)\n", (int16)ReadMacInt16(r->a[3] + 2), (int32)r->d[0], ReadMacInt32(0x16a)); }
+ 			break;
+ 
+ 		case OP_SOUNDIN_OPEN:		// Sound input driver functions
+@@ -310,8 +394,11 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
  			break;
  
  		case OP_IRQ:			// Level 1 interrupt
@@ -1151,7 +1168,7 @@ index d17415f..e214ed2 100644
  			if (HasMacStarted()) {
  				if (InterruptFlags & INTFLAG_VIA) {
  					ClearInterruptFlag(INTFLAG_VIA);
-@@ -421,6 +506,12 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -421,6 +508,12 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
  		case OP_SCSI_ATOMIC:		// SCSIAtomic() replacement
  			D(bug("SCSIAtomic\n"));
  			r->d[0] = (uint32)-7887;
@@ -1164,7 +1181,7 @@ index d17415f..e214ed2 100644
  			break;
  
  		case OP_CHECK_SYSV: {		// Check we are not using MacOS < 8.1 with a NewWorld ROM
-@@ -504,3 +595,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -504,3 +597,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
  			break;
  	}
  }
@@ -5660,7 +5677,7 @@ index 5706c27..d1fa4ba 100644
 +	fprintf(stderr, "PROBE NK2 entry: CI %08x PI %08x SI %08x HW %08x RTAS %08x, page map %u PMDTs\n", probe_nk2_gpr[3], pi, si, hw, probe_nk2_rtas_stub, n);
 +}
 diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
-index 344b1ba..f84379d 100644
+index 344b1ba..5736823 100644
 --- a/SheepShaver/src/rsrc_patches.cpp
 +++ b/SheepShaver/src/rsrc_patches.cpp
 @@ -1,3 +1,4 @@
@@ -5668,7 +5685,7 @@ index 344b1ba..f84379d 100644
  /*
   *  rsrc_patches.cpp - Resource patches
   *
-@@ -110,7 +111,34 @@ static uint32 find_rsrc_data(const uint8 *rsrc, uint32 max, const uint8 *search,
+@@ -110,7 +111,37 @@ static uint32 find_rsrc_data(const uint8 *rsrc, uint32 max, const uint8 *search,
  // 680x0 code pattern matching helper
  #define PM(N, V) (p[N] == htons(V))
  
@@ -5694,7 +5711,10 @@ index 344b1ba..f84379d 100644
 +	uint32 changed = 0, first = 0; for (uint32 i = 0; i < bytes; i++) if (before[i] != ((uint8 *)p)[i]) { if (!changed) first = i; changed++; }
 +	if (changed) {
 +		char key[16]; snprintf(key, sizeof key, "%c%c%c%c:%d", (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, id);
-+		const char *off = getenv("PROBE_RSRC_OFF"); const bool drop = off && (strstr(off, key) || !strcmp(off, "all"));
++		// The NanoKernel 2 route's list: a NanoKernel 1 "Mac OS ROM" (8.5 to 9.0.4) takes SheepShaver's own route, whose
++		// sound is the System's sdev/sing patched to SheepShaver's component (thng -16497, sift -16497).
++		extern uint32 probe_nk2;
++		const char *off = getenv("PROBE_RSRC_OFF"); const bool drop = probe_nk2 && off && (strstr(off, key) || !strcmp(off, "all"));
 +		if (getenv("PROBE_PATCHLOG") || drop) fprintf(stderr, "RSRCPATCH %s size %u: %u bytes changed from +%x %s\n", key, bytes, changed, first, drop ? "RESTORED" : "kept");
 +		if (drop) memcpy(p, before.data(), bytes);
 +	}
@@ -5703,7 +5723,7 @@ index 344b1ba..f84379d 100644
  {
  	uint16 *p16;
  	uint32 base;
-@@ -127,24 +155,24 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -127,24 +158,24 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x51c9) && PM(2,0x2e49)) {
  				// Set boot stack pointer (7.5.2, 7.5.3, 7.5.5, 7.6, 7.6.1, 8.0, 8.1, 8.5, 8.6, 9.0)
  				p[2] = htons(M68K_EMUL_OP_FIX_BOOTSTACK);
@@ -5733,7 +5753,7 @@ index 344b1ba..f84379d 100644
  			} else if (PM(0,0x0c39) && PM(1,0x0001) && PM(2,0xf800) && PM(3,0x0008) && PM(4,0x6f00)) {
  				// Don't read from 0xf8000008 (8.5 with Zanzibar ROM, 8.6, 9.0)
  				p[0] = htons(M68K_NOP);
-@@ -152,7 +180,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -152,7 +183,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6000);	// bra
@@ -5742,7 +5762,7 @@ index 344b1ba..f84379d 100644
  			} else if (PM(0,0x2f3c) && PM(1,0x6b72) && PM(2,0x6e6c) && PM(3,0x4267) && PM(4,0xa9a0) && PM(5,0x265f) && PM(6,0x200b) && PM(7,0x6700)) {
  				// Don't replace nanokernel ("krnl" resource) (8.6, 9.0)
  				p[0] = htons(M68K_NOP);
-@@ -161,19 +189,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -161,19 +192,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(M68K_NOP);
  				p[7] = htons(0x6000);	// bra
@@ -5765,7 +5785,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -187,7 +215,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -187,7 +218,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		if (base) {
  			p16 = (uint16 *)((uintptr)p + base + 6);
  			*p16 = htons(M68K_EMUL_OP_NTRB_17_PATCH2);
@@ -5774,7 +5794,7 @@ index 344b1ba..f84379d 100644
  		}
  
  	} else if (type == FOURCC('p','t','c','h') && id == 156) {
-@@ -198,7 +226,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -198,7 +229,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				// Don't call FE0A opcode (9.0)
  				p[0] = htons(0x7000);		// moveq #0,d0
  				p[1] = htons(M68K_RTS);
@@ -5783,7 +5803,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -221,19 +249,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -221,19 +252,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[9] = htons(M68K_NOP);
  				p[10] = htons(M68K_NOP);
  				p[11] = htons(M68K_NOP);
@@ -5806,7 +5826,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -246,7 +274,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -246,7 +277,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x6700) && PM(13,0x7013) && PM(14,0xfe0a)) {
  				// Don't call FE0A in Shutdown Manager (7.6.1, 8.0, 8.1, 8.5)
  				p[0] = htons(0x6000);
@@ -5815,7 +5835,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -259,33 +287,33 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -259,33 +290,33 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x6600) && PM(1,0x001a) && PM(2,0x2278) && PM(3,0x0134)) {
  				// We don't have SonyVars (7.5.2)
  				p[0] = htons(0x6000);
@@ -5855,7 +5875,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -298,41 +326,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -298,41 +329,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				// Don't write to GC interrupt mask (7.6, 7.6.1, 8.0, 8.1 with Zanzibar ROM)
  				p[0] = htons(M68K_NOP);
  				p[1] = htons(M68K_NOP);
@@ -5905,7 +5925,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -346,15 +374,15 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -346,15 +377,15 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5924,7 +5944,7 @@ index 344b1ba..f84379d 100644
  			} else if (PM(0,0x6c00) && PM(1,0x016a) && PM(2,0x2278) && PM(3,0x0134)) {
  				// We don't have SonyVars (8.6)
  				p[-4] = htons(0x21fc);  // move.l $40810000,($0000)
-@@ -362,7 +390,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -362,7 +393,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[-2] = htons(0x0000);
  				p[-1] = htons(0x0000);
  				p[0] = htons(0x6000);
@@ -5933,7 +5953,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -376,7 +404,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -376,7 +407,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5942,7 +5962,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -390,7 +418,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -390,7 +421,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5951,7 +5971,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -405,41 +433,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -405,41 +436,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(0x7200);
  				WriteMacInt32(0x1d8, 0x2c00);
  				WriteMacInt32(0x1dc, 0x2c00);
@@ -6001,7 +6021,7 @@ index 344b1ba..f84379d 100644
  			}
  			p++;
  		}
-@@ -448,7 +476,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -448,7 +479,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		p[0] = htons(M68K_JMP_A0);
  		p[1] = htons(0x7000);		// moveq #0,d0
  		p[2] = htons(M68K_RTS);
@@ -6010,7 +6030,7 @@ index 344b1ba..f84379d 100644
  #endif
  
  	} else if (type == FOURCC('n','s','r','d') && id == 1) {
-@@ -457,22 +485,22 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -457,22 +488,22 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			// Don't overwrite our serial drivers (7.5.3 Revision 2.2)
  			p[(0x378 + 0x460) >> 1] = htons(0x4e80);		// blr
  			p[(0x37a + 0x460) >> 1] = htons(0x0020);
@@ -6037,7 +6057,7 @@ index 344b1ba..f84379d 100644
  		}
  
  	} else if (type == FOURCC('c','i','t','t') && id == 45) {
-@@ -482,7 +510,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -482,7 +513,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x203c) && PM(1,0x0100) && PM(2,0x0000) && PM(3,0xc0ae) && PM(4,0xfffc)) {
  				// Don't replace SCSI Manager (8.1, 8.5, 8.6, 9.0)
  				p[5] = htons((ntohs(p[5]) & 0xff) | 0x6000);		// beq
@@ -6046,7 +6066,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -493,6 +521,37 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -493,6 +524,42 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		uint32 thing = Host2MacAddr((uint8 *)p);
  		uint32 c_type = ReadMacInt32(thing);
  		uint32 sub_type = ReadMacInt32(thing + 4);
@@ -6075,7 +6095,12 @@ index 344b1ba..f84379d 100644
 +			WriteMacInt32(thing + 4, FOURCC('x','w','g','c'));
 +			fprintf(stderr, "PROBE thng %d: Mac OS's own sdev/awgc renamed xwgc (version %08x, flags %08x, size %u)\n", id, size >= 52 ? ReadMacInt32(thing + 44) : 0, size >= 52 ? ReadMacInt32(thing + 48) : 0, size);
 +		}
-+		if (getenv("PROBE_AWAC") && c_type == FOURCC('s','d','e','v') && sub_type == FOURCC('a','w','a','c')) {	// PROBE: the AWACS singer, Heathrow machines' sound: its code to SheepShaver's dispatch, its type kept
++		// The AWACS singer, Heathrow machines' sound: its code to SheepShaver's dispatch, its type kept. Automatic under the
++		// iMac identity on SheepShaver's route (PROBE_IMAC with a NanoKernel 1 "Mac OS ROM"): the Sound Manager then opens
++		// 'awac', never the 'awgc' that upstream's rename makes of SheepShaver's 'sing' for the 9500 (8.5, 2026-12-03).
++		extern uint32 probe_nk2;
++		const bool probe_awac = getenv("PROBE_AWAC") || (getenv("PROBE_IMAC") && ROMType == ROMTYPE_NEWWORLD && !probe_nk2);
++		if (probe_awac && c_type == FOURCC('s','d','e','v') && sub_type == FOURCC('a','w','a','c')) {
 +			fprintf(stderr, "PROBE thng %d sdev/awac: code %c%c%c%c %d to SheepShaver's sound component\n", id, ReadMacInt32(thing + componentResType) >> 24, (ReadMacInt32(thing + componentResType) >> 16) & 0xff, (ReadMacInt32(thing + componentResType) >> 8) & 0xff, ReadMacInt32(thing + componentResType) & 0xff, (int16)ReadMacInt16(thing + componentResID));
 +			AddSifter(ReadMacInt32(thing + componentResType), ReadMacInt16(thing + componentResID));
 +			if (ReadMacInt32(thing + componentPFCount))
@@ -6084,7 +6109,7 @@ index 344b1ba..f84379d 100644
  		if (c_type == FOURCC('s','d','e','v') && sub_type == FOURCC('s','i','n','g')) {
  			WriteMacInt32(thing + 4, FOURCC('a','w','g','c'));
  			D(bug("thng %d, type %c%c%c%c (%08x), sub type %c%c%c%c (%08x), data %p\n", id, c_type >> 24, (c_type >> 16) & 0xff, (c_type >> 8) & 0xff, c_type & 0xff, c_type, sub_type >> 24, (sub_type >> 16) & 0xff, (sub_type >> 8) & 0xff, sub_type & 0xff, sub_type, p));
-@@ -521,7 +580,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -521,7 +588,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		D(bug("DRVR -16501/-16500 found\n"));
  		// Install sound input driver
  		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
@@ -6093,7 +6118,7 @@ index 344b1ba..f84379d 100644
  	} else if (type == FOURCC('I','N','I','T') && id == 1 && size == (2416 >> 1)) {
  		D(bug("INIT 1 (size 2416) found\n"));
  		size >>= 1;
-@@ -529,7 +588,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -529,7 +596,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x247c) && PM(1,0xf301) && PM(2,0x9000)) {
  				// Prevent "MacOS Licensing Extension" from accessing hardware (7.6)
  				p[22] = htons(0x6028);
@@ -6102,7 +6127,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -545,7 +604,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -545,7 +612,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p16 = (uint16 *)((uintptr)p + base);
  			p16[0] = htons(0x7000);	// moveq #0,d0
  			p16[1] = htons(M68K_RTS);
@@ -6111,7 +6136,7 @@ index 344b1ba..f84379d 100644
  		}
  
  	} else if (type == FOURCC('N','O','b','j') && id == 100) {
-@@ -559,7 +618,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -559,7 +626,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p[(base + 0x02) >> 1] = htons(0x0000);
  			p[(base + 0x04) >> 1] = htons(0x4e80);		// blr
  			p[(base + 0x06) >> 1] = htons(0x0020);
@@ -6120,7 +6145,7 @@ index 344b1ba..f84379d 100644
  		}
  		static const uint8 dat2[] = {0x7c, 0x6c, 0x1b, 0x78, 0x7c, 0x8b, 0x23, 0x78, 0x38, 0xc0, 0x3f, 0xfd};
  		base = find_rsrc_data((uint8 *)p, size, dat2, sizeof(dat2));
-@@ -568,7 +627,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -568,7 +635,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p[(base + 0x02) >> 1] = htons(0x0000);
  			p[(base + 0x04) >> 1] = htons(0x4e80);		// blr
  			p[(base + 0x06) >> 1] = htons(0x0020);
@@ -6129,7 +6154,7 @@ index 344b1ba..f84379d 100644
  		}
  
  	} else if (type == FOURCC('C','O','D','E') && id == 27 && size == 25024) {
-@@ -600,7 +659,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -600,7 +667,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[4] = htons(M68K_NOP);
  				p[5] = htons(M68K_NOP);
  				p[6] = htons(0x7000);	// moveq #0,d0
@@ -6138,7 +6163,7 @@ index 344b1ba..f84379d 100644
  				break;
  			}
  			p++;
-@@ -629,7 +688,7 @@ void CheckLoad(uint32 type, const char *name, uint8 *p, uint32 size)
+@@ -629,7 +696,7 @@ void CheckLoad(uint32 type, const char *name, uint8 *p, uint32 size)
  		
  		// Don't access ROM85 as it it was a pointer to a ROM version number (8.0, 8.1)
  		static const uint8 dat[] = {0x3a, 0x2e, 0x00, 0x0a, 0x55, 0x4f, 0x3e, 0xb8, 0x02, 0x8e, 0x30, 0x1f, 0x48, 0xc0, 0x24, 0x40, 0x20, 0x40};
