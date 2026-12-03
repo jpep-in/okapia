@@ -89,6 +89,15 @@ uint8 gZeroPage[0x3000];
 // 2 MB up to 256 MB, 4 MB above (Mac RAM 256 MB + the area): [0x68fb2000, 0x69400000) for 256 MB under 2.27.
 uint8 gKernelBank[0x450000];
 uint32 probe_nk2, probe_nk2_ram, probe_nk2_rambase, probe_nk2_rombase;
+// The machine Mac OS is told it runs on. Upstream tells every ROM it is a Power Macintosh 9500. A New World "Mac OS
+// ROM" file on SheepShaver's route (NanoKernel 1: 8.5 to 9.0.4) is told what it was made for, an iMac (Gestalt 406,
+// device tree iMac,1): an installer then lays the ROM file down, and the Sound Manager opens the iMac's singer. The
+// Power Macintosh ROM file keeps the 9500; the NanoKernel 2 route has its own. PROBE_IMAC=0 or 1 forces the answer.
+bool probe_imac (void)
+{
+    if (const char *p = getenv ("PROBE_IMAC")) return atoi (p) != 0;
+    return ROMType == ROMTYPE_NEWWORLD && probe_nk2 == 0;
+}
 uint32 probe_irp_phys = 0x68ffe000;
 // PROBE: the physical page behind the InfoRecord page 0x5fffe000. NK 2.2x from some version on keeps it in the IRP
 // (KDP - 10 pages) and says so in EWA.PA_IRP (KDP - 0x20: 0x68ff4000 under 2.27); 2.21 leaves that word 0 and keeps the
