@@ -169,9 +169,11 @@ static void GatherVolumes (TChooser *pChooser)
         // Its own "Mac OS ROM", by name: only a System for the PowerPC can have
         // one, and only the PowerPC engine would take it.
         v->Rom[0] = '\0';
+        v->RomVersion[0] = '\0';
         if (Found[i].Blessed != 0 && (v->CPU == CPUPowerPC || v->CPU == CPUUniversal))
         {
-            HfsRomFileName (Found[i].Path, v->Rom, sizeof v->Rom);
+            HfsRomFileName (Found[i].Path, v->Rom, sizeof v->Rom,
+                            v->RomVersion, sizeof v->RomVersion);
         }
         v->bClean    = Found[i].bClean;
         v->nFreeKB   = Found[i].FreeKB;

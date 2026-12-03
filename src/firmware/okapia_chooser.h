@@ -72,6 +72,7 @@ struct TChooserVolume
     unsigned long nFreeKB;
     unsigned long nTotalKB;             // what a read-only volume is asked for
     char Rom[32];                       // its own "Mac OS ROM" (type tbxi), by name; "" for none
+    char RomVersion[16];                // and its 'vers', "1.1.2"; "" when it states none
 };
 
 struct TChooser

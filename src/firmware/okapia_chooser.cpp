@@ -155,6 +155,14 @@ static void RomText (const TChooser *pChooser, int nSel)
     }
     // A card path is "/name": the slash says nothing on a screen about one card.
     n = StrAppend (s_Rom, sizeof s_Rom, n, pFile[0] == '/' ? pFile + 1 : pFile);
+    // Its version beside its name, as the Finder's Get Info gives it: the
+    // Mac OS ROM file changed with nearly every System from 8.5 on (8.5's is
+    // 1.1.2), and a System wants its own or a later one.
+    if (bOwn && p->RomVersion[0] != '\0')
+    {
+        n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
+        n = StrAppend (s_Rom, sizeof s_Rom, n, p->RomVersion);
+    }
     if (bOwn)
     {
         n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
