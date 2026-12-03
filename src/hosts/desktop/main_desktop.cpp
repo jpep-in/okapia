@@ -589,7 +589,17 @@ void reboot (void)
     }
     const bool bHeadless = SDL_GetHintBoolean ("OKAPIA_HEADLESS", false);
     // The menu has answered already; the new process starts what it chose.
-    setenv ("OKAPIA_MENU_ANSWERED", "1", 1);
+    // Unless the Macintosh restarted without it (main_okapia.cpp): then the new
+    // process opens it, as a restart does with the menu ticked.
+    if (getenv ("OKAPIA_REBOOT_TO_MENU") != 0)
+    {
+        unsetenv ("OKAPIA_REBOOT_TO_MENU");
+        unsetenv ("OKAPIA_MENU_ANSWERED");
+    }
+    else
+    {
+        setenv ("OKAPIA_MENU_ANSWERED", "1", 1);
+    }
     char *Args[64] = { Exe, (char *) (bHeadless ? "--headless" : "--quiet") };
     unsigned nArgs = 2;
     // PROBE: a test of restarts gives each new process its own script: PROBE_REBOOT_ARGS_<n> for the n-th restart,

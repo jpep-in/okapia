@@ -432,6 +432,10 @@ bool ChoiceAlert (const char *text, const char *pos, const char *neg)
 // purpose: it is read from the other file, and a name beginning with s_ would
 // have said the opposite.
 bool g_bMacRestartWanted;
+// Whether the firmware's window has already answered that restart (ether_reset
+// runs it before setting the flag above). A restart that never went through it
+// (the NanoKernel 2 probe's Cuda restart) asks the next start to show it.
+bool g_bMacRestartAnswered;
 
 void QuitEmulator (void)
 {
@@ -488,6 +492,12 @@ void QuitEmulator (void)
         CLogger::Get ()->Write (FROM, LogNotice,
                                 "Restarted from Mac OS: disk closed, resetting the board");
         BoardLogFlush ();
+#ifdef OKAPIA_HOSTED
+        if (!g_bMacRestartAnswered)
+        {
+            setenv ("OKAPIA_REBOOT_TO_MENU", "1", 1);   // main_desktop.cpp's reboot(): the window first
+        }
+#endif
         reboot ();
     }
 
