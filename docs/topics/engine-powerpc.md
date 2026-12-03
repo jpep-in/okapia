@@ -286,6 +286,13 @@ setting from `SPVolCtl` — see [Input](input.md).
   traps on the way: the NanoKernel 2 route's `PROBE_RSRC_OFF` list (it undoes `thng`/`sift -16497`, upstream's sound
   patch) silenced 8.5 until it was limited to that route; and the same identity is what makes the 8.5 installer put a
   "Mac OS ROM" on the disk, which the 9500 identity never does.
+- **One identity per ROM kind, not one for all.** Upstream tells every ROM it accepts that it is a Power Macintosh
+  9500 (UniversalInfo and boxFlag `0x3d`, device tree "Power Macintosh"). Okapia keeps that for the Power Macintosh
+  ROM file only; a New World "Mac OS ROM" on SheepShaver's route (NanoKernel 1, 8.5 to 9.0.4) gets the iMac it was
+  made for by default (`probe_imac()` in `main_okapia.cpp`; `PROBE_IMAC=0` or `1` forces it), and the NanoKernel 2
+  route keeps its own. Before it was the default, an 8.6 install from a CD under the 9500 identity left no "Mac OS
+  ROM" on the disk, which then started on the 9500's ROM file (2026-12-03). 8.5 on 1.1.2 and 8.6 on its CD's file
+  reach the Finder under it (4 s and 8 s, desktop host).
 - **An HFS+ System is invisible to libhfs.** On a volume the 8.5+ installer wrote, libhfs mounts the HFS wrapper and
   finds its stub System Folder, with no `tbxi`: without the HFS+ reader the engine falls back to `rom` with "no Mac
   OS ROM in its System Folder", which reads like a volume installed on an older Mac.

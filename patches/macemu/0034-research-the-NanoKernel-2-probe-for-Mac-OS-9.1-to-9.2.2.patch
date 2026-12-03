@@ -61,6 +61,10 @@ without them):
   SheepShaver's 'sing' for the 9500: awac's code goes to SheepShaver's
   dispatch then (what PROBE_AWAC does by hand). PROBE_AUDIOLOG logs the
   Sound Manager's first calls to that component.
+- Identity, 2026-12-03: the iMac identity is no longer opt-in. Okapia's
+  probe_imac() (main_okapia.cpp) gives it to every New World ROM file on
+  SheepShaver's route; the Power Macintosh ROM file keeps the 9500's,
+  and PROBE_IMAC=0 or 1 forces either. Upstream has the 9500 only.
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
@@ -4226,7 +4230,7 @@ index 89819d6..d0a5cb8 100644
  	if (!RegistryCStrEntryCreate(0, "Devices:device-tree", device_tree.addr())) {
  		u32.set_value(BusClockSpeed);
  		RegistryPropertyCreate(device_tree.addr(), "clock-frequency", u32.addr(), 4);
-+		if (ROMType == ROMTYPE_NEWWORLD && getenv("PROBE_IMAC")) {	// PROBE: the iMac (Rev A) a New World ROM file was made for
++		extern bool probe_imac(void); if (probe_imac()) {	// PROBE: the iMac (Rev A) a New World ROM file was made for (New World ROM, NanoKernel 1)
 +			RegistryPropertyCreateStr(device_tree.addr(), "model", "iMac,1");
 +			static const char compatible[] = "iMac,1\0MacRISC\0Power Macintosh";
 +			SheepArray<sizeof(compatible)> c;
@@ -4867,7 +4871,7 @@ index 5706c27..d1fa4ba 100644
  		lp[0x28 >> 2] = htonl(0x00000861);
  		lp[0x58 >> 2] = htonl(0x30200000);
 -		lp[0x60 >> 2] = htonl(0x0000003d);
-+		if (getenv("PROBE_IMAC"))		// PROBE: the iMac's boxFlag kept, so Gestalt says machine 406 (New World)
++		extern bool probe_imac(void); if (probe_imac())		// PROBE: the iMac's boxFlag kept, so Gestalt says machine 406 (New World)
 +			fprintf(stderr, "PROBE IMAC: boxFlag kept as the ROM has it (%08x)\n", ntohl(lp[0x60 >> 2]));
 +		else if (!(probe_nk2 && getenv("PROBE_GRAFT"))) lp[0x60 >> 2] = htonl(0x0000003d);	// HYBRID: boxFlag left as the ROM has it (0x190 -> mach 406)
 +		else fprintf(stderr, "PROBE: universal_info applied without boxFlag 61 (ROM keeps %08x)\n", ntohl(lp[0x60 >> 2]));
@@ -6096,10 +6100,10 @@ index 344b1ba..5736823 100644
 +			fprintf(stderr, "PROBE thng %d: Mac OS's own sdev/awgc renamed xwgc (version %08x, flags %08x, size %u)\n", id, size >= 52 ? ReadMacInt32(thing + 44) : 0, size >= 52 ? ReadMacInt32(thing + 48) : 0, size);
 +		}
 +		// The AWACS singer, Heathrow machines' sound: its code to SheepShaver's dispatch, its type kept. Automatic under the
-+		// iMac identity on SheepShaver's route (PROBE_IMAC with a NanoKernel 1 "Mac OS ROM"): the Sound Manager then opens
++		// iMac identity on SheepShaver's route (a NanoKernel 1 "Mac OS ROM", probe_imac()): the Sound Manager then opens
 +		// 'awac', never the 'awgc' that upstream's rename makes of SheepShaver's 'sing' for the 9500 (8.5, 2026-12-03).
 +		extern uint32 probe_nk2;
-+		const bool probe_awac = getenv("PROBE_AWAC") || (getenv("PROBE_IMAC") && ROMType == ROMTYPE_NEWWORLD && !probe_nk2);
++		extern bool probe_imac(void); const bool probe_awac = getenv("PROBE_AWAC") || probe_imac();
 +		if (probe_awac && c_type == FOURCC('s','d','e','v') && sub_type == FOURCC('a','w','a','c')) {
 +			fprintf(stderr, "PROBE thng %d sdev/awac: code %c%c%c%c %d to SheepShaver's sound component\n", id, ReadMacInt32(thing + componentResType) >> 24, (ReadMacInt32(thing + componentResType) >> 16) & 0xff, (ReadMacInt32(thing + componentResType) >> 8) & 0xff, ReadMacInt32(thing + componentResType) & 0xff, (int16)ReadMacInt16(thing + componentResID));
 +			AddSifter(ReadMacInt32(thing + componentResType), ReadMacInt16(thing + componentResID));
