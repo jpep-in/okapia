@@ -50,7 +50,12 @@ enum TPartState
     // hand is — so its buttons take no ring. Without this the default one wore
     // two: the ring that says "Return does this" and the ring that says "the
     // keyboard is here", one inside the other, saying the same thing twice.
-    StateNoFocus  = 1u << 8
+    StateNoFocus  = 1u << 8,
+    // Not there at all: not drawn, not hit, not focused. For a line that has
+    // nothing to say about the selection, where greying would still say
+    // something — and something wrong, like a ROM for a volume that cannot
+    // start.
+    StateHidden   = 1u << 9
 };
 
 // What a field has to say about itself beyond its text. Only the theme knows

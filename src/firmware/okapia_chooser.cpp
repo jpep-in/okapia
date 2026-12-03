@@ -311,11 +311,21 @@ void ChooserSync (TChooser *pChooser)
                        && pChooser->Volumes[nSel].CPU == CPUUniversal;
         pPopup->nChoice = nSel < 0 ? 0
                         : (pChooser->Volumes[nSel].Engine == CPUPowerPC ? 1 : 0);
-        // Shown either way, and greyed when there is nothing to decide: a
-        // control that disappears takes its answer with it, and which emulator
-        // is about to run is worth reading even when it was not a choice.
-        WidgetSetState (pPopup, bAsk ? StateNormal : StateDisabled);
-        WidgetSetState (&s_Widgets[s_nEngine - 1], bAsk ? StateNormal : StateDisabled);
+        // Shown, and greyed when there is nothing to decide: which emulator is
+        // about to run is worth reading even when it was not a choice. But a
+        // volume with no System starts nothing, and a greyed line naming an
+        // emulator and a ROM for it would say otherwise: the line goes.
+        const bool bShown = nSel >= 0
+                         && pChooser->Volumes[nSel].bBootable
+                         && pChooser->Volumes[nSel].System[0] != '\0';
+        const unsigned nState = !bShown ? StateDisabled | StateHidden
+                              : bAsk    ? StateNormal : StateDisabled;
+        WidgetSetState (pPopup, nState);
+        WidgetSetState (&s_Widgets[s_nEngine - 1], nState);
+        if (s_nRom >= 0)
+        {
+            WidgetSetState (&s_Widgets[s_nRom], bShown ? StateNormal : StateHidden);
+        }
     }
 
     // Nothing to start from is not an error to report at the last moment: the

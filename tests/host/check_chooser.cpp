@@ -213,6 +213,24 @@ static TChooserAction MountPick (TChooserMount Mount)
     return ChooserOperate (&s_Model, FindList (), ColMountAs);
 }
 
+// The label that starts with "ROM:", beside the emulator.
+static const TWidget *RomWidget (void)
+{
+    TWidget *pW = 0;
+    const unsigned n = ChooserWidgets (&pW);
+    const char *pIs = Str (StrRomIs);
+    for (unsigned i = 0; i < n; i++)
+    {
+        if (pW[i].Type == WidgetLabel && pW[i].pText != 0
+            && strncmp (pW[i].pText, pIs, strlen (pIs)) == 0)
+        {
+            return &pW[i];
+        }
+    }
+    static const TWidget None = {};
+    return &None;
+}
+
 // The text beside the emulator: the label that starts with "ROM:".
 static const char *RomLine (void)
 {
@@ -476,6 +494,17 @@ int main (void)
     Expect ((Popup ()->nState & StateDisabled) != 0,
             "nor does a PowerPC System");
     Expect (Popup ()->nChoice == 1, "and that one says PowerPC");
+    // A volume with no System starts nothing: no emulator, no ROM, and a
+    // greyed line naming them would say otherwise.
+    Select (4);
+    Expect ((Popup ()->nState & StateHidden) != 0 && !WidgetFocusable (Popup ()),
+            "a volume without a System hides the popup, and the keyboard skips it");
+    Expect ((Popup ()[-1].nState & StateHidden) != 0, "and its label");
+    Expect ((RomWidget ()->nState & StateHidden) != 0, "and the ROM line");
+    Select (0);
+    Expect ((Popup ()->nState & StateHidden) == 0 && (Popup ()[-1].nState & StateHidden) == 0
+            && (RomWidget ()->nState & StateHidden) == 0,
+            "a System brings the whole line back");
     Select (1);
     Expect ((Popup ()->nState & StateDisabled) == 0,
             "a universal System does: that is where there is a choice");
