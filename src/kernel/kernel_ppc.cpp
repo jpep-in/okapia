@@ -233,10 +233,12 @@ static void ProbeLiveGraft (void)
     snprintf (RomHost, sizeof RomHost, "%s/rom-%016llx.rom", Dir, h);
     char DevFile[32]; snprintf (DevFile, sizeof DevFile, "%s", Dev); for (char *c = DevFile; *c; c++) if (*c == ':') *c = '-';
     // The products carry the device tree the fake Open Firmware gave the Trampoline: a change to that tree
-    // (probe_of.cpp) bumps PROBE_TREE, or the cards keep starting with the old one.
+    // (probe_of.cpp) bumps PROBE_TREE, or the cards keep starting with the old one. The tree's memory node, the HTAB
+    // and where the Trampoline puts things follow the Mac RAM size: it is in the name too.
     static const unsigned PROBE_TREE = 2;	// 2: the cpu node at 1 GHz (2026-12-03)
-    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-t%u.bin", Dir, h, DevFile, PROBE_TREE);
-    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-t%u.log", Dir, h, DevFile, PROBE_TREE);
+    const unsigned nRamMB = (unsigned) (RAMSize >> 20);   // as allocated
+    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-%um-t%u.bin", Dir, h, DevFile, nRamMB, PROBE_TREE);
+    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-%um-t%u.log", Dir, h, DevFile, nRamMB, PROBE_TREE);
     struct stat St;
     if (stat (RomHost, &St) != 0 || (unsigned long) St.st_size != nROM)
     {
@@ -260,7 +262,7 @@ static void ProbeLiveStage (void)
     if (!probe_nk2) { fprintf (stderr, "PROBE LIVE: no NanoKernel 2 in this ROM: SheepShaver's route, no Trampoline\n"); return; }
     const char *Dev = s_LiveDev, *RomHost = s_LiveRom, *Products = s_LiveProducts, *Log = s_LiveLog, *RomCard = s_LiveRomCard;
     const double t0 = s_LiveT0; struct stat St;
-    const bool bCached = stat (Products, &St) == 0 && St.st_size > 0x5780000 && getenv ("PROBE_LIVE_NOCACHE") == 0;
+    const bool bCached = stat (Products, &St) == 0 && St.st_size >= 0x5780000 && getenv ("PROBE_LIVE_NOCACHE") == 0;
     if (!bCached)
     {
         char Exe[PATH_MAX]; uint32_t nExe = sizeof Exe;
@@ -273,10 +275,11 @@ static void ProbeLiveStage (void)
         snprintf (E[1], sizeof E[1], "PROBE_TRAMP_DUMP=%s.part", Products);
         snprintf (E[2], sizeof E[2], "PROBE_OF_BOOTDEV=%s", Dev);
         snprintf (E[3], sizeof E[3], "PROBE_ROMPPC=%s", RomCard);
+        snprintf (E[4], sizeof E[4], "PROBE_TRAMP_RAMSIZE=%u", (unsigned) RAMSize);
         const char *Fixed[] = { "PROBE_TRAMP_NKSTOP=1", "PROBE_TRAMP_SPARSE=1", "PROBE_OF_CUDA=1", "PROBE_OF_NVRAM=1", "PROBE_OF_RTC=1",
                                 "PROBE_OF_PM11=1", "PROBE_OF_ADB=1", "PROBE_OF_SOUND=bw", "OKAPIA_MENU_ANSWERED=1", "PROBE_WATCHDOG=90" };
         char *Env[512]; unsigned n = 0;
-        for (int i = 0; i < 4; i++) Env[n++] = E[i];
+        for (int i = 0; i < 5; i++) Env[n++] = E[i];
         for (unsigned i = 0; i < sizeof Fixed / sizeof Fixed[0]; i++) Env[n++] = (char *) Fixed[i];
         for (char **e = environ; *e != 0 && n < 510; e++)
         {
@@ -373,6 +376,12 @@ bool CKernelPPC::Initialize (void)
     // what the 68k engine does, and "jitppc" speaks for this one
     PrefsReplaceBool ("jit", PrefsFindBool ("jitppc"));
 
+    // PROBE: the Trampoline stage runs with the RAM its parent has, whatever the card's file says (the boot menu
+    // may have changed it in memory only): its products depend on it
+    if (const char *pTrampRam = getenv ("PROBE_TRAMP_RAMSIZE"))
+    {
+        PrefsReplaceInt32 ("ramsize", (int32) strtoul (pTrampRam, 0, 0));
+    }
     uint32 nRAMSize = (uint32) PrefsFindInt32 ("ramsize");
     if (nRAMSize < MIN_MAC_RAM)
     {
