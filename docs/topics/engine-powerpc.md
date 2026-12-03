@@ -304,6 +304,14 @@ setting from `SPVolCtl` — see [Input](input.md).
   and 8.6 never take a vector path (no Gestalt `ppcf`), which is why nothing showed it before 9.x. The
   translator sends AltiVec to the interpreter, so it had the bug too. Fixed by `0045` (each result built in a
   local register); `jit-test/vectors/altivec.txt` (2026-12-03).
+- **SheepShaver's LocalTalk patches covered `'ltlk'` 0 alone.** The Mac OS Setup Assistant of 8.5 and 9.1 stopped at
+  "looking for network devices": its search also loads `'ltlk'` 2, the same driver for the other serial port, whose
+  speed test divides by the time it measures for `4 × TimeDBRA` DBRAs (`mulu #4000` then `divu d5`, an "error of type 4"
+  as `TimeDBRA` is upstream's fake 100, or 0 on the NK2 route), and which, given a `TimeDBRA` large enough to measure,
+  waits for ever for the SCC SheepShaver does not have (`tst.b $3a6(a2); bne.s`, the Mac frozen, the processor
+  either in that loop or idle). `0046` sends every `'ltlk'` through the patterns, which pick the code; `'ltlk'` 10 and
+  11 match none. Found with the zero-divide trap and the stall sampler
+  ([Testing](../contributing/testing-and-debugging.md#the-powerpc-stall-sampler-and-zero-divide-trap), 2026-12-03).
 - **`ExitAll()` hangs after `exit_emul_ppc()`** — see [Startup and shutdown](startup-and-shutdown.md).
 - **A symbol the PowerPC half references cannot be defined in the shared half** — see
   [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).
