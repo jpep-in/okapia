@@ -130,7 +130,10 @@ flowchart TD
 
 Apple's file, Trampoline and kernel, with Open Firmware faked and the result moved to SheepShaver's identity layout
 ([details](macos9-nanokernel2.md#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01); since
-2026-12-02, [input, sound and the startup disk](macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02)).
+2026-12-02, [input, sound and the startup disk](macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02);
+then [9.2.2](macos9-nanokernel2.md#922-on-its-own-rom-file-88-probe-2026-12-02),
+[the adaptation](macos9-nanokernel2.md#the-route-adapts-to-the-startup-volume-probe-2026-12-02) and
+[sound, the G4, 256 MB](macos9-nanokernel2.md#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03)).
 
 Since the evening of 2026-12-02 the route adapts to the volume it starts, as a real New World Mac does: it reads that
 volume's own ROM file, runs Apple's Trampoline on it once (in a child process, desktop only: Circle has no processes),
