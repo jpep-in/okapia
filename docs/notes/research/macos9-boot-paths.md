@@ -1,6 +1,8 @@
 # Mac OS boot paths: real Macs, SheepShaver, the probe, Blue and DingusPPC
 
-> Diagrams, 2026-12-01, for [Mac OS 9.1 to 9.2.2](macos9-nanokernel2.md); Blue and DingusPPC added 2026-12-02. Seven ways
+> Diagrams, 2026-12-01, for [Mac OS 9.1 to 9.2.2](macos9-nanokernel2.md); Blue and DingusPPC added 2026-12-02; the
+> probe's New World route brought up to 2026-12-03 (9.2.2 on its own ROM file, the route adapting to the startup
+> volume, sound, the G4). Seven ways
 > a Mac OS reaches its NanoKernel and the Finder: a real New World Mac, Blue, the probe's New World route, SheepShaver as
 > Okapia runs it today, the probe's Old World route, DingusPPC, a real Old World Mac. Colours: Apple's code as shipped
 > (grey), SheepShaver and Okapia (blue), the probe's additions (orange), the other emulators' own code (purple), how far
@@ -17,19 +19,19 @@ and Trampoline and stops early (last row).
 ```mermaid
 block-beta
     columns 8
-    h0["Layer"] h1["Real New World<br/>iMac, B&W G3, G4"] h2["Blue<br/>its own kernel, a JIT"] h3["Probe, New World<br/>9.1 usable"] h4["SheepShaver today<br/>Okapia's engine"] h5["Probe, Old World<br/>cold start, begun"] h6["DingusPPC<br/>Beige G3, low level"] h7["Real Old World<br/>9500, Beige G3"]
-    l1["ROM"] r1["1 MB boot ROM<br/>+ Mac OS ROM file"] r2["Mac OS ROM file<br/>from the startup disk"] r3["Mac OS ROM file 6.1<br/>from the 9.1 CD"] r4["9500 ROM, 4 MB<br/>patched by PatchROM"]:2 r6["the Beige's 4 MB ROM,<br/>unpatched"] r7["4 MB ROM<br/>on the motherboard"]
-    l2["Firmware"] f1["Open Firmware 3"] f2["none: Blue writes<br/>the boot info itself"] f3["fake Open Firmware<br/>client interface, run once"] f4["none"]:2 f6["Apple's HWInit and<br/>Open Firmware 2, emulated"] f7["HWInit +<br/>Open Firmware 1.0.5 / 2.x"]
+    h0["Layer"] h1["Real New World<br/>iMac, B&W G3, G4"] h2["Blue<br/>its own kernel, a JIT"] h3["Probe, New World<br/>9.1 and 9.2.2 usable"] h4["SheepShaver today<br/>Okapia's engine"] h5["Probe, Old World<br/>cold start, begun"] h6["DingusPPC<br/>Beige G3, low level"] h7["Real Old World<br/>9500, Beige G3"]
+    l1["ROM"] r1["1 MB boot ROM<br/>+ Mac OS ROM file"] r2["Mac OS ROM file<br/>from the startup disk"] r3["the startup volume's<br/>Mac OS ROM file, read live<br/>6.1 for 9.1, 8.8 for 9.2.2"] r4["9500 ROM, 4 MB<br/>patched by PatchROM"]:2 r6["the Beige's 4 MB ROM,<br/>unpatched"] r7["4 MB ROM<br/>on the motherboard"]
+    l2["Firmware"] f1["Open Firmware 3"] f2["none: Blue writes<br/>the boot info itself"] f3["fake Open Firmware<br/>in a child process,<br/>once per ROM file"] f4["none"]:2 f6["Apple's HWInit and<br/>Open Firmware 2, emulated"] f7["HWInit +<br/>Open Firmware 1.0.5 / 2.x"]
     l3["Device tree"] t1["OF's tree, flattened<br/>by the Trampoline"] t2["its own iMac tree,<br/>built in C"] t3["the Trampoline's tree,<br/>grafted: a B&W G3"] t4["SheepShaver's nodes<br/>video, ethernet"]:2 t6["OF's tree"] t7["OF's tree"]
     l4["Kernel records<br/>ConfigInfo..."] c1["written by<br/>the Trampoline"] c2["written by Blue,<br/>no Trampoline"] c3["the Trampoline's,<br/>rebuilt for identity"] c4["ConfigInfo,<br/>patched"] c5["ConfigInfo in the ROM,<br/>complete"]:3
-    l5["NanoKernel"] k1["2 from the ROM file<br/>2.21 in 6.1, 2.27 in 8.8"] k2["its own version 2,<br/>native code"] k3["2.21 from 6.1,<br/>Apple's, run as is"] k4["1, patched"] k5["2.21 from krnl 0,<br/>cold start"] k6["1, then 2 from krnl 0<br/>swapped in by boot 3"]:2
+    l5["NanoKernel"] k1["2 from the ROM file<br/>2.21 in 6.1, 2.27 in 8.8"] k2["its own version 2,<br/>native code"] k3["2.21 to 2.28, Apple's,<br/>run as is; its constants<br/>read from its code"] k4["1, patched"] k5["2.21 from krnl 0,<br/>cold start"] k6["1, then 2 from krnl 0<br/>swapped in by boot 3"]:2
     l6["MMU"] m1["real MMU"] m2["none for the guest"] m3["none: logical = physical<br/>kpx"]:3 m6["emulated MMU"] m7["real MMU"]
-    l12["Processor"] p1["PowerPC 750 / G4"] p2["JIT to the host,<br/>about 1.2 G instr/s"] p3["kpx interpreter,<br/>or the jit-ppc JIT"] p4["kpx interpreter"]:2 p6["interpreter"] p7["PowerPC 604 / 750"]
+    l12["Processor"] p1["PowerPC 750 / G4"] p2["JIT to the host,<br/>about 1.2 G instr/s"] p3["kpx as a G4 7400,<br/>AltiVec, said 1 GHz;<br/>or the jit-ppc JIT"] p4["kpx interpreter"]:2 p6["interpreter"] p7["PowerPC 604 / 750"]
     l7["Interrupts"] i1["board handler"] i2["Blue's own,<br/>in its kernel"] i3["Apple's Heathrow handler<br/>+ register model"] i4["SheepShaver's glue<br/>into NanoKernel 1"] i5["Apple's TNT handler<br/>+ Grand Central glue"] i6["Apple's handler on<br/>emulated chips"] i7["board handler"]
     l8["68k emulator<br/>and toolbox start"] e1["Apple's"] e2["Apple's, JIT-compiled"] e3["Apple's, SheepShaver's patched copy<br/>+ EMUL_OPs"]:3 e6["Apple's"]:2
     l9["Devices"] d1["chips, parcels,<br/>card drivers"] d2["modelled chips: Burgundy,<br/>DBDMA, Cuda, VIA, USB;<br/>its own disk and display ndrvs"] d3["EMUL_OPs + parcels,<br/>a Burgundy + DBDMA model,<br/>boot nodes for StartLib"] d4["EMUL_OPs: disk, video,<br/>ADB, sound, network"]:2 d6["emulated chips: ATA,<br/>Screamer, DBDMA, Cuda,<br/>ATI card with its ROM"] d7["chips, ROM and<br/>card drivers"]
     l10["System, boot 3"] b1["boot 3"]:3 b4["boot 3, krnl swap<br/>turned into no-ops"]:2 b6["boot 3 loads krnl 0<br/>from 8.6"]:2
-    l11["Furthest"] z1["Finder,<br/>8.1 to 9.2.2"] z2["Finder 9.1 in 2.2 s<br/>headless; 9.2.2 with a<br/>modified ROM file"] z3["Finder 9.1: input, sound,<br/>shared folder; 20 s from<br/>the CD, 9 s with JIT + fast start"] z4["Finder 7.5.2 to 9.0.4<br/>9.1 stops in boot 3"] z5["SysError 12<br/>trap AA6B"] z6["Finder 9.1 and 9.2.2;<br/>B&W G3: SysError 10<br/>at Ticks 107, no USB"] z7["Finder: 9.1 on a 9500,<br/>9.2.2 on a Beige G3"]
+    l11["Furthest"] z1["Finder,<br/>8.1 to 9.2.2"] z2["Finder 9.1 in 2.2 s<br/>headless; 9.2.2 with a<br/>modified ROM file"] z3["Finder 9.1 and 9.2.2,<br/>each on its own ROM file:<br/>input, sound, shared folder;<br/>8 s with the JIT, 5 s fast start"] z4["Finder 7.5.2 to 9.0.4<br/>9.1 stops in boot 3"] z5["SysError 12<br/>trap AA6B"] z6["Finder 9.1 and 9.2.2;<br/>B&W G3: SysError 10<br/>at Ticks 107, no USB"] z7["Finder: 9.1 on a 9500,<br/>9.2.2 on a Beige G3"]
     classDef head fill:#4a4a4a,stroke:#333,color:#fff
     classDef layer fill:#f4f4f4,stroke:#999,color:#111
     classDef apple fill:#e0e0e0,stroke:#555,color:#111
@@ -62,6 +64,12 @@ block-beta
   ROM's start code.
 - **`boot` 3 and `krnl` 0**: the System file's boot code; from 8.6, on Old World Macs, it loads NanoKernel 2 from
   `krnl` 0 and swaps it in.
+- **The Trampoline's products**: what it leaves in memory when it hands over: the flattened tree, the prepared parcels,
+  the kernel's records and the interrupt tables. The probe keeps them in a cache keyed by the ROM file and the boot
+  device, and grafts them at each start.
+- **Patches by name**: SheepShaver's ROM patcher finds each of its sites by a byte pattern. The probe gives every site
+  a name, a window of the ROM where a New World match is believable and a fate (kept, or its bytes restored), so the
+  same list holds from ROM file 6.1 to 10.2.1 instead of a list of source lines per ROM.
 
 ## Each path, step by step
 
@@ -118,37 +126,53 @@ flowchart TD
 </details>
 
 <details>
-<summary><b>The probe's New World route: 9.1 usable</b></summary>
+<summary><b>The probe's New World route: 9.1 and 9.2.2 usable</b></summary>
 
-Apple's file, Trampoline and kernel, with Open Firmware faked once and the result moved to SheepShaver's identity
-layout ([details](macos9-nanokernel2.md#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01); since
+Apple's file, Trampoline and kernel, with Open Firmware faked and the result moved to SheepShaver's identity layout
+([details](macos9-nanokernel2.md#apples-trampoline-behind-a-fake-open-firmware-probe-2026-12-01); since
 2026-12-02, [input, sound and the startup disk](macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02)).
+
+Since the evening of 2026-12-02 the route adapts to the volume it starts, as a real New World Mac does: it reads that
+volume's own ROM file, runs Apple's Trampoline on it once (in a child process, desktop only: Circle has no processes),
+caches what comes out, and finds what to adapt in the ROM's and the kernel's own code rather than in a table of
+versions. 9.1 boots on ROM file 6.1 (NanoKernel 2.21), 9.2.2 on 8.8 (2.27) and on every later file tried, up to
+10.2.1 (2.28). Pairs a real Mac never meets fail: 9.2.2 with an older file stops on a Segment Loader error, 9.1 with a
+newer one on an unimplemented trap. A ROM file with NanoKernel 1 falls back to SheepShaver's own route. The graft
+still assumes 128 MB of Mac RAM.
 
 ```mermaid
 flowchart TD
     classDef apple fill:#e6e6e6,stroke:#555,color:#111
     classDef sheep fill:#cfe3f7,stroke:#2b6cb0,color:#111
     classDef probe fill:#fbd9a8,stroke:#c46a00,color:#111
-    FILE["Mac OS ROM file 6.1<br/>from the 9.1 CD's System Folder"] --> SCRIPT["The Forth script's work, done natively<br/>parcels to rom-phys, toolbox image, ELF"]
-    SCRIPT --> FOF["Fake Open Firmware<br/>a dozen client services<br/>tree of a Blue and White G3:<br/>Grackle, Heathrow, Cuda, NVRAM, RTC,<br/>davbus/Burgundy, okapia,cd and okapia,disk"]
-    FOF --> TRAMP["Apple's Trampoline, run once<br/>prepares the parcels, flattens the tree"]
-    TRAMP --> GRAFT["Graft: its products kept<br/>tree and parcels at 0x64000000, interrupt tables<br/>records rebuilt for identity: page map,<br/>SystemInfo, ProcessorInfo, HWInfo, r7 = RTAS"]
-    GRAFT --> NK2["NanoKernel 2.21 from 6.1, under kpx<br/>or the jit-ppc JIT (experiment)<br/>one translation routine answered by identity"]
+    VOL["Startup volume: CD, HFS or HFS+ disk<br/>its blessed tbxi file, whatever its name<br/>6.1 on 9.1, 8.8 on 9.2.2"] --> KIND{"NanoKernel 2<br/>in the file?"}
+    KIND -->|"no: NanoKernel 1"| SHEEP["SheepShaver's own route"]
+    KIND -->|yes| CACHE{"Products cached?<br/>key: FNV-1a of the file<br/>+ the boot device"}
+    CACHE -->|"no, 2.3 s"| STAGE
+    subgraph STAGE["A child process"]
+        SCRIPT["The Forth script's work, done natively<br/>parcels or LZSS payload, toolbox image, ELF"] --> FOF["Fake Open Firmware<br/>tree of a Blue and White G3:<br/>Grackle, Heathrow at its BAR, Cuda, NVRAM,<br/>RTC, davbus/Burgundy, okapia,cd and okapia,disk<br/>a cpu node at 1 GHz"]
+        FOF --> TRAMP["Apple's Trampoline<br/>prepares the parcels, flattens the tree<br/>stops at the NanoKernel's entry<br/>on a throwaway copy of the card"]
+    end
+    TRAMP --> PROD["Products in probe-cache/"]
+    CACHE -->|"yes, 0.02 s"| PROD
+    PROD --> GRAFT["Graft: tree and parcels at 0x64000000<br/>interrupt tables, the group table at HWInfo+0xa8<br/>records rebuilt for identity: page map,<br/>SystemInfo, ProcessorInfo, HWInfo, r7 = RTAS"]
+    GRAFT --> NK2["NanoKernel 2.21 to 2.28 from the file<br/>under kpx as a G4 7400 with AltiVec<br/>or the jit-ppc JIT (experiment)<br/>THRM answers, a nap wakes on a due interrupt"]
+    READ["Read from the kernel's code:<br/>InitBuiltin's constant and HTAB shift: the kernel bank<br/>EWA.PA_IRP: the InfoRecord page<br/>ConfigInfo+0xb0: the 68k reset vector"] -.-> NK2
     HEATH["Heathrow register model<br/>under Apple's own handler, kind 0x0A"] -.-> NK2
     NK2 --> EMU["68k emulator<br/>SheepShaver's copy, for EMUL_OPs"]
-    EMU --> TB["68k toolbox start<br/>SheepShaver's patches moved<br/>mach 406, drivers in ndrv -20181"]
+    EMU --> TB["68k toolbox start<br/>mach 406, drivers in ndrv -20181"]
+    BYNAME["SheepShaver's patches by name<br/>found by pattern, judged by window<br/>kept or restored: same list for 6.1 to 10.2.1"] -.-> TB
     FIX1["scsiResult written by the fake SCSI Manager"] -.-> TB
-    FIX2["Placeholder at ExpandMem+0x294<br/>for the USB shims"] -.-> TB
-    FIX4["Driver installer: SheepShaver's and the ROM's both run<br/>14 ROM patch sites and 3 resource patches kept"] -.-> TB
+    FIX2["Placeholder at ExpandMem+0x294<br/>for the USB shims, found by PEF name"] -.-> TB
+    FIX4["Driver installer: SheepShaver's and the ROM's both run"] -.-> TB
     FIX6["StartLib finds the boot drive:<br/>PRAM patch back, bootpath names a node,<br/>DriverGestalt nmrg, intf, dvrf, ofpt"] -.-> TB
     TB --> B3["System file, boot 3"]
-    B3 --> FIN["Finder 9.1: SheepShaver's video, input,<br/>Shut Down, Restart, shared folder, sound"]
-    FIX3["NQDMisc refuses a null TVECT"] -.-> FIN
-    FIX5["A 60 Hz VBL task does OP_IRQ's work<br/>Cuda power commands end or restart the run<br/>Burgundy + DBDMA model for 9.1's .DAVAudio"] -.-> FIN
-    class FILE,TRAMP,NK2,B3 apple
-    class EMU,TB sheep
-    class SCRIPT,FOF,GRAFT,HEATH,FIX1,FIX2,FIX3,FIX4,FIX5,FIX6 probe
-    class FIN apple
+    B3 --> FIN["Finder 9.1 and 9.2.2: SheepShaver's video,<br/>input, Shut Down, shared folder, sound<br/>Restart back to the boot menu (desktop)"]
+    FIX3["NQDMisc refuses a null TVECT<br/>9.2.2's saved display mode forgotten"] -.-> FIN
+    FIX5["A 60 Hz VBL task does OP_IRQ's work<br/>Cuda power commands end or restart the run<br/>Burgundy + DBDMA model for .DAVAudio,<br/>30 ms ahead of the host's queue"] -.-> FIN
+    class VOL,TRAMP,NK2,B3,FIN apple
+    class EMU,TB,SHEEP sheep
+    class KIND,CACHE,SCRIPT,FOF,PROD,GRAFT,READ,HEATH,BYNAME,FIX1,FIX2,FIX3,FIX4,FIX5,FIX6 probe
 ```
 
 </details>
@@ -183,7 +207,8 @@ flowchart TD
 <summary><b>The probe's Old World route: NanoKernel 2 cold-started (begun)</b></summary>
 
 The System's own kernel, started directly on the ROM Okapia already uses, without version 1 underneath
-([details](macos9-nanokernel2.md#the-systems-krnl-0-on-an-old-world-rom)).
+([details](macos9-nanokernel2.md#the-systems-krnl-0-on-an-old-world-rom)). Not continued since 2026-12-01: the New
+World route reached the Finder first, and it runs the System on the ROM file it ships with.
 
 ```mermaid
 flowchart TD
