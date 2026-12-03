@@ -23,6 +23,7 @@
 // Circle header fails to parse without it (see that file).
 #include "okapia_circle.h"
 #include "okapia_card.h"
+#include "hfs_volume_okapia.h"
 #include "mac_ram_okapia.h"
 #include "okapia_output.h"
 #include "hal_circle.h"
@@ -264,6 +265,66 @@ bool MacROMLoad (const char *pFileName)
 
     CLogger::Get ()->Write (FROM, LogNotice, "ROM: %s, %u bytes read, decoded to 4 MB",
                             pFileName, (unsigned) nRead);
+    return true;
+}
+
+/*
+ *  The startup volume's own ROM
+ *
+ *  A New World Macintosh has no Mac OS in its boot ROM: Open Firmware loads the
+ *  "Mac OS ROM" file from the blessed System Folder, so a System and its ROM
+ *  always match. Taking that file when the card names no PowerPC ROM gives the
+ *  same: a volume installed on a New World Mac starts with nothing supplied.
+ *
+ *  Only files with NanoKernel 1 (1.1 to 1.6, Mac OS 8.1 on the iMac to 9.0.4),
+ *  which SheepShaver has started since its first public sources
+ *  (rom_patches.cpp, ROMTYPE_NEWWORLD): from 1.7.1 the kernel is version 2,
+ *  which expects what Apple's Trampoline prepares and which PatchROM refuses.
+ *  Such a file is named and left alone, and the caller falls back.
+ *
+ *  Read and decoded in memory: nothing is written to the card.
+ */
+bool MacROMLoadFromVolume (const char *pVolume)
+{
+    uint8 *pTemp = new uint8[ROM_SIZE];
+    if (pTemp == 0)
+    {
+        return false;
+    }
+
+    char Name[32];
+    const unsigned long nRead = HfsReadRomFile (pVolume, pTemp, ROM_SIZE, Name, sizeof Name);
+    if (nRead == 0)
+    {
+        delete[] pTemp;
+        CLogger::Get ()->Write (FROM, LogNotice, "%s has no \"Mac OS ROM\" in its System Folder", pVolume);
+        return false;
+    }
+
+    const bool bOK = DecodeROM (pTemp, (uint32) nRead);
+    delete[] pTemp;
+    if (!bOK)
+    {
+        CLogger::Get ()->Write (FROM, LogError, "%s: \"%s\", %lu bytes, is not a <CHRP-BOOT> file",
+                                pVolume, Name, nRead);
+        return false;
+    }
+
+    // NanoKernel 2 starts with a branch at KernelCodeOffset (ConfigInfo +0x4c,
+    // ConfigInfo at 0x30d000), its version word after it; NanoKernel 1 does not.
+    const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
+    if (nKernel + 6 <= ROM_SIZE
+        && (ntohl (*(uint32 *) (ROMBaseHost + nKernel)) >> 26) == 18
+        && ROMBaseHost[nKernel + 4] == 2)
+    {
+        CLogger::Get ()->Write (FROM, LogWarning,
+                                "%s: \"%s\" carries NanoKernel 2.%02x, which this engine cannot start (Mac OS 9.1 "
+                                "and later need it)", pVolume, Name, (unsigned) ROMBaseHost[nKernel + 5]);
+        return false;
+    }
+
+    CLogger::Get ()->Write (FROM, LogNotice, "ROM: \"%s\" from %s, %lu bytes, decoded to 4 MB",
+                            Name, pVolume, nRead);
     return true;
 }
 

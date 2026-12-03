@@ -8,7 +8,13 @@
 
 ## Using it
 
-- **ROM**, set by `romppc` (falls back to `rom`):
+- **ROM**, set by `romppc`. When the card names none (or names a file that is not there), the startup volume's own
+  "Mac OS ROM" is taken, as a New World Mac's firmware would load it: the file of type `tbxi` in the blessed folder,
+  read and decoded in memory (`HfsReadRomFile`, `MacROMLoadFromVolume`). Only a file with NanoKernel 1 (1.1 to 1.6)
+  is used; one with NanoKernel 2 (1.7.1 and later, the 9.1 and 9.2.2 CDs) is named and refused. Then `rom`. So a
+  volume installed on a New World Mac, 8.5 to 9.0.4, starts with no ROM supplied: Mac OS 8.6 from its own file 1.4,
+  and the retail Mac OS 8.5 CD (691-2157-A) from its 1.1.2, reached the Finder that way (2026-12-03). A System installed elsewhere has no such file (the retail 8.1 volume staged
+  here has none) and needs `romppc`.
 
   | ROM | Form | Nanokernel at `0x30d064` | Mac OS |
   |---|---|---|---|
@@ -142,10 +148,20 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [ ] A bottleneck study for `kpx_cpu` on the Pi 4, as done for the 68k engine; `Graf` is at 63% of a
       Power Mac 6100/60, and `Disk` fell from 4.72 to 3.08 between two runs (to reproduce first)
 - [ ] Evaluate `jit68k`, the ROM's own 68k recompiler
-- [ ] Boot-finished signal; a boot from a New World ROM file recorded
+- [x] A boot from a New World ROM file, nothing supplied: Mac OS 8.6 from its own `Mac OS ROM` 1.4, the 8.5 CD from
+      its 1.1.2 (2026-12-03)
+- [ ] Boot-finished signal
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
 
 ## Pitfalls
+
+- **A New World ROM file is not a key to every System of its range.** Retail Mac OS 8.1 (January 1998) predates the
+  iMac; with file 1.1, the iMac's own, it stops at Ticks 9 on an illegal instruction, before any disk is read, and with
+  1.6 at "Welcome to Mac OS" — while 8.6 starts on 1.1 (2026-12-03). Upstream's own note says as much
+  (`emul_op.cpp`, `7cc1bbc7`: "original iMac had a NewWorld ROM compatible system"). The pair that works is the one a
+  real Mac shipped: a System and the file in its own System Folder.
+- **The ROM is loaded after the volumes are prepared**, because the startup volume may be where it comes from
+  (`kernel_ppc.cpp`). Nothing before `CardPrepareVolumes()` may assume a ROM is in place.
 
 - **`SheepMem::Init()` before loading the ROM and before `InitAll()`.** `ThunksInit()` inside `InitAll()` allocates
   in that area; with `base` left at zero the native thunks the ROM calls went into Low Memory silently, and the

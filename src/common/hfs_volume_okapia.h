@@ -80,6 +80,16 @@ struct THfsSystemVersion
 // no System file in it, or no readable 'vers' resource.
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion);
 
+// The "Mac OS ROM" file a New World Macintosh starts from: the data fork of the
+// file of type 'tbxi' in the blessed folder, found by type because its name is
+// localised. Read whole into pBuffer when it fits in nMax bytes, its name into
+// pName. Returns its size, or 0 when the volume has none, cannot be read, or
+// the file does not fit. Read-only, like every mount here but the repair. A
+// System installed on a New World Mac carries one; one installed on an older
+// Mac need not (the retail 8.1 volume staged here has none).
+unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
+                              char *pName, size_t nNameSize);
+
 // Which emulator can boot this System — the question the boot menu has to
 // answer before it can offer anything.
 enum THfsSystemFlavour

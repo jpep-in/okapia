@@ -15,7 +15,7 @@ in [Building](contributing/build.md).
 | Input | a USB keyboard and a USB mouse |
 | Card | a microSD card, FAT32, **32 KB clusters** (see below) |
 | 68k ROM | a 1 MB 32-bit-clean ROM — the 1993 Quadra/Centris 610/650/800 ROM, checksum `F1ACAD13` |
-| PowerPC ROM | optional: a 4 MB Old World ROM (such as a Power Macintosh 9600's) or a New World `Mac OS ROM` file |
+| PowerPC ROM | optional: a 4 MB Old World ROM (such as a Power Macintosh 9600's) or a New World `Mac OS ROM` file; not needed for a Mac OS 8.5 to 9.0.4 volume installed on a New World Mac, which brings its own |
 | A System | a disk image holding System 7.x to Mac OS 9.0.4 |
 
 `scripts/check-rom.py <file>` checks a ROM before you boot it: size, checksum, the 32-bit-clean word for a
