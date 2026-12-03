@@ -54,6 +54,8 @@ void ChooserSample (TChooser *p)
     snprintf (p->Volumes[5].RomVersion, sizeof p->Volumes[5].RomVersion, "%s", "1.1.2");
     snprintf (p->Volumes[6].Rom, sizeof p->Volumes[6].Rom, "%s", "Mac OS ROM");
     snprintf (p->Rom68k, sizeof p->Rom68k, "%s", "/quadra650.rom");
+    snprintf (p->Rom68kName, sizeof p->Rom68kName, "%s", "Quadra 650");
+    snprintf (p->Rom68kVersion, sizeof p->Rom68kVersion, "%s", "$067C.23F2");
     p->nStartup = 0;
     // Which emulator this image would carry. The screen is handed it rather
     // than compiled with it, so the same sample renders both ways.

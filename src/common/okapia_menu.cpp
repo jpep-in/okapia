@@ -118,6 +118,19 @@ static void GatherVolumes (TChooser *pChooser)
     const unsigned nFound = HfsInventory (Found, CHOOSER_MAX);
     CardRom ("rom", pChooser->Rom68k, sizeof pChooser->Rom68k);
     CardRom ("romppc", pChooser->RomPowerPC, sizeof pChooser->RomPowerPC);
+    pChooser->Rom68kName[0] = pChooser->Rom68kVersion[0] = '\0';
+    pChooser->RomPowerPCName[0] = pChooser->RomPowerPCVersion[0] = '\0';
+    if (pChooser->Rom68k[0] != '\0')
+    {
+        RomLabel (CardPath (pChooser->Rom68k), pChooser->Rom68kName, sizeof pChooser->Rom68kName,
+                  pChooser->Rom68kVersion, sizeof pChooser->Rom68kVersion);
+    }
+    if (pChooser->RomPowerPC[0] != '\0')
+    {
+        RomLabel (CardPath (pChooser->RomPowerPC), pChooser->RomPowerPCName,
+                  sizeof pChooser->RomPowerPCName, pChooser->RomPowerPCVersion,
+                  sizeof pChooser->RomPowerPCVersion);
+    }
 
     pChooser->nCount   = 0;
     pChooser->nStartup = -1;

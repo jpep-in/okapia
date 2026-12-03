@@ -131,11 +131,13 @@ static void RomText (const TChooser *pChooser, int nSel)
         return;
     }
     const TChooserVolume *p = &pChooser->Volumes[nSel];
-    const char *pFile = 0;
+    const char *pFile = 0, *pName = "", *pVersion = "";
     bool bOwn = false;
     if (p->Engine == CPUPowerPC && pChooser->RomPowerPC[0] != '\0')
     {
-        pFile = pChooser->RomPowerPC;
+        pFile    = pChooser->RomPowerPC;
+        pName    = pChooser->RomPowerPCName;
+        pVersion = pChooser->RomPowerPCVersion;
     }
     else if (p->Engine == CPUPowerPC && p->Rom[0] != '\0')
     {
@@ -144,7 +146,9 @@ static void RomText (const TChooser *pChooser, int nSel)
     }
     else if (pChooser->Rom68k[0] != '\0')
     {
-        pFile = pChooser->Rom68k;
+        pFile    = pChooser->Rom68k;
+        pName    = pChooser->Rom68kName;
+        pVersion = pChooser->Rom68kVersion;
     }
     unsigned n = StrAppend (s_Rom, sizeof s_Rom, 0, Str (StrRomIs));
     n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
@@ -153,8 +157,26 @@ static void RomText (const TChooser *pChooser, int nSel)
         StrAppend (s_Rom, sizeof s_Rom, n, Str (StrRomNone));
         return;
     }
-    // A card path is "/name": the slash says nothing on a screen about one card.
-    n = StrAppend (s_Rom, sizeof s_Rom, n, pFile[0] == '/' ? pFile + 1 : pFile);
+    // A ROM on the card by what it says of itself, its file after it:
+    // "Quadra 650 $067C.23F2 (okapia.rom)". A card path is "/name": the slash
+    // says nothing on a screen about one card.
+    const char *pBase = pFile[0] == '/' ? pFile + 1 : pFile;
+    if (pName[0] != '\0' || pVersion[0] != '\0')
+    {
+        n = StrAppend (s_Rom, sizeof s_Rom, n, pName);
+        if (pName[0] != '\0' && pVersion[0] != '\0')
+        {
+            n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
+        }
+        n = StrAppend (s_Rom, sizeof s_Rom, n, pVersion);
+        n = StrAppend (s_Rom, sizeof s_Rom, n, " (");
+        n = StrAppend (s_Rom, sizeof s_Rom, n, pBase);
+        n = StrAppend (s_Rom, sizeof s_Rom, n, ")");
+    }
+    else
+    {
+        n = StrAppend (s_Rom, sizeof s_Rom, n, pBase);
+    }
     // Its version beside its name, as the Finder's Get Info gives it: the
     // Mac OS ROM file changed with nearly every System from 8.5 on (8.5's is
     // 1.1.2), and a System wants its own or a later one.
