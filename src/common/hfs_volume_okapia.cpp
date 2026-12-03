@@ -617,6 +617,31 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
     return OpenBlessedFile (pVolume, "zsys", "MACS", 1, pName, nNameSize, 0);
 }
 
+unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize)
+{
+    if (pName != 0 && nNameSize > 0)
+    {
+        pName[0] = '\0';
+    }
+    hfsvol *pVolume = MountReadOnly (pPath);
+    if (pVolume == 0)
+    {
+        return 0;
+    }
+    unsigned long nSize = 0;
+    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 0, pName, nNameSize, &nSize);
+    if (pFile != 0)
+    {
+        hfs_close (pFile);
+    }
+    else
+    {
+        nSize = 0;
+    }
+    hfs_umount (pVolume);
+    return nSize;
+}
+
 unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
                               char *pName, size_t nNameSize)
 {

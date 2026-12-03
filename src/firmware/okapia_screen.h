@@ -41,6 +41,7 @@ struct TScreen
      *  most of the time.
      */
     int           nMenu;                // the pop-up it belongs to, or -1
+    unsigned      nMenuCell;            // 0, or the list's pop-up column it opened from
     TWidget       Menu;                 // the list it shows while it is open
     // Where the pointer stood when it opened, and whether the click that opened
     // it has been let go yet. A menu opened by a click has to stay open: the

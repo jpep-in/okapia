@@ -102,7 +102,7 @@ static int FindList (void)
 }
 
 // The columns, named as the chooser names them.
-enum { ColStartup = 1, ColMounted = 2 };
+enum { ColMounted = 1, ColSystem = 2, ColMountAs = 3, ColStartup = 4 };
 
 // One of the list's marks, the way the loop reports a click on it.
 static TChooserAction Cell (unsigned nColumn)
@@ -180,7 +180,6 @@ static int FindPopupOf (unsigned nItems)
 }
 
 static int FindPopup (void)          { return FindPopupOf (2); }   // the emulator
-static int FindMountPopup (void)     { return FindPopupOf (3); }   // how it mounts
 
 static TWidget *Popup (void)
 {
@@ -189,18 +188,46 @@ static TWidget *Popup (void)
     return &pW[FindPopup ()];
 }
 
-static TWidget *MountPopup (void)
+// How the selected row is mounted: its pop-up cell's answer.
+static int MountChoice (void)
 {
     TWidget *pW = 0;
     ChooserWidgets (&pW);
-    return &pW[FindMountPopup ()];
+    const TWidget &L = pW[FindList ()];
+    return L.pItems[L.nChoice].nCellChoice[ColMountAs - 1];
 }
 
-// Picking an answer in the mount popup, the way the loop reports it.
+// Picking an answer in the selected row's pop-up, the way the loop reports it:
+// the menu leaves the answer on the list and names the column.
+static const char *SystemCell (unsigned nVolume)
+{
+    const char *p = s_Items ()[nVolume].pCellText[ColSystem - 1];
+    return p != 0 ? p : "";
+}
+
 static TChooserAction MountPick (TChooserMount Mount)
 {
-    MountPopup ()->nChoice = (int) Mount;
-    return ChooserOperate (&s_Model, FindMountPopup (), 0);
+    TWidget *pW = 0;
+    ChooserWidgets (&pW);
+    pW[FindList ()].nCellPick = (int) Mount;
+    return ChooserOperate (&s_Model, FindList (), ColMountAs);
+}
+
+// The text beside the emulator: the label that starts with "ROM:".
+static const char *RomLine (void)
+{
+    TWidget *pW = 0;
+    const unsigned n = ChooserWidgets (&pW);
+    const char *pIs = Str (StrRomIs);
+    for (unsigned i = 0; i < n; i++)
+    {
+        if (pW[i].Type == WidgetLabel && pW[i].pText != 0
+            && strncmp (pW[i].pText, pIs, strlen (pIs)) == 0)
+        {
+            return pW[i].pText;
+        }
+    }
+    return "";
 }
 
 int main (void)
@@ -223,16 +250,16 @@ int main (void)
     Expect (s_Model.nCount == 7, "seven volumes on the card");
     Expect (ChooserSelected () == 0, "the selection starts on the startup volume");
 
-    // The processor sits with the version, not among the dotted states: the
-    // labels come from Str() so this measures the row and not one language.
-    Expect (strstr (s_Items ()[0].pText, Str (StrCpu68k)) != 0,
+    // The processor sits with the version, in the System column: the labels
+    // come from Str() so this measures the cell and not one language.
+    Expect (strstr (SystemCell (0), Str (StrCpu68k)) != 0,
             "a 7.1.2 volume states its processor");
-    Expect (strstr (s_Items ()[1].pText, Str (StrCpuUniversal)) != 0,
+    Expect (strstr (SystemCell (1), Str (StrCpuUniversal)) != 0,
             "a universal 7.6 says so, since there will be a choice");
-    Expect (strstr (s_Items ()[5].pText, Str (StrCpuPowerpc)) != 0,
+    Expect (strstr (SystemCell (5), Str (StrCpuPowerpc)) != 0,
             "and an 8.6 states PowerPC");
-    Expect (strstr (s_Items ()[4].pText, Str (StrCpu68k)) == 0
-            && strstr (s_Items ()[4].pText, Str (StrCpuPowerpc)) == 0,
+    Expect (strstr (SystemCell (4), Str (StrCpu68k)) == 0
+            && strstr (SystemCell (4), Str (StrCpuPowerpc)) == 0,
             "a volume with no readable System invents no processor");
 
     unsigned n = Lines (Out);
@@ -246,13 +273,25 @@ int main (void)
     TWidget *pW = 0;
     ChooserWidgets (&pW);
     const TWidget &List = pW[FindList ()];
-    Expect (List.nColumns == 2, "the list carries two columns");
+    Expect (List.nColumns == 4, "the list is a table of four columns");
     Expect (List.pColumns != 0
-            && strcmp (List.pColumns[0].pHeader, Str (StrStartupDisk)) == 0
-            && strcmp (List.pColumns[1].pHeader, Str (StrMounted)) == 0,
+            && strcmp (List.pColumns[ColMounted - 1].pHeader, Str (StrMountVerb)) == 0
+            && strcmp (List.pColumns[ColSystem - 1].pHeader, Str (StrTabSystem)) == 0
+            && strcmp (List.pColumns[ColMountAs - 1].pHeader, Str (StrMountAs)) == 0
+            && strcmp (List.pColumns[ColStartup - 1].pHeader, Str (StrStartupShort)) == 0,
             "each with its header");
-    Expect (List.pColumns[0].bRadio && !List.pColumns[1].bRadio,
+    Expect (List.pColumns[ColMounted - 1].bLeading && !List.pColumns[ColStartup - 1].bLeading,
+            "mounting leads the row, startup ends it");
+    Expect (List.pColumns[ColStartup - 1].bRadio && !List.pColumns[ColMounted - 1].bRadio,
             "startup is a single choice, mounting a toggle");
+    Expect (List.pColumns[ColSystem - 1].Kind == ListCellText
+            && List.pColumns[ColMountAs - 1].Kind == ListCellPopup
+            && List.pColumns[ColMountAs - 1].nChoices == 3,
+            "the System is words, the way it mounts a pop-up of three answers");
+    Expect (s_Items ()[0].pCellText[ColSystem - 1] != 0
+            && strcmp (s_Items ()[0].pCellText[ColSystem - 1], "7.1.2, 68k") == 0
+            && strcmp (s_Items ()[0].pText, "Macintosh HD") == 0,
+            "the name alone, the System in its column");
 
     Select (1);
     Expect (Cell (ColStartup) == ChooserNothing, "ticking startup disk does not leave");
@@ -363,13 +402,32 @@ int main (void)
         s_Screen.nFocus = nList;
         Expect (pL[nList].nCell == 0, "the keyboard starts from the name");
         Send (Key (OkKeyRight, 0));
-        Expect (pL[nList].nCell == ColStartup, "right enters the first column");
+        Expect (pL[nList].nCell == ColMountAs, "right passes over the System, words only");
         Send (Key (OkKeyRight, 0));
-        Expect (pL[nList].nCell == ColMounted, "and goes as far as the last");
+        Expect (pL[nList].nCell == ColStartup, "and goes as far as the last");
         Send (Key (OkKeyRight, 0));
-        Expect (pL[nList].nCell == ColMounted, "without leaving by the right");
+        Expect (pL[nList].nCell == ColStartup, "without leaving by the right");
         Send (Key (OkKeyLeft, 0));
-        Expect (pL[nList].nCell == ColStartup, "left comes back");
+        Send (Key (OkKeyLeft, 0));
+        Expect (pL[nList].nCell == 0, "left comes back to the name");
+        Send (Key (OkKeyLeft, 0));
+        Expect (pL[nList].nCell == ColMounted, "and on to the tick before it");
+        Send (Key (OkKeyLeft, 0));
+        Expect (pL[nList].nCell == ColMounted, "without leaving by the left");
+
+        // Space on the pop-up cell opens its menu over the cell; Return there
+        // answers with the column and the pick, as a click on an answer does.
+        pL[nList].nChoice = 1;           // the first volume, after "New volume…"
+        pL[nList].nCell   = ColMountAs;
+        Send (Key (OkKeySpace, 0));
+        Expect (s_Screen.nMenu == nList && s_Screen.nMenuCell == ColMountAs,
+                "space opens the row's pop-up");
+        Send (Key (OkKeyDown, 0));
+        const TScreenReply P = Send (Key (OkKeyReturn, 0));
+        Expect (P.Result == ScreenActivated && P.nIndex == nList && P.nCell == ColMountAs
+                && pL[nList].nCellPick == (int) MountHDReadOnly,
+                "and the answer comes back as the list's, with the column");
+        s_Screen.nMenu = -1;
 
         // Space operates the box the keyboard is on, and the reply says which —
         // that is what the loop hands the chooser.
@@ -497,9 +555,8 @@ int main (void)
 
     SelectAction ();
     Expect (ChooserSelected () == -1, "selected, it is no volume");
-    Expect ((MountPopup ()->nState & StateDisabled) != 0
-            && (Popup ()->nState & StateDisabled) != 0,
-            "and both popups have no volume left to describe");
+    Expect ((Popup ()->nState & StateDisabled) != 0,
+            "and the emulator has no volume left to describe");
     Expect (ChooserOperate (&s_Model, FindList (), 0) == ChooserNewVolume,
             "operating it asks for a new volume");
 
@@ -542,10 +599,10 @@ int main (void)
     printf ("\nmount as\n");
     Open ();
     Select (6);
-    Expect (MountPopup ()->nChoice == (int) MountCD,
-            "the popup says what the selected volume is");
-    Expect (strstr (s_Items ()[6].pText, Str (StrMountCd)) != 0,
-            "and the row says so without being selected");
+    Expect (MountChoice () == (int) MountCD,
+            "the pop-up says what the selected volume is");
+    Expect (s_Items ()[5].nCellChoice[ColMountAs - 1] == (int) MountHD,
+            "and every row says so without being selected");
 
     n = Lines (Out);
     for (unsigned i = 0; i < n; i++)
@@ -695,6 +752,78 @@ int main (void)
         Expect (R.Result == ScreenActivated && R.nIndex == nTabs
                 && pW[nTabs].nChoice == PageTabCount - 1,
                 "Control-Shift-Tab goes back, round to the last page");
+    }
+
+    // A click on a row's pop-up opens its menu over the cell; a click on the
+    // System's words only selects the row.
+    {
+        Open ();
+        TWidget *pW = 0;
+        ChooserWidgets (&pW);
+        const int nList = FindList ();
+        const TRect C = WidgetListCellRect (&pW[nList], s_Screen.pTheme, 3, ColMountAs);
+        Expect (C.nWidth != 0, "the third row's pop-up is on screen");
+        TEvent Down = {};
+        Down.Type = EventMouseDown;
+        Down.nX = C.nX + (int) C.nWidth / 2;
+        Down.nY = C.nY + (int) C.nHeight / 2;
+        ScreenEvent (&s_Screen, &Down);
+        Expect (s_Screen.nMenu == nList && s_Screen.nMenuCell == ColMountAs,
+                "a click on it opens its menu");
+        Expect (pW[nList].nChoice == 3, "and the row is the one clicked");
+        s_Screen.nMenu = -1;
+
+        const TRect T = WidgetListCellRect (&pW[nList], s_Screen.pTheme, 2, ColSystem);
+        Down.nX = T.nX + 2;
+        Down.nY = T.nY + (int) T.nHeight / 2;
+        const TScreenReply R = ScreenEvent (&s_Screen, &Down);
+        Expect (s_Screen.nMenu < 0 && pW[nList].nCell == 0 && R.nCell == 0,
+                "a click on the System's words is a click on the row");
+    }
+
+    // The line under the list is about the selected volume: what it is and,
+    // for a disk, whether it was left in use — the row no longer says it.
+    {
+        Open ();
+        s_Model.Volumes[1].bClean = false;
+        Select (1);
+        Expect (strstr (s_Items ()[1].pText, Str (StrVolumeInUse)) == 0,
+                "the row does not say in use");
+        TWidget *pW = 0;
+        const unsigned n = ChooserWidgets (&pW);
+        bool bSaid = false;
+        for (unsigned i = 0; i < n; i++)
+        {
+            bSaid |= pW[i].Type == WidgetLabel && pW[i].pText != 0
+                  && strstr (pW[i].pText, Str (StrVolumeInUse)) != 0;
+        }
+        Expect (bSaid, "the line under the list does");
+        s_Model.Volumes[1].bClean = true;
+    }
+
+    // The ROM follows the emulator: a universal System answers with the 68k's
+    // `rom` on Basilisk and with its own "Mac OS ROM" on SheepShaver.
+    {
+        Open ();
+        snprintf (s_Model.Volumes[2].Rom, sizeof s_Model.Volumes[2].Rom, "%s", "Mac OS ROM");
+        Select (2);
+        TWidget *pW = 0;
+        ChooserWidgets (&pW);
+        pW[FindPopup ()].nChoice = 0;
+        Operate (FindPopup ());
+        Expect (strstr (RomLine (), "quadra650.rom") != 0, "a universal System on the 68k shows rom");
+        pW[FindPopup ()].nChoice = 1;
+        Operate (FindPopup ());
+        Expect (strstr (RomLine (), "Mac OS ROM") != 0 && strstr (RomLine (), Str (StrRomOfVolume)) != 0,
+                "the same on the PowerPC shows its own Mac OS ROM");
+        snprintf (s_Model.RomPowerPC, sizeof s_Model.RomPowerPC, "%s", "/newworld.rom");
+        Operate (FindPopup ());
+        Expect (strstr (RomLine (), "newworld.rom") != 0, "romppc on the card comes before the volume's");
+        s_Model.RomPowerPC[0] = '\0';
+        s_Model.Rom68k[0] = '\0';
+        pW[FindPopup ()].nChoice = 0;
+        Operate (FindPopup ());
+        Expect (strstr (RomLine (), Str (StrRomNone)) != 0, "no ROM at all says so");
     }
 
     printf ("\n%u failure(s)\n", s_nFailures);
