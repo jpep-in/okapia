@@ -188,7 +188,9 @@ length taken from the disk is bounded before use: a damaged volume gives no ROM,
 ASCII, combining marks dropped (HFS+ stores `é` as `e` + U+0301).
 
 `HfsReadRomFile` and `HfsRomFileName` try libhfs first and fall back to this reader when the HFS view has no
-`tbxi` or does not mount. Tested on the host against volumes built to TN1150 at test time
+`tbxi` or does not mount. `HfsRomFileName` also gives the file's version: its resource fork's `'vers'` 1, parsed by
+the same code that reads the System's (`FindResource`, over `TResFork`: a libhfs file or an HFS+ fork). A resource
+fork past eight extents has overflow records of its own, keyed by fork type `0xFF` (`TPlusFork::nForkType`). Tested on the host against volumes built to TN1150 at test time
 (`tests/host/hfsplus_image.cpp`: bare, in a partition map, in a libhfs-made wrapper, a three-level catalog, forks in
 twenty extents, fixed index keys, damaged volumes, a thousand random corruptions, once under AddressSanitizer), and
 on a real Mac OS 8.5 install: its `Mac OS ROM` 1.1.2, 1,901,826 bytes, byte-identical to what macOS's own HFS+

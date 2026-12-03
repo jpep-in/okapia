@@ -51,6 +51,7 @@ void ChooserSample (TChooser *p)
     // A New World System carries its own ROM file; the card names only the
     // 68k engine's, so the PowerPC volumes show which one would start them.
     snprintf (p->Volumes[5].Rom, sizeof p->Volumes[5].Rom, "%s", "Mac OS ROM");
+    snprintf (p->Volumes[5].RomVersion, sizeof p->Volumes[5].RomVersion, "%s", "1.1.2");
     snprintf (p->Volumes[6].Rom, sizeof p->Volumes[6].Rom, "%s", "Mac OS ROM");
     snprintf (p->Rom68k, sizeof p->Rom68k, "%s", "/quadra650.rom");
     p->nStartup = 0;

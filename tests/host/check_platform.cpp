@@ -651,6 +651,44 @@ static bool MakeWrapped (const char *pPath, const std::vector<uint8_t> &Volume)
     return bOK;
 }
 
+// A resource fork holding one 'vers' (id 1) whose short version is pShort, as
+// Inside Macintosh: More Macintosh Toolbox lays one out (1-122). nPadding bytes
+// of nothing come first in the data area, to make the fork as long as a test
+// needs it.
+static std::vector<uint8_t> VersFork (const char *pShort, uint32_t nPadding = 0)
+{
+    const size_t nShort = strlen (pShort);
+    std::vector<uint8_t> Vers = { 0x01, 0x12, 0x80, 0x00, 0x00, 0x00, (uint8_t) nShort };
+    Vers.insert (Vers.end (), pShort, pShort + nShort);
+    Vers.push_back (0);                     // the long version, empty
+    const uint32_t nDataOff = 256;
+    const uint32_t nDataLen = nPadding + 4 + (uint32_t) Vers.size ();
+    const uint32_t nMapOff  = nDataOff + nDataLen;
+    const uint32_t nMapLen  = 28 + 2 + 8 + 12;
+
+    std::vector<uint8_t> Fork (nMapOff + nMapLen, 0);
+    auto Put32 = [&] (size_t n, uint32_t v)
+    { Fork[n] = v >> 24; Fork[n + 1] = v >> 16; Fork[n + 2] = v >> 8; Fork[n + 3] = v; };
+    auto Put16 = [&] (size_t n, uint32_t v) { Fork[n] = v >> 8; Fork[n + 1] = v; };
+    Put32 (0, nDataOff);
+    Put32 (4, nMapOff);
+    Put32 (8, nDataLen);
+    Put32 (12, nMapLen);
+    Put32 (nDataOff + nPadding, (uint32_t) Vers.size ());
+    memcpy (&Fork[nDataOff + nPadding + 4], Vers.data (), Vers.size ());
+    memcpy (&Fork[nMapOff], &Fork[0], 16);
+    Put16 (nMapOff + 24, 28);               // the type list, from the map
+    Put16 (nMapOff + 26, nMapLen);          // the name list: empty, at the end
+    Put16 (nMapOff + 28, 0);                // one type
+    memcpy (&Fork[nMapOff + 30], "vers", 4);
+    Put16 (nMapOff + 34, 0);                // one resource
+    Put16 (nMapOff + 36, 10);               // its reference, from the type list
+    Put16 (nMapOff + 38, 1);                // id 1
+    Put16 (nMapOff + 40, 0xFFFF);           // no name
+    Put32 (nMapOff + 42, nPadding);         // attributes 0, then the data offset
+    return Fork;
+}
+
 static void CheckHfsPlusRom (void)
 {
     printf ("\nthe startup volume's ROM file, on HFS+\n");
@@ -681,6 +719,9 @@ static void CheckHfsPlusRom (void)
         { 40, 2, "Later", true, 0, 0, 0, 0 },
         { 41, 40, "Mac OS ROM", false, "tbxi", Decoy, sizeof Decoy, 1 },
     };
+    const std::vector<uint8_t> Vers = VersFork ("1.1.2");
+    Entries[6].pResource     = Vers.data ();
+    Entries[6].nResourceSize = (uint32_t) Vers.size ();
     THfsPlusSpec Spec = { 4096, 4096, true, kSystemFolder, 1, false, Entries.data (), (unsigned) Entries.size () };
     THfsPlusLayout Layout;
     const std::vector<uint8_t> Plain = MakeHfsPlus (Spec, &Layout);
@@ -702,6 +743,15 @@ static void CheckHfsPlusRom (void)
     Expect (WriteImage (pPath, Plain) && ReadsRom ("Mac OS ROM"),
             "a bare HFS+ volume: the blessed folder's 'tbxi', read whole, byte for byte");
     Expect (NamesRom ("Mac OS ROM"), "and named, with its size, without reading it");
+    {
+        char Version[16] = "x";
+        Expect (HfsRomFileName (pPath, Name, sizeof Name, Version, sizeof Version) == sizeof Rom
+                && strcmp (Version, "1.1.2") == 0,
+                "its version from the resource fork's 'vers', as the Finder shows it");
+        char Short[4] = "x";
+        Expect (HfsRomFileName (pPath, Name, sizeof Name, Short, sizeof Short) == sizeof Rom
+                && strcmp (Short, "1.1") == 0, "cut to the room given, never past it");
+    }
     Expect (HfsReadRomFile (pPath, Got, sizeof Rom - 1, Name, sizeof Name) == 0,
             "a file larger than the buffer is refused, not cut short");
 
@@ -733,6 +783,12 @@ static void CheckHfsPlusRom (void)
     std::vector<THfsPlusEntry> Deep = Entries;
     Deep[6].pName   = "Zz ROM Mac OS e\xcc\x81";    // "é" as 'e' + U+0301
     Deep[6].nPieces = 20;
+    // Its resource fork long enough to be cut in twenty too: the overflow
+    // records of the two forks differ only by their fork type.
+    const std::vector<uint8_t> LongVers = VersFork ("9.9", 12000);
+    Deep[6].pResource       = LongVers.data ();
+    Deep[6].nResourceSize   = (uint32_t) LongVers.size ();
+    Deep[6].nResourcePieces = 20;
     static char Names[60][8];
     for (unsigned i = 0; i < 60; i++)
     {
@@ -745,6 +801,12 @@ static void CheckHfsPlusRom (void)
             "(a catalog three levels deep, and overflow records for both forks)");
     Expect (WriteImage (pPath, Deep512) && ReadsRom ("Zz ROM Mac OS e"),
             "is read through index nodes, leaf links and overflow extents; the accent dropped");
+    {
+        char Version[16] = "x";
+        Expect (HfsRomFileName (pPath, Name, sizeof Name, Version, sizeof Version) == sizeof Rom
+                && strcmp (Version, "9.9") == 0,
+                "and its version through the resource fork's own overflow records");
+    }
 
     // A B-tree whose index keys are all maxKeyLength long: the pointer is
     // where the header says, not after the key.
@@ -1066,6 +1128,9 @@ int main (void)
         pVolume = hfs_mount (pPath, 0, HFS_MODE_RDWR);
         pFile = pVolume != 0 ? hfs_create (pVolume, ":System Folder:ROM Mac OS", "tbxi", "chrp") : 0;
         bMade = pFile != 0 && hfs_write (pFile, Rom, sizeof Rom) == sizeof Rom;
+        const std::vector<uint8_t> Vers = VersFork ("1.1.2");
+        bMade = bMade && hfs_setfork (pFile, 1) == 0
+             && hfs_write (pFile, Vers.data (), Vers.size ()) == Vers.size ();
         if (pFile != 0)
         {
             hfs_close (pFile);
@@ -1081,6 +1146,10 @@ int main (void)
         Expect (nGot == sizeof Rom && memcmp (Got, Rom, sizeof Rom) == 0,
                 "is found by type and read whole, byte for byte");
         Expect (strcmp (Name, "ROM Mac OS") == 0, "and named as the volume names it");
+        char Version[16] = "x";
+        Expect (HfsRomFileName (pPath, Name, sizeof Name, Version, sizeof Version) == sizeof Rom
+                && strcmp (Version, "1.1.2") == 0,
+                "its size is the data fork's, its version the resource fork's 'vers'");
         Expect (HfsReadRomFile (pPath, Got, sizeof Rom - 1, Name, sizeof Name) == 0,
                 "a file larger than the buffer is refused, not cut short");
         unlink (pPath);

@@ -27,6 +27,9 @@ struct THfsPlusEntry
     const uint8_t *pData;           // files: the data fork
     uint32_t       nSize;
     unsigned       nPieces;         // files: how many extents the fork is cut into
+    const uint8_t *pResource = nullptr;   // files: the resource fork, if any
+    uint32_t       nResourceSize = 0;
+    unsigned       nResourcePieces = 1;
 };
 
 struct THfsPlusSpec
