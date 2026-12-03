@@ -20,15 +20,23 @@ the PRAM, shut down, **Show this menu at startup** (`bootmenu`, beside Start bec
 restart. What the pages change is written to the card when the Macintosh starts or the board shuts down — as a
 control panel keeps what was set in it; there is no Cancel.
 
-**System** lists every volume on the card with its name, System version and era icon (System 6, 7,
-Mac OS 8, 9), free space, and state (ready or in use). Per line:
+**System** lists every volume on the card as a table read left to right, one row per volume, each row set
+without looking away from it (`okapia_chooser.cpp`, columns `ColMounted` … `ColStartup`):
 
 | Column / control | Meaning |
 |---|---|
-| Startup disk | the one volume the Mac starts from; its `disk` line goes first (the order **is** the setting) |
-| Mounted | whether the volume is mounted at all |
-| Mount as | Hard disk, Hard disk read-only (the `*` prefix), or CD-ROM (a `cdrom` line; a disc can be the startup volume, through the boot driver) |
-| Emulator | 68k (Basilisk II) or PowerPC (SheepShaver): active for a universal System, greyed but shown otherwise |
+| Mount | tick box before the icon: whether the volume is mounted at all |
+| icon and name | the era icon (System 6, 7, Mac OS 8, 9) and the volume's name, nothing else |
+| System | the version and the processor it is built for, "8.5, PowerPC", "7.6, universal"; "—" without a System. Words only: the keyboard passes over it, a click there selects the row |
+| Mount as | a pop-up in each row: Hard disk, Read-only (the `*` prefix), or CD-ROM (a `cdrom` line; a disc can be the startup volume, through the boot driver). A volume no line names yet is offered as a CD-ROM when its file is a CD image (`.iso`, `.toast`, `.cdr`, `IsCdImage()` in `okapia_menu.cpp`), as a hard disk otherwise; a `disk` line keeps the choice of a hard disk |
+| Startup | the one volume the Mac starts from; its `disk` line goes first (the order **is** the setting) |
+| line under the list | about the selected volume: its file, free space (a CD's size) and state, ready or in use |
+| Emulator | 68k (Basilisk II) or PowerPC (SheepShaver): active for a universal System, greyed but shown otherwise. Beside it, the ROM that would start the volume, in the engines' order (`RomText()` in `okapia_chooser.cpp`): `romppc` when the card holds it, then the volume's own "Mac OS ROM" ("du volume"), then `rom`; `rom` for the 68k. It changes with the emulator chosen |
+
+A list column is a mark (tick or radio), text or a pop-up (`TListColumn::Kind` in `okapia_widgets.h`), and leads
+the row or follows the name (`bLeading`). A pop-up cell opens the screen's one menu over the cell
+(`MenuOpenCell()` in `okapia_screen.cpp`); the answer comes back as the list's `nCellPick` with the column, the
+same reply a tick gives.
 
 What cannot be done is greyed per line: the startup volume cannot be unmounted under itself, a volume without
 a System cannot become the startup disk. **+ New volume…** makes an empty HFS volume: it asks only the
@@ -80,7 +88,8 @@ stays the assent and Escape the refusal.
 
 **Keyboard**: Tab and Shift-Tab move the focus; **Control-Tab** and Control-Shift-Tab turn the page from anywhere,
 and left and right turn it while the tabs hold the focus (they keep it, so the arrows go on turning). Arrows move in
-lists, left and right cross the list's columns,
+lists, left and right cross the list's columns in the order they are read (the leading tick, the name, then the
+columns after it, text columns passed over), Space on a pop-up cell opens it,
 Space activates the focused control, Return the default button, Escape cancels. Text fields support
 selection, Shift-arrows and Command-A/C/X/V. The pointer appears on the first mouse movement.
 
@@ -271,6 +280,8 @@ levels — note, caution, stop — because they are a promise about consequences
 - [x] JIT and QuickDraw acceleration tick boxes beside the language, "(68K only)" (2026-11-15); the QuickDraw box
       left with the hooks for `wip-quickdraw` (2026-11-26)
 - [x] Logs page: the log on the card in a list, the previous session, serial output and counters (2026-11-18)
+- [x] The volume list as a table: Mount tick, name, System, a Mount as pop-up per row, Startup radio; the volume's
+      state on the line under it; CD images offered as CD-ROM; the candidate ROM beside the emulator (2026-12-03)
 - [ ] Logs page tried under QEMU and on the Pi 4; the serial gate measured on hardware
 - [ ] Tabs and the Network page tried on the Pi 4 and under QEMU
 - [ ] **Open the menu whenever the Macintosh cannot start**, with the reason on screen, instead of halting. Today

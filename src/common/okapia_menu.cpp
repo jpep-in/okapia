@@ -92,10 +92,32 @@ static void FwSleep (unsigned nMs)
  *  name but the card does not hold is simply gone; a volume the card holds and
  *  the preferences ignore is there, unmounted, waiting to be ticked.
  */
+static bool IsCdImage (const char *pName);
+
+// A ROM the card names, when its file is there: what the engine would load.
+static void CardRom (const char *pKey, char *pOut, size_t nSize)
+{
+    pOut[0] = '\0';
+    const char *pROM = PrefsFindString (pKey);
+    if (pROM == 0 || pROM[0] == '\0')
+    {
+        return;
+    }
+    FILE *pFile = fopen (CardPath (pROM), "rb");
+    if (pFile == 0)
+    {
+        return;
+    }
+    fclose (pFile);
+    snprintf (pOut, nSize, "%s", pROM);
+}
+
 static void GatherVolumes (TChooser *pChooser)
 {
     static THfsVolumeInfo Found[CHOOSER_MAX];
     const unsigned nFound = HfsInventory (Found, CHOOSER_MAX);
+    CardRom ("rom", pChooser->Rom68k, sizeof pChooser->Rom68k);
+    CardRom ("romppc", pChooser->RomPowerPC, sizeof pChooser->RomPowerPC);
 
     pChooser->nCount   = 0;
     pChooser->nStartup = -1;
@@ -144,11 +166,21 @@ static void GatherVolumes (TChooser *pChooser)
             v->System[k] = '\0';
         }
         v->bBootable = Found[i].Blessed != 0;
+        // Its own "Mac OS ROM", by name: only a System for the PowerPC can have
+        // one, and only the PowerPC engine would take it.
+        v->Rom[0] = '\0';
+        if (Found[i].Blessed != 0 && (v->CPU == CPUPowerPC || v->CPU == CPUUniversal))
+        {
+            HfsRomFileName (Found[i].Path, v->Rom, sizeof v->Rom);
+        }
         v->bClean    = Found[i].bClean;
         v->nFreeKB   = Found[i].FreeKB;
         v->nTotalKB  = Found[i].TotalKB;
         v->bMounted  = false;
-        v->Mount     = MountHD;
+        // A CD image is offered as a CD, as the welcome page names it: what a
+        // real Macintosh saw, and read-only. A `disk` line below still makes
+        // it a hard disk, which is how the user's choice of one is kept.
+        v->Mount     = IsCdImage (Found[i].Path) ? MountCD : MountHD;
         // Nothing remembered yet; ChooserSync() settles it from the System, and
         // the preferences below override it where there was a choice to make.
         v->Engine    = CPUUnknown;

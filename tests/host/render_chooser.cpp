@@ -67,6 +67,7 @@ int main (int argc, char **argv)
     const unsigned n = ChooserWidgets (&pW);
     TScreen Screen;
     ScreenInit (&Screen, &T, pW, n);
+    Screen.Bounds = Rect (0, 0, (int) w, (int) h);      // as okapia_menu.cpp sets it
     // Scrolled to the selection, as the loop does the moment anything is
     // operated: a picture of a chooser whose selected row is off the bottom is
     // a picture of the wrong thing.
@@ -78,6 +79,28 @@ int main (int argc, char **argv)
         }
     }
     ChooserRepaint (&s);
+
+    // A fifth argument opens that row's mount pop-up, clicked as a hand would,
+    // so the picture shows the menu over the cell it belongs to.
+    if (argc > 5)
+    {
+        for (unsigned i = 0; i < n; i++)
+        {
+            if (pW[i].Type != WidgetList || pW[i].nColumns < 3)
+            {
+                continue;
+            }
+            const TRect C = WidgetListCellRect (&pW[i], &T, atoi (argv[5]), 3);
+            TEvent Down = {};
+            Down.Type = EventMouseDown;
+            Down.nX = C.nX + (int) C.nWidth / 2;
+            Down.nY = C.nY + (int) C.nHeight / 2;
+            ScreenEvent (&Screen, &Down);
+            ChooserRepaint (&s);
+            TRect Damage;
+            ScreenPaintMenu (&s, &Screen, &Damage);
+        }
+    }
 
     const bool bOK = WritePPM (pOut, px, w, h);
     if (bOK)

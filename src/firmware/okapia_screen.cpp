@@ -178,6 +178,7 @@ void ScreenInit (TScreen *pScreen, const TTheme *pTheme, TWidget *pWidgets, unsi
     pScreen->nY       = 0;
     pScreen->bCaret      = true;
     pScreen->nMenu       = -1;
+    pScreen->nMenuCell   = 0;
     pScreen->nMenuOpenX  = 0;
     pScreen->nMenuOpenY  = 0;
     pScreen->bMenuHeld   = false;
@@ -485,18 +486,20 @@ static void SetPressed (TScreen *pScreen, int nIndex, bool bPressed)
  *  again costs no movement at all. Clamped to the screen, because a pop-up near
  *  the bottom would otherwise open past it.
  */
-static void MenuOpen (TScreen *pScreen, int nPopup)
+static void MenuClose (TScreen *pScreen);
+
+static void MenuOpenOver (TScreen *pScreen, int nOwner, unsigned nCell, const TRect &rAt,
+                          const TListItem *pItems, unsigned nItems, int nChoice)
 {
-    TWidget *p = &pScreen->pWidgets[nPopup];
-    if (p->pItems == 0 || p->nItems == 0)
+    if (pItems == 0 || nItems == 0 || rAt.nWidth == 0)
     {
         return;
     }
     const unsigned nRow = pScreen->pTheme->M.nMenuRow;
-    const unsigned nHeight = p->nItems * nRow + 2;
-    const int nChosen = p->nChoice < 0 ? 0 : p->nChoice;
+    const unsigned nHeight = nItems * nRow + 2;
+    const int nChosen = nChoice < 0 ? 0 : nChoice;
 
-    int nY = p->Rect.nY - 1 - (int) (nChosen * nRow);
+    int nY = rAt.nY - 1 - (int) (nChosen * nRow);
     if (nY + (int) nHeight > pScreen->Bounds.nY + (int) pScreen->Bounds.nHeight)
     {
         nY = pScreen->Bounds.nY + (int) pScreen->Bounds.nHeight - (int) nHeight;
@@ -508,14 +511,55 @@ static void MenuOpen (TScreen *pScreen, int nPopup)
 
     WidgetClear (&pScreen->Menu);
     pScreen->Menu.Type    = WidgetMenu;
-    pScreen->Menu.Rect    = Rect (p->Rect.nX, nY, p->Rect.nWidth, nHeight);
-    pScreen->Menu.pItems  = p->pItems;
-    pScreen->Menu.nItems  = p->nItems;
+    pScreen->Menu.Rect    = Rect (rAt.nX, nY, rAt.nWidth, nHeight);
+    pScreen->Menu.pItems  = pItems;
+    pScreen->Menu.nItems  = nItems;
     pScreen->Menu.nChoice = nChosen;
-    pScreen->nMenu = nPopup;
+    pScreen->nMenu     = nOwner;
+    pScreen->nMenuCell = nCell;
     pScreen->nMenuOpenX = pScreen->nX;
     pScreen->nMenuOpenY = pScreen->nY;
     pScreen->bMenuHeld  = true;
+}
+
+static void MenuOpen (TScreen *pScreen, int nPopup)
+{
+    const TWidget *p = &pScreen->pWidgets[nPopup];
+    MenuOpenOver (pScreen, nPopup, 0, p->Rect, p->pItems, p->nItems, p->nChoice);
+}
+
+// A list's pop-up cell: the same menu, over the cell, its answers the column's.
+static void MenuOpenCell (TScreen *pScreen, int nList, int nItem, unsigned nColumn)
+{
+    const TWidget *p = &pScreen->pWidgets[nList];
+    const TListColumn *pColumn = &p->pColumns[nColumn - 1];
+    MenuOpenOver (pScreen, nList, nColumn,
+                  WidgetListCellRect (p, pScreen->pTheme, nItem, nColumn),
+                  pColumn->pChoices, pColumn->nChoices, p->pItems[nItem].nCellChoice[nColumn - 1]);
+}
+
+// Whether a list's column is a pop-up.
+static bool PopupColumn (const TWidget *p, unsigned nColumn)
+{
+    return nColumn != 0 && nColumn <= p->nColumns
+        && p->pColumns[nColumn - 1].Kind == ListCellPopup;
+}
+
+// The menu's answer, to what opened it: a pop-up takes it as its choice, a
+// list's cell hands it on as the list's nCellPick with the column operated.
+static TScreenReply MenuChose (TScreen *pScreen, int nAt)
+{
+    const int nOwner = pScreen->nMenu;
+    const unsigned nCell = pScreen->nMenuCell;
+    MenuClose (pScreen);
+    if (nCell != 0)
+    {
+        pScreen->pWidgets[nOwner].nCellPick = nAt;
+        ScreenTouch (pScreen, nOwner);
+        return Reply (ScreenActivated, nOwner, nCell);
+    }
+    pScreen->pWidgets[nOwner].nChoice = nAt;
+    return Reply (ScreenActivated, nOwner);
 }
 
 static void MenuClose (TScreen *pScreen)
@@ -531,8 +575,6 @@ static void MenuClose (TScreen *pScreen)
 // read without the rest of the screen answering underneath it.
 static TScreenReply HandleMenu (TScreen *pScreen, const TEvent *pEvent)
 {
-    const int nPopup = pScreen->nMenu;
-
     if (pEvent->Type == EventKeyDown)
     {
         switch (pEvent->nKey)
@@ -549,9 +591,7 @@ static TScreenReply HandleMenu (TScreen *pScreen, const TEvent *pEvent)
 
         case OkKeySpace:
         case OkKeyReturn:
-            pScreen->pWidgets[nPopup].nChoice = pScreen->Menu.nChoice;
-            MenuClose (pScreen);
-            return Reply (ScreenActivated, nPopup);
+            return MenuChose (pScreen, pScreen->Menu.nChoice);
 
         default:
             return Reply (ScreenIdle, -1);
@@ -613,9 +653,7 @@ static TScreenReply HandleMenu (TScreen *pScreen, const TEvent *pEvent)
             {
                 return Reply (ScreenIdle, -1);
             }
-            pScreen->pWidgets[nPopup].nChoice = nAt;
-            MenuClose (pScreen);
-            return Reply (ScreenActivated, nPopup);
+            return MenuChose (pScreen, nAt);
         }
         return Reply (ScreenIdle, -1);
     }
@@ -746,15 +784,37 @@ static TScreenReply HandleKey (TScreen *pScreen, const TEvent *pEvent)
         if (nFocused >= 0 && p->Type == WidgetList && p->nColumns != 0
             && !(p->nChoice >= 0 && p->pItems[p->nChoice].bAction))
         {
-            const int nWas = (int) p->nCell;
-            int nNow = nWas + (pEvent->nKey == OkKeyRight ? +1 : -1);
-            if (nNow < 0) nNow = 0;
-            if (nNow > (int) p->nColumns) nNow = (int) p->nColumns;
-            if (nNow == nWas)
+            // In the order the eye reads the row: the leading columns, the
+            // name, the trailing ones. A text column says something and does
+            // nothing, so the keyboard passes over it.
+            unsigned Order[LIST_COLUMNS + 1], nOrder = 0, nAt = 0;
+            for (int bLead = 1; bLead >= 0; bLead--)
+            {
+                if (!bLead)
+                {
+                    Order[nOrder++] = 0;
+                }
+                for (unsigned c = 1; c <= p->nColumns && c <= LIST_COLUMNS; c++)
+                {
+                    const TListColumn &C = p->pColumns[c - 1];
+                    if (C.bLeading == (bLead != 0) && C.Kind != ListCellText)
+                    {
+                        Order[nOrder++] = c;
+                    }
+                }
+            }
+            for (unsigned i = 0; i < nOrder; i++)
+            {
+                if (Order[i] == p->nCell) nAt = i;
+            }
+            const unsigned nNext = pEvent->nKey == OkKeyRight
+                                 ? (nAt + 1 < nOrder ? nAt + 1 : nAt)
+                                 : (nAt > 0 ? nAt - 1 : 0);
+            if (nNext == nAt)
             {
                 return Reply (ScreenIdle, -1);
             }
-            p->nCell = (unsigned) nNow;
+            p->nCell = Order[nNext];
             ScreenTouch (pScreen, nFocused);
             return Reply (ScreenChanged, -1);
         }
@@ -823,6 +883,12 @@ static TScreenReply HandleKey (TScreen *pScreen, const TEvent *pEvent)
                 if (pItem->nCell[p->nCell - 1] & StateDisabled)
                 {
                     return Reply (ScreenIdle, -1);
+                }
+                if (PopupColumn (p, p->nCell))
+                {
+                    WidgetListReveal (p, pScreen->pTheme);
+                    MenuOpenCell (pScreen, nFocused, p->nChoice, p->nCell);
+                    return Reply (ScreenChanged, -1);
                 }
                 ScreenTouch (pScreen, nFocused);
                 return Reply (ScreenActivated, nFocused, p->nCell);
@@ -963,8 +1029,11 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
                     return Reply (ScreenActivated, nHit, 0);
                 }
 
-                const unsigned nCol = WidgetListColumnAt (pList, pScreen->pTheme,
-                                                          pEvent->nX);
+                unsigned nCol = WidgetListColumnAt (pList, pScreen->pTheme, pEvent->nX);
+                if (nCol != 0 && pList->pColumns[nCol - 1].Kind == ListCellText)
+                {
+                    nCol = 0;                   // words: a click there is on the row
+                }
                 if (nCol != 0 && nItem >= 0)
                 {
                     pList->nCell = nCol;
@@ -975,6 +1044,18 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
                         return Reply (ScreenChanged, -1);
                     }
                     pScreen->nPressed = -1;
+                    if (PopupColumn (pList, nCol))
+                    {
+                        // Only on the pop-up itself: the gutter around it is
+                        // the row's, and clicking there selects it.
+                        if (!RectContains (WidgetListCellRect (pList, pScreen->pTheme, nItem, nCol),
+                                           pEvent->nX, pEvent->nY))
+                        {
+                            return Reply (ScreenChanged, -1);
+                        }
+                        MenuOpenCell (pScreen, nHit, nItem, nCol);
+                        return Reply (ScreenChanged, -1);
+                    }
                     return Reply (ScreenActivated, nHit, nCol);
                 }
                 pList->nCell = 0;
