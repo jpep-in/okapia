@@ -211,8 +211,9 @@ void ether_reset (void)
         return;
     }
 
-    extern bool g_bMacRestartWanted;
+    extern bool g_bMacRestartWanted, g_bMacRestartAnswered;
     g_bMacRestartWanted = Result != FirmwareHalt;
+    g_bMacRestartAnswered = true;
     CLogger::Get ()->Write (FROM, LogNotice, "%s",
                             Result == FirmwareHalt ? "Shut down from the firmware"
                                                    : "Another startup: resetting the board");
