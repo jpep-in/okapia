@@ -80,6 +80,31 @@ static loff_t FindVolumeStart (void *fh)
     return 0;
 }
 
+// The HFS+ volume behind an HFS wrapper, or the image's own when it is bare:
+// its 512-byte volume header into pHeader, and where the volume starts. False
+// for a plain HFS volume and for anything else. Defined with the HFS+ reader.
+static bool PlusVolumeHeader (void *fh, loff_t nStart, uint8 *pHeader, loff_t *pBase);
+
+// An HFS+ volume header's attributes (TN1150): unmounted cleanly is bit 8, as
+// in HFS; Mac OS 8.5 and later set bit 11 on the boot volume while mounted.
+enum
+{
+    kPlusAttributes   = 0x04,
+    kPlusUnmounted    = 0x0100,
+    kPlusInconsistent = 0x0800,
+    kPlusFileCount    = 0x20,
+    kPlusBlockSize    = 0x28,
+    kPlusFolderCount  = 0x24,
+    kPlusTotalBlocks  = 0x2C,
+    kPlusFreeBlocks   = 0x30
+};
+
+static bool PlusIsClean (const uint8 *pHeader)
+{
+    const uint32 nAttributes = BE32 (pHeader + kPlusAttributes);
+    return (nAttributes & kPlusUnmounted) != 0 && (nAttributes & kPlusInconsistent) == 0;
+}
+
 // Read drAtrb without mounting. Returns false both for "dirty" and for "not an
 // HFS volume at all"; the caller finds out which from the log, and either way
 // the answer to "may the Mac boot this as it stands" is no.
@@ -108,6 +133,27 @@ static bool InspectHandle (void *fh, const char *pName, bool bQuiet)
             CLogger::Get ()->Write (FROM, LogWarning,
                                     "%s: no HFS volume at offset %lu",
                                     pName, (unsigned long) (nStart + kMDBOffset));
+        }
+        return false;
+    }
+
+    // An HFS+ volume in its wrapper: Mac OS mounts the HFS+ volume and never
+    // the wrapper, whose MDB therefore never says "unmounted". The answer is
+    // the HFS+ volume's own.
+    uint8 Plus[512];
+    loff_t nPlus;
+    if (PlusVolumeHeader (fh, nStart, Plus, &nPlus))
+    {
+        if (PlusIsClean (Plus))
+        {
+            return true;
+        }
+        if (!bQuiet)
+        {
+            CLogger::Get ()->Write (FROM, LogWarning,
+                                    "%s: HFS+ volume marked in use (attributes %08X) — the last "
+                                    "session did not shut down",
+                                    pName, (unsigned) BE32 (Plus + kPlusAttributes));
         }
         return false;
     }
@@ -215,8 +261,27 @@ bool HfsDescribe (const char *pPath, THfsVolumeInfo *pInfo)
         pInfo->Blessed  = (unsigned long) Ent.blessed;
         pInfo->nLastModified = (long) Ent.mddate;
     }
-
     hfs_umount (pVolume);
+
+    // libhfs describes the wrapper of an HFS+ volume: a few megabytes, full,
+    // two files. Size, free space and counts are the HFS+ volume's; the name
+    // and the blessed folder stay the wrapper's (the installer gives both
+    // volumes the same name, and a wrapper is blessed when its volume is).
+    void *fh = bOk ? Sys_open (CardPath (pPath), true, false) : 0;
+    if (fh != 0)
+    {
+        uint8 Plus[512];
+        loff_t nPlus;
+        if (PlusVolumeHeader (fh, FindVolumeStart (fh), Plus, &nPlus))
+        {
+            const uint64 nBlock = BE32 (Plus + kPlusBlockSize);
+            pInfo->TotalKB  = (unsigned long) (BE32 (Plus + kPlusTotalBlocks) * nBlock / 1024);
+            pInfo->FreeKB   = (unsigned long) (BE32 (Plus + kPlusFreeBlocks) * nBlock / 1024);
+            pInfo->NumFiles = BE32 (Plus + kPlusFileCount);
+            pInfo->NumDirs  = BE32 (Plus + kPlusFolderCount);
+        }
+        Sys_close (fh);
+    }
     return bOk;
 }
 
@@ -345,6 +410,25 @@ bool HfsFormat (const char *pPath, const char *pName)
 
 bool HfsRepair (const char *pPath)
 {
+    // The scavenge knows HFS only: on an HFS+ volume it would check the wrapper
+    // — which Mac OS never mounts, so it is never "in use" for a reason —
+    // rewrite its MDB and leave the HFS+ volume as it was. Nothing is written;
+    // the volume reaches Mac OS still marked in use, as on a real Mac.
+    if (void *fh = Sys_open (CardPath (pPath), true, false))
+    {
+        uint8 Plus[512];
+        loff_t nPlus;
+        const bool bPlus = PlusVolumeHeader (fh, FindVolumeStart (fh), Plus, &nPlus);
+        Sys_close (fh);
+        if (bPlus)
+        {
+            CLogger::Get ()->Write (FROM, LogWarning,
+                                    "%s: an HFS+ volume, not repaired here: Mac OS gets it still "
+                                    "marked in use", pPath);
+            return false;
+        }
+    }
+
     CLogger::Get ()->Write (FROM, LogNotice, "%s: repairing", pPath);
 
     hfsvol *pVolume = hfs_mount (CardPath (pPath), 0, HFS_MODE_RDWR);
@@ -509,10 +593,11 @@ static bool HasResourceType (const TResFork &Fork, const char *pType)
     return FindTypeList (Fork, pType, &nDataOff, &nRefList, &nRefs);
 }
 
-// Find one resource of the given type, preferring the lowest id: its length,
-// or 0, and where its data starts in the fork. A libhfs file is also left
-// positioned on that data.
-static unsigned long FindResource (const TResFork &Fork, const char *pType, uint32 *pnData = 0)
+// Find one resource of the given type — the one numbered nWant, or with
+// nWant negative the lowest id — : its length, or 0, and where its data starts
+// in the fork. A libhfs file is also left positioned on that data.
+static unsigned long FindResource (const TResFork &Fork, const char *pType, uint32 *pnData = 0,
+                                   int nWant = -1)
 {
     uint32   nDataOff, nRefList;
     unsigned nRefs;
@@ -534,7 +619,7 @@ static unsigned long FindResource (const TResFork &Fork, const char *pType, uint
             return 0;
         }
         const unsigned nId = (unsigned) BE16 (Ref);
-        if (bFound && nId >= nBestId)
+        if (nWant >= 0 ? nId != (unsigned) nWant : (bFound && nId >= nBestId))
         {
             continue;
         }
@@ -584,11 +669,12 @@ static bool VersShort (const uint8 *pVers, unsigned long nGot, char *pOut, size_
     return true;
 }
 
-// The short version of a fork's lowest 'vers', or "" when it has none. Ids
-// compare unsigned in FindResource, so an owned resource's negative id sorts
-// after 1: 9.1's "Mac OS ROM" holds 'vers' -21202 "6.1f9", 1 "6.1" and 2 "1.1",
-// and 1 is read, the one the Finder's Get Info shows (checked against macOS's
-// own reading of the file, 2026-12-03).
+// A "Mac OS ROM" file's version, or "" when it states none: its 'vers' 1, the
+// one the Finder's Get Info shows, else its 'gvrs' 1, laid out as a 'vers'. The
+// number is asked for, never the lowest: 9.1's file holds 'vers' -21202
+// "6.1f9", 1 "6.1" and 2 "1.1"; the 9.2.2 CD's (Mac OS CPU Software 4.3) has
+// no 'vers' 1, a 'gvrs' 1 "8.8.1" and a 'vers' 2 "1.0" — the package's, not
+// the ROM's (both read with macOS and libhfs, 2026-12-03).
 static void ForkVersion (const TResFork &Fork, char *pOut, size_t nOutSize)
 {
     if (pOut == 0 || nOutSize == 0)
@@ -596,13 +682,18 @@ static void ForkVersion (const TResFork &Fork, char *pOut, size_t nOutSize)
         return;
     }
     pOut[0] = '\0';
-    uint32 nData = 0;
-    const unsigned long nLength = FindResource (Fork, "vers", &nData);
-    uint8 Vers[7 + 32];
-    const unsigned long nWanted = nLength < sizeof Vers ? nLength : sizeof Vers;
-    if (nWanted >= 7 && ReadAt (Fork, nData, Vers, nWanted))
+    static const char *const Types[] = { "vers", "gvrs" };
+    for (const char *pType : Types)
     {
-        VersShort (Vers, nWanted, pOut, nOutSize);
+        uint32 nData = 0;
+        const unsigned long nLength = FindResource (Fork, pType, &nData, 1);
+        uint8 Vers[7 + 32];
+        const unsigned long nWanted = nLength < sizeof Vers ? nLength : sizeof Vers;
+        if (nWanted >= 7 && ReadAt (Fork, nData, Vers, nWanted)
+            && VersShort (Vers, nWanted, pOut, nOutSize) && pOut[0] != '\0')
+        {
+            return;
+        }
     }
 }
 
@@ -703,7 +794,6 @@ enum
     kMdbEmbedExtent  = 0x7E,        //   where it is, in allocation blocks
 
     kPlusSignature   = 0x482B,      // 'H+', the volume header
-    kPlusBlockSize   = 0x28,        // in it
     kPlusFinderInfo  = 0x50,        //   finderInfo[0]: the blessed System Folder
     kPlusExtentsFork = 0xC0,
     kPlusCatalogFork = 0x110,
@@ -1068,6 +1158,25 @@ static bool PlusOpenTree (TPlusVolume *pVol, TPlusTree *pTree)
     return pTree->pNode != 0;
 }
 
+static bool PlusVolumeHeader (void *fh, loff_t nStart, uint8 *pHeader, loff_t *pBase)
+{
+    *pBase = nStart;
+    if (Sys_read (fh, pHeader, nStart + kMDBOffset, 512) != 512)
+    {
+        return false;
+    }
+    if (BE16 (pHeader) == kHfsSignature && BE16 (pHeader + kMdbEmbedSig) == kPlusSignature)
+    {
+        *pBase += (loff_t) BE16 (pHeader + kMdbAlBlSt) * 512
+                + (loff_t) BE16 (pHeader + kMdbEmbedExtent) * BE32 (pHeader + kMdbAlBlkSiz);
+        if (Sys_read (fh, pHeader, *pBase + kMDBOffset, 512) != 512)
+        {
+            return false;
+        }
+    }
+    return BE16 (pHeader) == kPlusSignature;
+}
+
 static void PlusClose (TPlusVolume *pVol)
 {
     free (pVol->Extents.pNode);
@@ -1091,21 +1200,7 @@ static bool PlusOpen (TPlusVolume *pVol, const char *pPath)
     }
 
     uint8 Block[512];
-    pVol->nBase = FindVolumeStart (pVol->fh);
-    if (Sys_read (pVol->fh, Block, pVol->nBase + kMDBOffset, sizeof Block) != sizeof Block)
-    {
-        return false;
-    }
-    if (BE16 (Block) == kHfsSignature && BE16 (Block + kMdbEmbedSig) == kPlusSignature)
-    {
-        pVol->nBase += (loff_t) BE16 (Block + kMdbAlBlSt) * 512
-                     + (loff_t) BE16 (Block + kMdbEmbedExtent) * BE32 (Block + kMdbAlBlkSiz);
-        if (Sys_read (pVol->fh, Block, pVol->nBase + kMDBOffset, sizeof Block) != sizeof Block)
-        {
-            return false;
-        }
-    }
-    if (BE16 (Block) != kPlusSignature)
+    if (!PlusVolumeHeader (pVol->fh, FindVolumeStart (pVol->fh), Block, &pVol->nBase))
     {
         return false;
     }

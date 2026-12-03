@@ -655,7 +655,8 @@ static bool MakeWrapped (const char *pPath, const std::vector<uint8_t> &Volume)
 // Inside Macintosh: More Macintosh Toolbox lays one out (1-122). nPadding bytes
 // of nothing come first in the data area, to make the fork as long as a test
 // needs it.
-static std::vector<uint8_t> VersFork (const char *pShort, uint32_t nPadding = 0)
+static std::vector<uint8_t> VersFork (const char *pShort, uint32_t nPadding = 0,
+                                      const char *pType = "vers", uint16_t nId = 1)
 {
     const size_t nShort = strlen (pShort);
     std::vector<uint8_t> Vers = { 0x01, 0x12, 0x80, 0x00, 0x00, 0x00, (uint8_t) nShort };
@@ -680,10 +681,10 @@ static std::vector<uint8_t> VersFork (const char *pShort, uint32_t nPadding = 0)
     Put16 (nMapOff + 24, 28);               // the type list, from the map
     Put16 (nMapOff + 26, nMapLen);          // the name list: empty, at the end
     Put16 (nMapOff + 28, 0);                // one type
-    memcpy (&Fork[nMapOff + 30], "vers", 4);
+    memcpy (&Fork[nMapOff + 30], pType, 4);
     Put16 (nMapOff + 34, 0);                // one resource
     Put16 (nMapOff + 36, 10);               // its reference, from the type list
-    Put16 (nMapOff + 38, 1);                // id 1
+    Put16 (nMapOff + 38, nId);
     Put16 (nMapOff + 40, 0xFFFF);           // no name
     Put32 (nMapOff + 42, nPadding);         // attributes 0, then the data offset
     return Fork;
@@ -752,6 +753,28 @@ static void CheckHfsPlusRom (void)
         Expect (HfsRomFileName (pPath, Name, sizeof Name, Short, sizeof Short) == sizeof Rom
                 && strcmp (Short, "1.1") == 0, "cut to the room given, never past it");
     }
+    // The 9.2.2 CD's file: no 'vers' 1, its version in 'gvrs' 1; and a 'vers'
+    // 2 alone is the package's version, not the ROM's, so it says nothing.
+    {
+        struct { const char *pType; uint16_t nId; const char *pWant; const char *pWhat; } Cases[] =
+        {
+            { "gvrs", 1, "8.8.1", "no 'vers' 1: the 'gvrs' 1, laid out the same" },
+            { "vers", 2, "",      "a 'vers' 2 alone is the package's version: none given" },
+        };
+        for (const auto &c : Cases)
+        {
+            const std::vector<uint8_t> Other = VersFork (c.pWant[0] ? c.pWant : "1.0", 0, c.pType, c.nId);
+            std::vector<THfsPlusEntry> E (Entries);
+            E[6].pResource     = Other.data ();
+            E[6].nResourceSize = (uint32_t) Other.size ();
+            THfsPlusSpec Sp = { 4096, 4096, true, kSystemFolder, 1, false, E.data (), (unsigned) E.size () };
+            char Version[16] = "x";
+            Expect (WriteImage (pPath, MakeHfsPlus (Sp, 0))
+                    && HfsRomFileName (pPath, Name, sizeof Name, Version, sizeof Version) == sizeof Rom
+                    && strcmp (Version, c.pWant) == 0, c.pWhat);
+        }
+        Expect (WriteImage (pPath, Plain), "(the volume put back)");
+    }
     Expect (HfsReadRomFile (pPath, Got, sizeof Rom - 1, Name, sizeof Name) == 0,
             "a file larger than the buffer is refused, not cut short");
 
@@ -763,6 +786,61 @@ static void CheckHfsPlusRom (void)
     Expect (HfsDescribe (pPath, &Info) && Info.Blessed != 0, "which libhfs mounts, as the wrapper it is");
     Expect (ReadsRom ("Mac OS ROM") && NamesRom ("Mac OS ROM"),
             "and the ROM file is found in the HFS+ volume behind it");
+
+    // What the startup check and the menu say of it: the HFS+ volume's state,
+    // size and free space, never the wrapper's. A real wrapper is never
+    // unmounted — Mac OS mounts the volume inside — so its drAtrb is 0x8200.
+    {
+        auto Patch = [&] (bool bPlus, unsigned nAt, unsigned long nValue, bool b32)
+        {
+            const int nFD = open (pPath, O_RDWR);
+            uint8_t Mdb[512];
+            bool bOK = nFD >= 0 && pread (nFD, Mdb, sizeof Mdb, 1024) == (ssize_t) sizeof Mdb;
+            off_t nWhere = 1024;
+            if (bPlus)
+            {
+                nWhere = (off_t) GetBE16 (Mdb + 0x1C) * 512
+                       + (off_t) GetBE16 (Mdb + 0x7E) * GetBE32 (Mdb + 0x14) + 1024;
+            }
+            uint8_t Field[4];
+            if (b32) PutBE32 (Field, nValue); else PutBE16 (Field, (unsigned) nValue);
+            bOK = bOK && pwrite (nFD, Field, b32 ? 4 : 2, nWhere + nAt) == (b32 ? 4 : 2);
+            if (nFD >= 0)
+            {
+                close (nFD);
+            }
+            return bOK;
+        };
+        Expect (Patch (false, 0x0A, 0x8200, false) && Patch (true, 0x30, 7, true),
+                "(the wrapper left as Mac OS leaves it; seven blocks free in the HFS+ volume)");
+        Expect (HfsInspect (pPath), "clean: the HFS+ volume was unmounted, whatever the wrapper says");
+        Expect (HfsDescribe (pPath, &Info) && Info.bClean && Info.FreeKB == 7 * 4096 / 1024
+                && Info.TotalKB == Plain.size () / 1024,
+                "its size and free space are the HFS+ volume's");
+        Expect (Patch (true, 0x04, 0x0900, true) && !HfsInspect (pPath),
+                "in use: unmounted but inconsistent, as Mac OS 8.5+ leaves its boot volume");
+        Expect (Patch (true, 0x04, 0x0000, true) && !HfsInspect (pPath),
+                "in use: not unmounted");
+
+        FILE *pBefore = fopen (pPath, "rb");
+        std::vector<uint8_t> Was (8UL * 1024 * 1024 + 1);
+        const size_t nWas = pBefore != 0 ? fread (Was.data (), 1, Was.size (), pBefore) : 0;
+        if (pBefore != 0)
+        {
+            fclose (pBefore);
+        }
+        Expect (!HfsRepair (pPath), "the repair refuses an HFS+ volume: it would scavenge the wrapper");
+        FILE *pAfter = fopen (pPath, "rb");
+        std::vector<uint8_t> Now (Was.size ());
+        const size_t nNow = pAfter != 0 ? fread (Now.data (), 1, Now.size (), pAfter) : 0;
+        if (pAfter != 0)
+        {
+            fclose (pAfter);
+        }
+        Expect (nWas > 0 && nWas == nNow && memcmp (Was.data (), Now.data (), nWas) == 0,
+                "and writes nothing, the wrapper's MDB included");
+        Expect (Patch (true, 0x04, 0x0100, true), "(put back clean)");
+    }
     {
         const bool bMade = MakeWrapped ("/tmp/okapia-check-hfsplus-w.image", Plain);
         FILE *pFile = fopen ("/tmp/okapia-check-hfsplus-w.image", "rb");
