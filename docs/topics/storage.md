@@ -196,10 +196,20 @@ twenty extents, fixed index keys, damaged volumes, a thousand random corruptions
 on a real Mac OS 8.5 install: its `Mac OS ROM` 1.1.2, 1,901,826 bytes, byte-identical to what macOS's own HFS+
 driver reads (2026-12-03).
 
-**The startup check sees the wrapper, not the HFS+ volume.** Mac OS never mounts the wrapper, so its MDB stays at
-`drAtrb` `8200` (software-locked, spared blocks, never "unmounted"): `HfsInspect` reports it in use at every start
-and `HfsRepair` scavenges it. Measured on a copy (2026-12-03): the wrapper's bitmap untouched, `drLsMod` and
-`drWrCnt` rewritten, nothing else; the HFS+ volume itself is not checked. Open below.
+**The startup check reads the HFS+ volume, not its wrapper.** Mac OS never mounts the wrapper, so its MDB stays at
+`drAtrb` `8200` (software-locked, spared blocks, never "unmounted"). Until 2026-12-03 `HfsInspect` therefore
+reported every HFS+ volume in use at every start, and `HfsRepair` scavenged the wrapper (measured on a copy: its
+bitmap untouched, `drLsMod` and `drWrCnt` rewritten), the HFS+ volume itself unchecked; the menu showed it "0 MB
+free · in use". Now `PlusVolumeHeader` follows `drEmbedSigWord` `H+` to the HFS+ volume header, and:
+
+- **clean** is its `attributes` bit 8 (`kHFSVolumeUnmountedBit`) without bit 11 (`kHFSBootVolumeInconsistentBit`,
+  set on the boot volume while Mac OS 8.5+ has it mounted) — `PlusIsClean`;
+- **size, free space and counts** in `HfsDescribe` are its `totalBlocks`, `freeBlocks`, `fileCount` and
+  `folderCount`; the name and blessed folder stay the wrapper's (the installer gives both the same name);
+- **`HfsRepair` writes nothing**: the scavenge knows HFS only and would repair the wrapper. A dirty HFS+ volume
+  reaches Mac OS still marked in use, which is never marked clean here.
+
+Card 4's three HFS+ installs (8.5, 9.1, 9.2.2), shut down from Special, read `0100`: clean, under wrappers at `8200`.
 
 ## Status
 
@@ -235,8 +245,8 @@ and `HfsRepair` scavenges it. Measured on a copy (2026-12-03): the wrapper's bit
       [bottleneck study](../notes/research/bottlenecks.md)
 - [ ] `hfsck`-level checks (MDB and B-trees) before trusting a repair on a damaged volume
 - [x] The `Mac OS ROM` read from HFS+ volumes, bare, partitioned or wrapped; host tests (2026-12-03)
-- [ ] HFS wrappers at the startup check: recognise one (`drEmbedSigWord` `H+`) and leave it alone, and read the HFS+
-      volume's own `kHFSVolumeUnmountedBit` instead (inventory, System version and repair still see the wrapper)
+- [x] HFS wrappers at the startup check: the HFS+ volume's own state, size and free space; no repair of the wrapper
+      (2026-12-03)
 
 ### Provisioning
 

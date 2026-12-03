@@ -93,8 +93,8 @@ unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nM
 
 // The same file's name, without reading it: what the boot menu shows beside the
 // emulator. Its size, or 0 when the volume has none or cannot be read. With
-// pVersion, also the short version its 'vers' resource states ("1.1.2", what
-// the Finder's Get Info shows), or "" when it states none.
+// pVersion, also the short version its 'vers' 1 resource states ("1.1.2", what
+// the Finder's Get Info shows), else its 'gvrs' 1, or "" when it states none.
 unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize,
                               char *pVersion = 0, size_t nVersionSize = 0);
 
