@@ -15,6 +15,7 @@
 #include "okapia_circle.h"
 #include "okapia_firmware.h"
 #include "card_okapia.h"
+#include "okapia_card.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,19 @@
 // src/common/sheepshaver/main_okapia.cpp
 extern bool MacMemoryAllocate (uint32 nRAMSize);
 extern bool MacROMLoad (const char *pFileName);
+extern bool MacROMLoadFromVolume (const char *pVolume);
+
+// Whether the card holds this file, without saying anything when it does not.
+static bool CardFileExists (const char *pName)
+{
+    FILE *pFile = fopen (CardPath (pName), "rb");
+    if (pFile == 0)
+    {
+        return false;
+    }
+    fclose (pFile);
+    return true;
+}
 
 // kpx_cpu/sheepshaver_glue.cpp — the PowerPC emulator itself. There is no
 // Start680x0() on this engine: the Macintosh is entered by jumping into the
@@ -448,33 +462,11 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         return OkapiaHalt;
     }
 
-    // This engine's own ROM, falling back to the other's keyword: a card holds
-    // both Macintoshes now, and they do not take the same ROM — SheepShaver
-    // runs a real PowerMac one where Basilisk replaces the Toolbox.
-    const char *pROM = PrefsFindString ("romppc");
-    if (pROM == 0 || pROM[0] == '\0')
-    {
-        pROM = PrefsFindString ("rom");
-    }
-#ifdef OKAPIA_HOSTED
-    ProbeLiveGraft ();      // PROBE: the startup volume's own ROM file and the Trampoline's products, at each start
-    if (const char *pLive = getenv ("PROBE_ROMPPC"))
-    {
-        pROM = pLive;
-    }
-#endif
-    if (pROM == 0 || !MacROMLoad (pROM))
-    {
-        return OkapiaHalt;
-    }
-#ifdef OKAPIA_HOSTED
-    ProbeLiveStage ();      // PROBE: the Trampoline's products for a NanoKernel 2 ROM, made or cached
-#endif
-
     // What kernel.cpp does before its own InitAll, in the same order and by the
     // same code: the inventory, the clock raised from it before anything can
     // stamp a date, then the repair — which also names the volume this session
-    // is about, and run-test.sh judges the volume that line names.
+    // is about, and run-test.sh judges the volume that line names. Before the
+    // ROM, because the startup volume may be where the ROM comes from.
     CardInventory ();
     CardRefineClock ();
     if (!CardPrepareVolumes ())
@@ -485,6 +477,50 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     {
         return OkapiaHalt;
     }
+
+    // This engine's own ROM when the card names one that is there; else the
+    // startup volume's "Mac OS ROM", as a New World Mac's firmware would load
+    // it (main_okapia.cpp); else the other engine's keyword. A card holds both
+    // Macintoshes, and they do not take the same ROM — SheepShaver runs a real
+    // PowerMac one where Basilisk replaces the Toolbox.
+#ifdef OKAPIA_HOSTED
+    ProbeLiveGraft ();      // PROBE: the startup volume's own ROM file and the Trampoline's products, at each start
+#endif
+    const char *pROM = PrefsFindString ("romppc");
+#ifdef OKAPIA_HOSTED
+    if (const char *pLive = getenv ("PROBE_ROMPPC"))
+    {
+        pROM = pLive;       // PROBE: a copy on the card, NanoKernel 2 included
+    }
+#endif
+    bool bROM = false;
+    if (pROM != 0 && pROM[0] != '\0' && CardFileExists (pROM))
+    {
+        bROM = MacROMLoad (pROM);
+    }
+    else
+    {
+        if (pROM != 0 && pROM[0] != '\0')
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "romppc %s: not on the card", pROM);
+        }
+        const char *pVolume = CardBootVolume ();
+        bROM = pVolume[0] != '\0' && MacROMLoadFromVolume (pVolume);
+        if (!bROM)
+        {
+            pROM = PrefsFindString ("rom");
+            bROM = pROM != 0 && pROM[0] != '\0' && MacROMLoad (pROM);
+        }
+    }
+    if (!bROM)
+    {
+        CLogger::Get ()->Write (FROM, LogError, "No ROM for the PowerPC Macintosh: name one with romppc, or start "
+                                "a volume installed on a New World Mac (Mac OS 8.5 to 9.0.4)");
+        return OkapiaHalt;
+    }
+#ifdef OKAPIA_HOSTED
+    ProbeLiveStage ();      // PROBE: the Trampoline's products for a NanoKernel 2 ROM, made or cached
+#endif
 
     // The processor the Macintosh is told it has, before InitAll: PatchROM,
     // the nanokernel's data, Gestalt and the Name Registry all read PVR. The

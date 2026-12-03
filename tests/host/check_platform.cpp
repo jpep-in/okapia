@@ -24,6 +24,9 @@
 #include <fcntl.h>
 
 #include "hfs_volume_okapia.h"
+extern "C" {
+#include "hfs.h"
+}
 #include "mac_layout.h"
 #include "mac_ram_okapia.h"
 #include "compositor_okapia.h"
@@ -31,10 +34,6 @@
 #include "sysdeps.h"
 #include "prefs.h"
 #include "rom_chime.h"
-
-extern "C" {
-#include "hfs.h"
-}
 
 // prefs_okapia.cpp. Declared here rather than in a header of its own: it has
 // exactly one caller in the kernel, SavePrefs(), a few lines below it.
@@ -739,6 +738,66 @@ int main (void)
         // Refused, and the volume from before is still there.
         Expect (HfsDescribe (pPath, &Info) && strcmp (Info.Name, "Macintosh HD") == 0,
                 "and a refusal does not destroy the volume that was there");
+
+        // The startup volume's "Mac OS ROM", read the way the PowerPC engine
+        // reads it when the card names no ROM: by type, in the blessed folder.
+        // Stand-in bytes, not a ROM: what is under test is finding and reading
+        // the file, not decoding it.
+        printf ("\nthe startup volume's ROM file\n");
+        static uint8 Rom[70000], Got[80000];
+        memcpy (Rom, "<CHRP-BOOT>", 11);
+        for (unsigned i = 11; i < sizeof Rom; i++)
+        {
+            Rom[i] = (uint8) (i * 7);
+        }
+        char Name[32];
+        Expect (HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+                "a volume with no System Folder has no ROM file");
+
+        hfsvol *pVolume = hfs_mount (pPath, 0, HFS_MODE_RDWR);
+        bool bMade = pVolume != 0 && hfs_mkdir (pVolume, ":System Folder") == 0
+                  && hfs_mkdir (pVolume, ":Elsewhere") == 0;
+        // A 'tbxi' outside the blessed folder must not be taken.
+        hfsfile *pFile = bMade ? hfs_create (pVolume, ":Elsewhere:Mac OS ROM", "tbxi", "chrp") : 0;
+        bMade = pFile != 0 && hfs_write (pFile, "not this one", 12) == 12;
+        if (pFile != 0)
+        {
+            hfs_close (pFile);
+        }
+        hfsdirent Folder;
+        hfsvolent Volume;
+        bMade = bMade && hfs_stat (pVolume, ":System Folder", &Folder) == 0
+             && hfs_vstat (pVolume, &Volume) == 0;
+        Volume.blessed = Folder.cnid;
+        bMade = bMade && hfs_vsetattr (pVolume, &Volume) == 0;
+        if (pVolume != 0)
+        {
+            hfs_umount (pVolume);
+        }
+        Expect (bMade, "a System Folder, blessed, and a 'tbxi' file in another folder");
+        Expect (HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+                "a 'tbxi' outside the blessed folder is not the ROM file");
+
+        pVolume = hfs_mount (pPath, 0, HFS_MODE_RDWR);
+        pFile = pVolume != 0 ? hfs_create (pVolume, ":System Folder:ROM Mac OS", "tbxi", "chrp") : 0;
+        bMade = pFile != 0 && hfs_write (pFile, Rom, sizeof Rom) == sizeof Rom;
+        if (pFile != 0)
+        {
+            hfs_close (pFile);
+        }
+        if (pVolume != 0)
+        {
+            hfs_umount (pVolume);
+        }
+        Expect (bMade, "a 'tbxi' file in the blessed folder, under a localised name");
+
+        memset (Got, 0, sizeof Got);
+        const unsigned long nGot = HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name);
+        Expect (nGot == sizeof Rom && memcmp (Got, Rom, sizeof Rom) == 0,
+                "is found by type and read whole, byte for byte");
+        Expect (strcmp (Name, "ROM Mac OS") == 0, "and named as the volume names it");
+        Expect (HfsReadRomFile (pPath, Got, sizeof Rom - 1, Name, sizeof Name) == 0,
+                "a file larger than the buffer is refused, not cut short");
         unlink (pPath);
     }
 

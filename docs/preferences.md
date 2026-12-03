@@ -38,7 +38,7 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 |---|---|---|
 | `ramsize` | `268435456` | Mac RAM in bytes; 256 MB is the ceiling. On the PowerPC engine a value ≤ 1000 is read as megabytes and the floor is 16 MB. Changing it needs an Okapia restart: the block is allocated before USB |
 | `rom` | `/okapia.rom` | the 68k ROM |
-| `romppc` | *(falls back to `rom`)* | the PowerPC ROM |
+| `romppc` | *(the startup volume's "Mac OS ROM", then `rom`)* | the PowerPC ROM — see [PowerPC engine](topics/engine-powerpc.md#using-it) |
 | `cpuppc` | `7400` | the processor the PowerPC engine reports: `750` (G3) or `7400` (G4). Read at each start of the engine; a change at a Mac restart resets the board |
 | `jitppc` | `false` | the PowerPC translator, experimental: used only by a build with `OKAPIA_JIT_PPC=1` (desktop and Pi kernel); SheepShaver's own `jit` follows it in the PowerPC engine, so the 68k `jit` never turns it on. Read at each start of the engine; a change at a Mac restart resets the board. See [PowerPC engine](topics/engine-powerpc.md#status) |
 | `modelidauto` | `true` | set `modelid` from the System on the boot volume |
