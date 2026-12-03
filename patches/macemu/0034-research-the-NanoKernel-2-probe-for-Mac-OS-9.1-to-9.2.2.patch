@@ -65,6 +65,9 @@ without them):
   probe_imac() (main_okapia.cpp) gives it to every New World ROM file on
   SheepShaver's route; the Power Macintosh ROM file keeps the 9500's,
   and PROBE_IMAC=0 or 1 forces either. Upstream has the 9500 only.
+- Boot device, 2026-12-04: PROBE_BOOTDEV_DISK and _CD answer on the
+  NanoKernel 2 route only. On SheepShaver's they made every disk say it
+  is SCSI (bus 0, ID 4) to anything asking, a disk-driver updater too.
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
@@ -105,7 +108,7 @@ index 581190d..60faadc 100644
  			switch (sel) {
 +#ifdef SHEEPSHAVER
 +				case FOURCC('n','m','r','g'): case FOURCC('d','v','r','f'): case FOURCC('o','f','p','t'): {	// PROBE (boot device, NanoKernel 2 route): what StartLib matches against /chosen's bootpath
-+					static int unit = -2; if (unit == -2) unit = getenv("PROBE_BOOTDEV_CD") ? atoi(getenv("PROBE_BOOTDEV_CD")) : -1;
++					extern uint32 probe_nk2; static int unit = -2; if (unit == -2) unit = probe_nk2 && getenv("PROBE_BOOTDEV_CD") ? atoi(getenv("PROBE_BOOTDEV_CD")) : -1;	// the NanoKernel 2 route only: on SheepShaver's, every disk called itself SCSI ID 4
 +					if (unit < 0 || info == drives.end()) return statusErr;
 +					const uint32 sel = ReadMacInt32(pb + csParam);
 +					if (sel == FOURCC('n','m','r','g')) {
@@ -144,7 +147,7 @@ index 6d8d608..13c693c 100644
  			switch (sel) {
 +#ifdef SHEEPSHAVER
 +				case FOURCC('n','m','r','g'): case FOURCC('d','v','r','f'): case FOURCC('o','f','p','t'): case FOURCC('i','n','t','f'): {	// PROBE (boot device, NanoKernel 2 route): what StartLib matches against /chosen's bootpath
-+					static int unit = -2; if (unit == -2) unit = getenv("PROBE_BOOTDEV_DISK") ? atoi(getenv("PROBE_BOOTDEV_DISK")) : -1;
++					extern uint32 probe_nk2; static int unit = -2; if (unit == -2) unit = probe_nk2 && getenv("PROBE_BOOTDEV_DISK") ? atoi(getenv("PROBE_BOOTDEV_DISK")) : -1;	// the NanoKernel 2 route only: on SheepShaver's, every disk called itself SCSI ID 4
 +					if (unit < 0) { if (sel == FOURCC('i','n','t','f')) { WriteMacInt32(pb + csParam + 4, EMULATOR_ID_4); break; } return statusErr; }
 +					if (info == drives.end()) return statusErr;
 +					if (sel == FOURCC('i','n','t','f')) {
