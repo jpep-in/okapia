@@ -549,11 +549,14 @@ static unsigned long FindResource (hfsfile *pFile, const char *pType)
     return BE32 (Length);       // the fork is now positioned on the data itself
 }
 
-// Open the System file of the blessed folder, resource fork selected, and
-// report its name. The name is localised — "Système" on the volumes staged here
-// — so the file is found by type and creator and never by name. Null when the
-// volume has no blessed folder, no System file in it, or no resource fork.
-static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
+// Open a file of the blessed folder by type (and creator, unless null), on the
+// fork asked for (0 data, 1 resource), and report its name and that fork's
+// length. Names are localised — "Système" on the volumes staged here — so files
+// are found by type and never by name. Null when the volume has no blessed
+// folder, no such file in it, or the fork cannot be selected.
+static hfsfile *OpenBlessedFile (hfsvol *pVolume, const char *pType, const char *pCreator,
+                                 int nFork, char *pName, size_t nNameSize,
+                                 unsigned long *pForkSize)
 {
     hfsvolent Ent;
     if (hfs_vstat (pVolume, &Ent) < 0 || Ent.blessed == 0)
@@ -580,8 +583,8 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
         {
             continue;
         }
-        if (strcmp (DirEnt.u.file.type, "zsys") != 0
-            || strcmp (DirEnt.u.file.creator, "MACS") != 0)
+        if (strcmp (DirEnt.u.file.type, pType) != 0
+            || (pCreator != 0 && strcmp (DirEnt.u.file.creator, pCreator) != 0))
         {
             continue;
         }
@@ -590,9 +593,13 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
         {
             snprintf (pName, nNameSize, "%s", DirEnt.name);
         }
+        if (pForkSize != 0)
+        {
+            *pForkSize = nFork == 0 ? DirEnt.u.file.dsize : DirEnt.u.file.rsize;
+        }
 
         pFile = hfs_open (pVolume, DirEnt.name);
-        if (pFile != 0 && hfs_setfork (pFile, 1) < 0)       // 1 = resource fork
+        if (pFile != 0 && hfs_setfork (pFile, nFork) < 0)
         {
             hfs_close (pFile);
             pFile = 0;
@@ -602,6 +609,50 @@ static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
 
     hfs_closedir (pDir);
     return pFile;
+}
+
+// The System file of the blessed folder, resource fork selected.
+static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
+{
+    return OpenBlessedFile (pVolume, "zsys", "MACS", 1, pName, nNameSize, 0);
+}
+
+unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nMax,
+                              char *pName, size_t nNameSize)
+{
+    if (pName != 0 && nNameSize > 0)
+    {
+        pName[0] = '\0';
+    }
+
+    hfsvol *pVolume = MountReadOnly (pPath);
+    if (pVolume == 0)
+    {
+        return 0;
+    }
+
+    // Type 'tbxi', creator 'chrp' on every file Apple shipped; the creator is
+    // not asked for, since the type alone is what Open Firmware looks for
+    // (its boot-command loads the blessed folder's first 'tbxi').
+    unsigned long nSize = 0, nGot = 0;
+    hfsfile *pFile = OpenBlessedFile (pVolume, "tbxi", 0, 0, pName, nNameSize, &nSize);
+    if (pFile != 0)
+    {
+        if (nSize > 0 && nSize <= nMax)
+        {
+            nGot = (unsigned long) hfs_read (pFile, pBuffer, nSize);
+        }
+        else
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "%s: \"%s\" is %lu bytes, more than the %lu a ROM file can be",
+                                    pPath, pName != 0 ? pName : "tbxi", nSize, nMax);
+        }
+        hfs_close (pFile);
+    }
+
+    hfs_umount (pVolume);
+    // A short read is a damaged volume or file: nothing half-read is handed on.
+    return nGot == nSize ? nGot : 0;
 }
 
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)
