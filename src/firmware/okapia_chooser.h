@@ -89,6 +89,7 @@ struct TChooser
     // With the volume's own file they say which ROM starts it (ChooserRomText).
     char           Rom68k[64];
     char           RomPowerPC[64];
+    bool           bVolumeRomFirst;     // PROBE: the volume's own ROM before romppc (PROBE_LIVE)
 };
 
 // Start, shut down, forget the PRAM and the other pages belong to the window
