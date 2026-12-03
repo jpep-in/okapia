@@ -10,6 +10,8 @@
 #include "okapia_page.h"
 #include "okapia_strings.h"
 
+#include <string.h>
+
 // The screen's own array. Laid out once and then only restated, so that the
 // list keeps pointing at the same rows while the user works.
 static const unsigned MAX_WIDGETS = 24;
@@ -26,7 +28,9 @@ static TPage   s_Page;
 // never does, so its place is the one thing on the screen that never moves.
 static TListItem s_Items[CHOOSER_MAX + 1];
 static char      s_Rows[CHOOSER_MAX][72];
+static char      s_SystemCol[CHOOSER_MAX][32];
 static char      s_Detail[96];
+static char      s_Rom[96];
 
 static const int RowAction = 0;
 
@@ -40,7 +44,7 @@ static int RowOf    (int nVolume) { return nVolume < 0 ? RowAction : nVolume + 1
 // The components the rest of this file needs to reach again.
 static int s_nList     = -1;
 static int s_nDetail   = -1;
-static int s_nMount    = -1;
+static int s_nRom      = -1;
 static int s_nEngine   = -1;
 
 // The two answers the emulator popup offers, in the order TChooserCPU numbers
@@ -53,78 +57,35 @@ static TListItem s_EngineItems[2];
 // other.
 static TListItem s_MountItems[3];
 
-// The two columns of the list, and what each one means. They were tick boxes
-// under the list, which meant reading a row, looking down, and trusting that
-// the boxes still spoke about the row one had just read. In the row they are
-// the row's own answer, and the whole card can be taken in at a glance.
-//
-// Read-only used to be a third one. It is not a tick any more: what a volume is
-// mounted as has three values, one of which sets read-only as a consequence
-// rather than as an answer, and a cell can only be ticked. It went to the popup
-// under the list, beside the emulator's — the same kind of question, asked the
-// same way, about the same selected row.
-enum { ColStartup = 1, ColMounted = 2 };
+// The columns of the list, a table read left to right as Extensions Manager's
+// was: whether the volume is mounted (a verb, the tick that does it), its icon
+// and name, its System, how it is mounted, and whether it starts the Macintosh.
+// Each row answers for itself, so the whole card can be taken in at a glance
+// and set without looking away from the row one is reading.
+enum { ColMounted = 1, ColSystem = 2, ColMountAs = 3, ColStartup = 4 };
 static TListColumn s_Columns[LIST_COLUMNS];
 
-// "Macintosh HD — System 7.1.2" — and what is wrong with it, when something is.
-// The state belongs on the row rather than only under the selection: a card
-// where one volume is in use has to say so without being clicked on.
+// The name, and in its own column the System and the processor it is built
+// for: "7.1.2, 68k". What is wrong with the volume (in use) is said on the line
+// under the list, about the selected row; how it is mounted has its column.
 static void RowText (const TChooser *pChooser, unsigned i)
 {
     const TChooserVolume *p = &pChooser->Volumes[i];
-    char *pOut = s_Rows[i];
-    unsigned n = StrAppend (pOut, sizeof s_Rows[i], 0, p->Name);
+    StrAppend (s_Rows[i], sizeof s_Rows[i], 0, p->Name);
 
-    if (p->System[0] != '\0')
+    char *pOut = s_SystemCol[i];
+    if (p->System[0] == '\0')
     {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " — ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, "System ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, p->System);
-
-        // The processor belongs with the version and not among the dotted
-        // states that follow: it says what this volume *is*, where those say
-        // what is wrong with it. It is also what will one day say which of two
-        // emulators is about to start, so it reads better beside the System
-        // than at the end of a list of complaints.
-        static const TStringId Chip[] =
-            { StrCpu68k, StrCpu68k, StrCpuPowerpc, StrCpuUniversal };
-        if (p->CPU != CPUUnknown)
-        {
-            n = StrAppend (pOut, sizeof s_Rows[i], n, ", ");
-            n = StrAppend (pOut, sizeof s_Rows[i], n, Str (Chip[p->CPU]));
-        }
+        StrAppend (pOut, sizeof s_SystemCol[i], 0, "—");
+        return;
     }
-    else
+    unsigned n = StrAppend (pOut, sizeof s_SystemCol[i], 0, p->System);
+    static const TStringId Chip[] =
+        { StrCpu68k, StrCpu68k, StrCpuPowerpc, StrCpuUniversal };
+    if (p->CPU != CPUUnknown)
     {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " — ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, Str (StrNoSystem));
-    }
-    // Never for a CD-ROM: nothing writes it, so a dirty bit there is something
-    // whoever built the image left behind, and saying "in use" about a volume
-    // that cannot be repaired — the repair writes — is worse than saying
-    // nothing at all.
-    if (!p->bClean && p->Mount != MountCD)
-    {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " · ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, Str (StrVolumeInUse));
-    }
-    // How it is mounted, when that is not the ordinary way. The popup under the
-    // list says it too, but only about the selected row: a card where one
-    // volume is a CD has to say so without being clicked on.
-    if (p->Mount == MountCD)
-    {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " · ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, Str (StrMountCd));
-    }
-    else if (p->Mount == MountHDReadOnly)
-    {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " · ");
-        n = StrAppend (pOut, sizeof s_Rows[i], n, Str (StrReadOnly));
-    }
-    if (!p->bMounted)
-    {
-        n = StrAppend (pOut, sizeof s_Rows[i], n, " · ");
-        StrAppend (pOut, sizeof s_Rows[i], n, Str (StrNotMounted));
+        n = StrAppend (pOut, sizeof s_SystemCol[i], n, ", ");
+        StrAppend (pOut, sizeof s_SystemCol[i], n, Str (Chip[p->CPU]));
     }
 }
 
@@ -155,6 +116,50 @@ static void DetailText (const TChooser *pChooser, int nSel)
     n = StrAppend (s_Detail, sizeof s_Detail, n, " · ");
     StrAppend (s_Detail, sizeof s_Detail, n, p->bClean ? Str (StrVolumeClean)
                                                     : Str (StrVolumeInUse));
+}
+
+// Which ROM the selected volume would start with, in the order the engines
+// take them (kernel_ppc.cpp, main_okapia.cpp): for the PowerPC, `romppc` when the
+// card holds it, then the volume's own "Mac OS ROM", then `rom`; for the 68k,
+// `rom`. Shown beside the emulator because the two answers go together: the
+// emulator decides which ROM, and the ROM is what the Macintosh will be.
+static void RomText (const TChooser *pChooser, int nSel)
+{
+    s_Rom[0] = '\0';
+    if (nSel < 0 || nSel >= (int) pChooser->nCount)
+    {
+        return;
+    }
+    const TChooserVolume *p = &pChooser->Volumes[nSel];
+    const char *pFile = 0;
+    bool bOwn = false;
+    if (p->Engine == CPUPowerPC && pChooser->RomPowerPC[0] != '\0')
+    {
+        pFile = pChooser->RomPowerPC;
+    }
+    else if (p->Engine == CPUPowerPC && p->Rom[0] != '\0')
+    {
+        pFile = p->Rom;
+        bOwn  = true;
+    }
+    else if (pChooser->Rom68k[0] != '\0')
+    {
+        pFile = pChooser->Rom68k;
+    }
+    unsigned n = StrAppend (s_Rom, sizeof s_Rom, 0, Str (StrRomIs));
+    n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
+    if (pFile == 0)
+    {
+        StrAppend (s_Rom, sizeof s_Rom, n, Str (StrRomNone));
+        return;
+    }
+    // A card path is "/name": the slash says nothing on a screen about one card.
+    n = StrAppend (s_Rom, sizeof s_Rom, n, pFile[0] == '/' ? pFile + 1 : pFile);
+    if (bOwn)
+    {
+        n = StrAppend (s_Rom, sizeof s_Rom, n, " ");
+        StrAppend (s_Rom, sizeof s_Rom, n, Str (StrRomOfVolume));
+    }
 }
 
 static TWidget *Add (TWidgetType Type, const TRect &rRect, const char *pText, unsigned nState)
@@ -258,23 +263,16 @@ void ChooserSync (TChooser *pChooser)
             nMounted |= StateDisabled;
         }
         pItem->nCell[ColMounted - 1] = nMounted;
+
+        pItem->pCellText[ColSystem - 1]   = s_SystemCol[i];
+        pItem->nCell[ColSystem - 1]       = StateNormal;
+        pItem->nCellChoice[ColMountAs - 1] = (int) v->Mount;
+        pItem->nCell[ColMountAs - 1]      = StateNormal;
     }
     DetailText (pChooser, nSel);
 
-    if (s_nMount >= 0)
-    {
-        TWidget *pPopup = &s_Widgets[s_nMount];
-        pPopup->nChoice = nSel < 0 ? 0 : (int) pChooser->Volumes[nSel].Mount;
-        // Grey with no selection and never otherwise: unlike the emulator,
-        // there is always something to decide here — every volume is mounted
-        // one of the three ways, including the ones that are not mounted at
-        // all, which is what they would be mounted as.
-        const unsigned nState = nSel < 0 ? StateDisabled : StateNormal;
-        WidgetSetState (pPopup, nState);
-        WidgetSetState (&s_Widgets[s_nMount - 1], nState);
-    }
-
     ChooserSettleEngines (pChooser);
+    RomText (pChooser, nSel);
 
     if (s_nEngine >= 0)
     {
@@ -304,16 +302,6 @@ void ChooserSync (TChooser *pChooser)
 TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell)
 {
     const int nSel = ChooserSelected ();
-
-    if (nIndex == s_nMount && nSel >= 0)
-    {
-        TChooserVolume *v = &pChooser->Volumes[nSel];
-        const int nPick = s_Widgets[s_nMount].nChoice;
-        v->Mount = nPick == (int) MountCD ? MountCD
-                 : (nPick == (int) MountHDReadOnly ? MountHDReadOnly : MountHD);
-        ChooserSync (pChooser);
-        return ChooserNothing;
-    }
 
     if (nIndex == s_nEngine && nSel >= 0)
     {
@@ -350,6 +338,12 @@ TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell)
         // start from something, so choosing this one is all it can mean.
         pChooser->nStartup = nSel;
         p->bMounted = true;
+    }
+    else if (nCell == ColMountAs)
+    {
+        const int nPick = s_Widgets[s_nList].nCellPick;
+        p->Mount = nPick == (int) MountCD ? MountCD
+                 : (nPick == (int) MountHDReadOnly ? MountHDReadOnly : MountHD);
     }
     else if (nCell == ColMounted)
     {
@@ -467,61 +461,45 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
     const TTheme *pTheme = &s_Page.Theme;
     TLayout &Layout = s_Page.Layout;
 
-    // The volume's own line, then the three things one can say about it, both
-    // taken off the bottom so the list gets everything that is left.
-    s_nDetail = (int) s_Page.nCount;
-    Add (WidgetLabel, LayoutRowBottom (&Layout, pTheme->M.nLineHeight, StateNormal),
-         s_Detail, StateNormal);
-    LayoutSectionGapBottom (&Layout);
-
+    // Two lines taken off the bottom, so the list gets everything that is
+    // left: which emulator and ROM start the selected volume, and above it what
+    // the volume is — its file, its size, whether it is in use.
+    //
     // Which emulator starts the selected volume. On the main screen and not
     // behind the settings, for the same reason the information button is: it
     // belongs to the volume one is looking at, and a page reached in two clicks
-    // is a page nobody opens at that moment.
+    // is a page nobody opens at that moment. The ROM beside it changes with it.
     s_EngineItems[0].pText = Str (StrEmulator68k);
     s_EngineItems[1].pText = Str (StrEmulatorPowerpc);
-    // The label first and the popup taking what is left: the answers are long
-    // in every language, and a fixed width for them is a width that one
-    // translation overruns. The wider of the two labels sets both, so the two
-    // popups line up — measured per language rather than chosen, because which
-    // of "Emulator" and "Mount as" is the longer is not the same question in
-    // English and in French.
-    const unsigned nWidthEngine = GfxTextWidth (pTheme->pBodyFont, Str (StrEmulator));
-    const unsigned nWidthMount  = GfxTextWidth (pTheme->pBodyFont, Str (StrMountAs));
-    const unsigned nLabel = nWidthEngine > nWidthMount ? nWidthEngine : nWidthMount;
     {
+        unsigned nPopup = 0;
+        for (const TListItem &Item : s_EngineItems)
+        {
+            const unsigned nText = GfxTextWidth (pTheme->pBodyFont, Item.pText);
+            nPopup = nText > nPopup ? nText : nPopup;
+        }
+        // Its padding on both sides and the triangle's square at the right.
+        nPopup += 2 * pTheme->M.nButtonPadX + pTheme->M.nButtonHeight;
+
         TRow Band;
         RowBegin (&Band, pTheme,
                   LayoutRowBottom (&Layout, pTheme->M.nButtonHeight, StateFocused));
-        Add (WidgetLabel, RowNext (&Band, nLabel, StateNormal),
+        Add (WidgetLabel, RowNext (&Band, GfxTextWidth (pTheme->pBodyFont, Str (StrEmulator)),
+                                   StateNormal),
              Str (StrEmulator), StateNormal);
         s_nEngine = (int) s_Page.nCount;
-        TWidget *pPopup = PageAdd (&s_Page, WidgetPopup, RowRest (&Band, StateFocused),
+        TWidget *pPopup = PageAdd (&s_Page, WidgetPopup, RowNext (&Band, nPopup, StateFocused),
                                    0, StateNormal);
         pPopup->pItems = s_EngineItems;
         pPopup->nItems = 2;
+        s_nRom = (int) s_Page.nCount;
+        Add (WidgetLabel, RowRest (&Band, StateNormal), s_Rom, StateNormal);
     }
     LayoutRowGapBottom (&Layout);
 
-    // And how it is handed to the Macintosh. The same question asked the same
-    // way, about the same selected volume, so it belongs beside the emulator's
-    // and not in a column: its three answers are the whole vocabulary the
-    // preferences have for one volume, and no tick box holds three.
-    s_MountItems[MountHD].pText         = Str (StrMountHd);
-    s_MountItems[MountHDReadOnly].pText = Str (StrMountHdReadOnly);
-    s_MountItems[MountCD].pText         = Str (StrMountCd);
-    {
-        TRow Band;
-        RowBegin (&Band, pTheme,
-                  LayoutRowBottom (&Layout, pTheme->M.nButtonHeight, StateFocused));
-        Add (WidgetLabel, RowNext (&Band, nLabel, StateNormal),
-             Str (StrMountAs), StateNormal);
-        s_nMount = (int) s_Page.nCount;
-        TWidget *pPopup = PageAdd (&s_Page, WidgetPopup, RowRest (&Band, StateFocused),
-                                   0, StateNormal);
-        pPopup->pItems = s_MountItems;
-        pPopup->nItems = 3;
-    }
+    s_nDetail = (int) s_Page.nCount;
+    Add (WidgetLabel, LayoutRowBottom (&Layout, pTheme->M.nLineHeight, StateNormal),
+         s_Detail, StateNormal);
     LayoutSectionGapBottom (&Layout);
 
     // And the list takes what is left, which is the point of claiming both ends
@@ -540,10 +518,44 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
         pItem->nState  = StateNormal;
         pItem->bAction = false;
     }
-    s_Columns[ColStartup - 1].pHeader = Str (StrStartupDisk);
-    s_Columns[ColStartup - 1].bRadio  = true;
-    s_Columns[ColMounted - 1].pHeader = Str (StrMounted);
-    s_Columns[ColMounted - 1].bRadio  = false;
+    // How it is mounted: a pop-up in each row, its answers short enough for a
+    // table at 640 pixels ("Read-only" where the pop-up under the list used to
+    // say "Hard disk, read-only").
+    s_MountItems[MountHD].pText         = Str (StrMountHd);
+    s_MountItems[MountHDReadOnly].pText = Str (StrReadOnly);
+    s_MountItems[MountCD].pText         = Str (StrMountCd);
+    unsigned nMountWidth = 0;
+    for (const TListItem &Item : s_MountItems)
+    {
+        const unsigned nText = GfxTextWidth (pTheme->pBodyFont, Item.pText);
+        nMountWidth = nText > nMountWidth ? nText : nMountWidth;
+    }
+    nMountWidth += 2 * pTheme->M.nButtonPadX + pTheme->M.nButtonHeight;
+    // The System column as wide as its longest line on this card.
+    unsigned nSystemWidth = 0;
+    for (unsigned i = 0; i < pChooser->nCount && i < CHOOSER_MAX; i++)
+    {
+        RowText (pChooser, i);
+        const unsigned nText = GfxTextWidth (pTheme->pBodyFont, s_SystemCol[i]);
+        nSystemWidth = nText > nSystemWidth ? nText : nSystemWidth;
+    }
+
+    s_Columns[ColMounted - 1] = TListColumn ();
+    s_Columns[ColMounted - 1].pHeader  = Str (StrMountVerb);
+    s_Columns[ColMounted - 1].bLeading = true;
+    s_Columns[ColSystem - 1] = TListColumn ();
+    s_Columns[ColSystem - 1].pHeader   = Str (StrTabSystem);
+    s_Columns[ColSystem - 1].Kind      = ListCellText;
+    s_Columns[ColSystem - 1].nWidth    = nSystemWidth;
+    s_Columns[ColMountAs - 1] = TListColumn ();
+    s_Columns[ColMountAs - 1].pHeader  = Str (StrMountAs);
+    s_Columns[ColMountAs - 1].Kind     = ListCellPopup;
+    s_Columns[ColMountAs - 1].nWidth   = nMountWidth;
+    s_Columns[ColMountAs - 1].pChoices = s_MountItems;
+    s_Columns[ColMountAs - 1].nChoices = 3;
+    s_Columns[ColStartup - 1] = TListColumn ();
+    s_Columns[ColStartup - 1].pHeader  = Str (StrStartupShort);
+    s_Columns[ColStartup - 1].bRadio   = true;
 
     s_nList = (int) s_Page.nCount;
     TWidget *pList = Add (WidgetList, LayoutRow (&Layout, LayoutRoom (&Layout)

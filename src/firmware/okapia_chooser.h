@@ -71,6 +71,7 @@ struct TChooserVolume
     bool bMounted;                      // listed in the preferences at all
     unsigned long nFreeKB;
     unsigned long nTotalKB;             // what a read-only volume is asked for
+    char Rom[32];                       // its own "Mac OS ROM" (type tbxi), by name; "" for none
 };
 
 struct TChooser
@@ -83,6 +84,10 @@ struct TChooser
     // the screen can say that starting the other one means going round through
     // the loader, and so a test can drive both without being rebuilt.
     TChooserCPU    Built;
+    // The card's ROMs, `rom` and `romppc`, when the file is there; "" otherwise.
+    // With the volume's own file they say which ROM starts it (ChooserRomText).
+    char           Rom68k[64];
+    char           RomPowerPC[64];
 };
 
 // Start, shut down, forget the PRAM and the other pages belong to the window

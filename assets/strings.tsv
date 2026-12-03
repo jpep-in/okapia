@@ -100,8 +100,11 @@ free_on_card	free on the card	libres sur la carte
 card_full	Not enough room on the card	Pas assez de place sur la carte
 mount_as	Mount as	Monter comme
 mount_hd	Hard disk	Disque dur
-mount_hd_read_only	Hard disk, read-only	Disque dur, lecture seule
 mount_cd	CD-ROM	CD-ROM
+mount_verb	Mount	Monter
+rom_is	ROM:	ROM :
+rom_of_volume	on this volume	du volume
+rom_none	none	aucune
 no_system	No system	Aucun système
 cpu_68k	68k	68k
 cpu_powerpc	PowerPC	PowerPC
@@ -157,8 +160,7 @@ repair_title	Repair the volume?	Réparer le volume ?
 repair_body	This volume was not unmounted properly. Okapia can repair it before starting, which takes a few seconds and does not touch your files.	Ce volume n’a pas été démonté proprement. Okapia peut le réparer avant de démarrer, ce qui prend quelques secondes et ne touche pas à vos fichiers.
 repair_now	Repair	Réparer
 repair_skip	Start without repairing	Démarrer sans réparer
-startup_disk	Startup disk	Disque de démarrage
-mounted	Mounted	Monté
+startup_short	Startup	Démarrage
 volume_in_use	in use	en cours d’utilisation
 volume_clean	ready	prête
 mb_free	MB free	Mo libres

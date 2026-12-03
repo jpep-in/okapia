@@ -46,20 +46,31 @@ enum TWidgetType
     WidgetGroup
 };
 
-// The columns a list may carry beyond its name, and how many there can be. Two
-// is what the chooser needs — startup and mounted — because a cell can only be
-// ticked, and *how* a volume is mounted is a choice of three (hard disk, hard
-// disk read-only, CD-ROM) that a tick box cannot hold. That one went to a popup
-// under the list rather than becoming a cell type: a menu opening over a list
-// that scrolls is a different component, and a list of columns is a table,
-// which is another one again. When a third column is wanted, that is the
-// conversation to have rather than raising this number.
-static const unsigned LIST_COLUMNS = 2;
+// The columns a list may carry beside its name, and how many there can be. The
+// chooser is the table that needs the most: mounted, System, mounted as, startup.
+// A column is a mark (a tick box, or a radio button of one set), a line of text,
+// or a pop-up of answers; it stands after the name, or before the icon when it
+// leads (all leading columns come first in the array). A pop-up in a row is a
+// pop-up like any other, drawn by the theme: clicking it opens the screen's
+// menu over the cell, and the answer comes back as the list's nCellPick.
+static const unsigned LIST_COLUMNS = 4;
+
+enum TListCellKind
+{
+    ListCellMark,                       // a tick box, or a radio button (bRadio)
+    ListCellText,                       // the row's pCellText for this column
+    ListCellPopup                       // the row's nCellChoice among pChoices
+};
 
 struct TListColumn
 {
-    const char *pHeader;
-    bool        bRadio;                 // one of a set; otherwise a tick box
+    const char        *pHeader;
+    bool               bRadio;          // a mark: one of a set; otherwise a tick box
+    TListCellKind      Kind = ListCellMark; // zero is a mark, as every list had before
+    bool               bLeading = false; // before the icon and name rather than after
+    unsigned           nWidth = 0;      // text and pop-up: the content's width
+    const struct TListItem *pChoices = nullptr; // a pop-up's answers
+    unsigned           nChoices = 0;
 };
 
 // What a list holds. Rows are not components of their own: a list that scrolls
@@ -75,6 +86,9 @@ struct TListItem
     // that cannot be operated on this row says so by going grey, which is what
     // the three tick boxes under the list used to do from a distance.
     unsigned           nCell[LIST_COLUMNS];
+    // A text column's words and a pop-up column's answer, per row.
+    const char        *pCellText[LIST_COLUMNS] = {};
+    int                nCellChoice[LIST_COLUMNS] = {};
     // A row that is a command rather than a subject: "New volume…" among the
     // volumes. It has no answers, so it draws no marks and the keyboard cannot
     // walk into a column on it, and it activates on a single click where an
@@ -118,6 +132,9 @@ struct TWidget
     // controls under the chooser's list used to provide by being components of
     // their own.
     unsigned            nCell;
+    // The answer a pop-up cell's menu gave, read by the screen above when the
+    // list reports that cell operated: the rows are its data, not the list's.
+    int                 nCellPick;
 
     // A field's own storage. A field without it is read-only, which is what
     // every other control is.
@@ -176,6 +193,11 @@ int      WidgetListItemAt (const TWidget *pWidget, const TTheme *pTheme, int nX,
 // answers a column even for a point in the heading, so a caller that wants a
 // row must ask WidgetListItemAt as well.
 unsigned WidgetListColumnAt (const TWidget *pWidget, const TTheme *pTheme, int nX);
+
+// Where a cell is drawn: a mark's square, or a text or pop-up cell's box. Empty
+// for column 0 or an item out of view. The screen opens a pop-up cell's menu here.
+TRect    WidgetListCellRect (const TWidget *pWidget, const TTheme *pTheme, int nItem,
+                             unsigned nColumn);
 
 
 // The scroller inside the frame, or an empty rectangle when everything fits.

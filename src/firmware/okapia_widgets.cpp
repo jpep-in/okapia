@@ -30,6 +30,7 @@ void WidgetClear (TWidget *pWidget)
     pWidget->pColumns  = 0;
     pWidget->nColumns  = 0;
     pWidget->nCell     = 0;
+    pWidget->nCellPick = -1;
     pWidget->bSecret   = false;
 }
 
@@ -127,16 +128,22 @@ static unsigned ColumnWidth (const TTheme *pTheme, const TListColumn *pColumn)
 {
     const unsigned nText = pColumn->pHeader != 0
                          ? GfxTextWidth (pTheme->pBodyFont, pColumn->pHeader) : 0;
-    const unsigned nWide = nText > pTheme->M.nCheckSize ? nText : pTheme->M.nCheckSize;
+    const unsigned nBody = pColumn->Kind == ListCellMark ? pTheme->M.nCheckSize
+                                                         : pColumn->nWidth;
+    const unsigned nWide = nText > nBody ? nText : nBody;
     return nWide + 2 * pTheme->M.nGap;
 }
 
-static unsigned ColumnsWidth (const TWidget *pWidget, const TTheme *pTheme)
+// The columns after the name, or the ones before the icon.
+static unsigned ColumnsWidth (const TWidget *pWidget, const TTheme *pTheme, bool bLeading)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < pWidget->nColumns; i++)
     {
-        n += ColumnWidth (pTheme, &pWidget->pColumns[i]);
+        if (pWidget->pColumns[i].bLeading == bLeading)
+        {
+            n += ColumnWidth (pTheme, &pWidget->pColumns[i]);
+        }
     }
     return n;
 }
@@ -202,23 +209,30 @@ static TRect ListRows (const TWidget *pWidget, const TTheme *pTheme)
     return Inner;
 }
 
-// The left edge of column nColumn (1-based), inside the row band.
+// The left edge of column nColumn (1-based), inside the row band: the leading
+// ones from the left edge, the others packed against the right.
 static int ColumnLeft (const TWidget *pWidget, const TTheme *pTheme, unsigned nColumn)
 {
     const TRect Rows = ListRows (pWidget, pTheme);
-    int nX = Rows.nX + (int) Rows.nWidth - (int) ColumnsWidth (pWidget, pTheme);
+    const bool bLeading = pWidget->pColumns[nColumn - 1].bLeading;
+    int nX = bLeading ? Rows.nX
+                      : Rows.nX + (int) Rows.nWidth - (int) ColumnsWidth (pWidget, pTheme, false);
     for (unsigned i = 0; i + 1 < nColumn; i++)
     {
-        nX += (int) ColumnWidth (pTheme, &pWidget->pColumns[i]);
+        if (pWidget->pColumns[i].bLeading == bLeading)
+        {
+            nX += (int) ColumnWidth (pTheme, &pWidget->pColumns[i]);
+        }
     }
     return nX;
 }
 
 unsigned WidgetListColumnAt (const TWidget *pWidget, const TTheme *pTheme, int nX)
 {
-    for (unsigned i = pWidget->nColumns; i >= 1; i--)
+    for (unsigned i = 1; i <= pWidget->nColumns; i++)
     {
-        if (nX >= ColumnLeft (pWidget, pTheme, i))
+        const int nLeft = ColumnLeft (pWidget, pTheme, i);
+        if (nX >= nLeft && nX < nLeft + (int) ColumnWidth (pTheme, &pWidget->pColumns[i - 1]))
         {
             return i;
         }
@@ -238,10 +252,36 @@ static TRect WidgetListCell (const TWidget *pWidget, const TTheme *pTheme, int n
     const TRect Rows = ListRows (pWidget, pTheme);
     const unsigned nRow = RowHeight (pWidget, pTheme);
     const int nY = Rows.nY + (int) ((unsigned) nItem - pWidget->nTop) * (int) nRow;
-    const unsigned nWide = ColumnWidth (pTheme, &pWidget->pColumns[nColumn - 1]);
+    const TListColumn *pColumn = &pWidget->pColumns[nColumn - 1];
+    const unsigned nWide = ColumnWidth (pTheme, pColumn);
+    const int nLeft = ColumnLeft (pWidget, pTheme, nColumn);
+    if (pColumn->Kind != ListCellMark)
+    {
+        // A pop-up as tall as a button when the row allows it, and a line of
+        // text on the row's middle.
+        unsigned nHigh = pColumn->Kind == ListCellPopup ? pTheme->M.nButtonHeight
+                                                        : pTheme->M.nLineHeight;
+        if (nHigh + 2 > nRow)
+        {
+            nHigh = nRow > 2 ? nRow - 2 : nRow;
+        }
+        return Rect (nLeft + (int) pTheme->M.nGap, nY + ((int) nRow - (int) nHigh) / 2,
+                     nWide - 2 * pTheme->M.nGap, nHigh);
+    }
     const unsigned nSize = pTheme->M.nCheckSize;
-    return Rect (ColumnLeft (pWidget, pTheme, nColumn) + (int) (nWide - nSize) / 2,
+    return Rect (nLeft + (int) (nWide - nSize) / 2,
                  nY + ((int) nRow - (int) nSize) / 2, nSize, nSize);
+}
+
+TRect WidgetListCellRect (const TWidget *pWidget, const TTheme *pTheme, int nItem,
+                          unsigned nColumn)
+{
+    if (nItem < (int) pWidget->nTop
+        || nItem >= (int) (pWidget->nTop + WidgetListVisible (pWidget, pTheme)))
+    {
+        return Rect (0, 0, 0, 0);
+    }
+    return WidgetListCell (pWidget, pTheme, nItem, nColumn);
 }
 
 int WidgetListItemAt (const TWidget *pWidget, const TTheme *pTheme, int nX, int nY)
@@ -323,6 +363,10 @@ static void DrawList (TSurface *pSurface, const TTheme *pTheme, const TWidget *p
         pTheme->DrawListRow (pSurface, Row, pItem->nState, pTheme);
 
         int nInk = Row.nX + (int) pTheme->M.nGap;
+        if (pWidget->nColumns != 0)
+        {
+            nInk += (int) ColumnsWidth (pWidget, pTheme, true);
+        }
         if (pItem->pIcon != 0)
         {
             const int nIconY = Row.nY + ((int) Row.nHeight
@@ -342,18 +386,46 @@ static void DrawList (TSurface *pSurface, const TTheme *pTheme, const TWidget *p
         // An action row answers none of the columns, so it draws none of their
         // marks — a greyed tick box there would say it has an answer it is not
         // allowed to give, which is not what is true of it.
+        if (pWidget->nColumns != 0)
+        {
+            const unsigned nTrailing = ColumnsWidth (pWidget, pTheme, false);
+            if (nTrailing != 0)
+            {
+                nRight = Row.nX + (int) Row.nWidth - (int) nTrailing - (int) pTheme->M.nGap;
+            }
+        }
         if (pWidget->nColumns != 0 && !pItem->bAction)
         {
-            nRight = ColumnLeft (pWidget, pTheme, 1) - (int) pTheme->M.nGap;
             for (unsigned c = 1; c <= pWidget->nColumns; c++)
             {
+                const TListColumn *pColumn = &pWidget->pColumns[c - 1];
                 const TRect Cell = WidgetListCell (pWidget, pTheme, (int) nIndex, c);
                 unsigned nCellState = pItem->nCell[c - 1];
                 if ((pWidget->nState & StateFocused) && pWidget->nCell == c && bChosen)
                 {
                     nCellState |= StateFocused;
                 }
-                if (pWidget->pColumns[c - 1].bRadio)
+                if (pColumn->Kind == ListCellText)
+                {
+                    if (pItem->pCellText[c - 1] != 0)
+                    {
+                        GfxTextBox (pSurface, pTheme->pBodyFont,
+                                    Rect (Cell.nX, Row.nY, Cell.nWidth, Row.nHeight),
+                                    pItem->pCellText[c - 1],
+                                    (nCellState & StateDisabled) ? ColorDim : ColorBlack,
+                                    TextAlignLeft);
+                    }
+                }
+                else if (pColumn->Kind == ListCellPopup)
+                {
+                    const int nPick = pItem->nCellChoice[c - 1];
+                    pTheme->DrawPopup (pSurface, Cell,
+                                       pColumn->pChoices != 0 && nPick >= 0
+                                       && (unsigned) nPick < pColumn->nChoices
+                                           ? pColumn->pChoices[nPick].pText : "",
+                                       nCellState, pTheme);
+                }
+                else if (pColumn->bRadio)
                 {
                     pTheme->DrawRadio (pSurface, Cell, "", nCellState, pTheme);
                 }
