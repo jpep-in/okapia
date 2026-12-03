@@ -24,6 +24,7 @@
 #include <fcntl.h>
 
 #include "hfs_volume_okapia.h"
+#include "hfsplus_image.h"
 extern "C" {
 #include "hfs.h"
 }
@@ -537,6 +538,289 @@ static void CheckRomChime (void)
     free (pOut);
 }
 
+/*
+ *  The ROM file on an HFS+ volume
+ *
+ *  What the Mac OS 8.5 installer writes by default, and what libhfs cannot
+ *  read: the reader in hfs_volume_okapia.cpp parses the catalog by hand, so it
+ *  is checked here against volumes built to TN1150 (hfsplus_image.cpp) in every
+ *  shape it has to read, and against damaged ones it has to refuse without a
+ *  fault. Stand-in bytes, not a ROM, as for the HFS reader above.
+ */
+static bool WriteImage (const char *pPath, const std::vector<uint8_t> &Image)
+{
+    FILE *pFile = fopen (pPath, "wb");
+    const bool bOK = pFile != 0 && fwrite (Image.data (), 1, Image.size (), pFile) == Image.size ();
+    if (pFile != 0)
+    {
+        fclose (pFile);
+    }
+    return bOK;
+}
+
+static void PutBE16 (uint8_t *p, unsigned v) { p[0] = (uint8_t) (v >> 8); p[1] = (uint8_t) v; }
+static void PutBE32 (uint8_t *p, unsigned long v) { PutBE16 (p, (unsigned) (v >> 16)); PutBE16 (p + 2, (unsigned) v); }
+static unsigned GetBE16 (const uint8_t *p) { return (unsigned) p[0] << 8 | p[1]; }
+static unsigned long GetBE32 (const uint8_t *p) { return (unsigned long) GetBE16 (p) << 16 | GetBE16 (p + 2); }
+
+// A driver descriptor and a two-entry Apple partition map, the volume in the
+// second entry at block 64: the layout of a CD or a partitioned disk.
+static std::vector<uint8_t> InPartitionMap (const std::vector<uint8_t> &Volume)
+{
+    std::vector<uint8_t> Image (64 * 512, 0);
+    PutBE16 (&Image[0], 0x4552);                    // 'ER'
+    PutBE16 (&Image[2], 512);
+    const struct { unsigned long nStart, nCount; const char *pName, *pType; } Map[] =
+    {
+        { 1,  63,                   "Apple",     "Apple_partition_map" },
+        { 64, Volume.size () / 512, "Okapia HD", "Apple_HFS" }
+    };
+    for (unsigned i = 0; i < 2; i++)
+    {
+        uint8_t *p = &Image[512 * (i + 1)];
+        PutBE16 (p, 0x504D);                        // 'PM'
+        PutBE32 (p + 4, 2);
+        PutBE32 (p + 8, Map[i].nStart);
+        PutBE32 (p + 12, Map[i].nCount);
+        strcpy ((char *) p + 16, Map[i].pName);
+        strcpy ((char *) p + 48, Map[i].pType);
+    }
+    Image.insert (Image.end (), Volume.begin (), Volume.end ());
+    return Image;
+}
+
+// An HFS wrapper as the Mac OS installer leaves one: a real HFS volume, made
+// and blessed by libhfs, whose System Folder holds a stub System and no ROM
+// file, the HFS+ volume embedded in its upper half and announced in the MDB.
+static bool MakeWrapped (const char *pPath, const std::vector<uint8_t> &Volume)
+{
+    const unsigned long nBytes = 8UL * 1024 * 1024;
+    unlink (pPath);
+    int nFD = open (pPath, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (nFD < 0 || ftruncate (nFD, (off_t) nBytes) != 0)
+    {
+        return false;
+    }
+    close (nFD);
+    if (hfs_format (pPath, 0, 0, "Mac HD", 0, 0) != 0)
+    {
+        return false;
+    }
+
+    hfsvol *pVolume = hfs_mount (pPath, 0, HFS_MODE_RDWR);
+    bool bOK = pVolume != 0 && hfs_mkdir (pVolume, ":System Folder") == 0;
+    hfsfile *pFile = bOK ? hfs_create (pVolume, ":System Folder:System", "zsys", "MACS") : 0;
+    bOK = pFile != 0 && hfs_write (pFile, "stub", 4) == 4;
+    if (pFile != 0)
+    {
+        hfs_close (pFile);
+    }
+    hfsdirent Folder;
+    hfsvolent Ent;
+    bOK = bOK && hfs_stat (pVolume, ":System Folder", &Folder) == 0 && hfs_vstat (pVolume, &Ent) == 0;
+    Ent.blessed = Folder.cnid;
+    bOK = bOK && hfs_vsetattr (pVolume, &Ent) == 0;
+    if (pVolume != 0)
+    {
+        hfs_umount (pVolume);
+    }
+    if (!bOK)
+    {
+        return false;
+    }
+
+    nFD = open (pPath, O_RDWR);
+    uint8_t Mdb[512];
+    bOK = nFD >= 0 && pread (nFD, Mdb, sizeof Mdb, 1024) == (ssize_t) sizeof Mdb;
+    const unsigned long nAlBlkSiz = GetBE32 (Mdb + 0x14);
+    const unsigned      nAlBlSt   = GetBE16 (Mdb + 0x1C);
+    const unsigned      nBlocks   = GetBE16 (Mdb + 0x12);
+    const unsigned      nStart    = nBlocks / 2;
+    const unsigned      nCount    = (unsigned) ((Volume.size () + nAlBlkSiz - 1) / nAlBlkSiz);
+    bOK = bOK && nStart + nCount <= nBlocks;
+    const off_t nWhere = (off_t) nAlBlSt * 512 + (off_t) nStart * nAlBlkSiz;
+    bOK = bOK && pwrite (nFD, Volume.data (), Volume.size (), nWhere) == (ssize_t) Volume.size ();
+    PutBE16 (Mdb + 0x7C, 0x482B);                   // drEmbedSigWord
+    PutBE16 (Mdb + 0x7E, nStart);                   // drEmbedExtent
+    PutBE16 (Mdb + 0x80, nCount);
+    bOK = bOK && pwrite (nFD, Mdb, sizeof Mdb, 1024) == (ssize_t) sizeof Mdb;
+    if (nFD >= 0)
+    {
+        close (nFD);
+    }
+    return bOK;
+}
+
+static void CheckHfsPlusRom (void)
+{
+    printf ("\nthe startup volume's ROM file, on HFS+\n");
+    const char *pPath = "/tmp/okapia-check-hfsplus.image";
+
+    static uint8_t Rom[70000], Got[80000];
+    memcpy (Rom, "<CHRP-BOOT>", 11);
+    for (unsigned i = 11; i < sizeof Rom; i++)
+    {
+        Rom[i] = (uint8_t) (i * 13 + (i >> 9));
+    }
+    static const uint8_t Decoy[] = "not this one";
+    static const uint8_t Stub[] = "a file";
+
+    // The System Folder is 16; a folder before it (10) and one after it (40)
+    // each hold a 'tbxi' that is not the ROM file. File ids fall between, so
+    // their thread records sort among the folders' children.
+    enum { kSystemFolder = 16, kRomID = 22 };
+    std::vector<THfsPlusEntry> Entries =
+    {
+        { 10, 2, "Elsewhere", true, 0, 0, 0, 0 },
+        { 30, 10, "Mac OS ROM", false, "tbxi", Decoy, sizeof Decoy, 1 },
+        { kSystemFolder, 2, "System Folder", true, 0, 0, 0, 0 },
+        { 18, kSystemFolder, "Extensions", true, 0, 0, 0, 0 },
+        { 20, kSystemFolder, "Finder", false, "FNDR", Stub, sizeof Stub, 1 },
+        { 21, kSystemFolder, "System", false, "zsys", Stub, sizeof Stub, 1 },
+        { kRomID, kSystemFolder, "Mac OS ROM", false, "tbxi", Rom, sizeof Rom, 1 },
+        { 40, 2, "Later", true, 0, 0, 0, 0 },
+        { 41, 40, "Mac OS ROM", false, "tbxi", Decoy, sizeof Decoy, 1 },
+    };
+    THfsPlusSpec Spec = { 4096, 4096, true, kSystemFolder, 1, false, Entries.data (), (unsigned) Entries.size () };
+    THfsPlusLayout Layout;
+    const std::vector<uint8_t> Plain = MakeHfsPlus (Spec, &Layout);
+
+    char Name[32];
+    auto ReadsRom = [&] (const char *pWant)
+    {
+        memset (Got, 0, sizeof Got);
+        Name[0] = 'x';
+        return HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == sizeof Rom
+            && memcmp (Got, Rom, sizeof Rom) == 0 && strcmp (Name, pWant) == 0;
+    };
+    auto NamesRom = [&] (const char *pWant)
+    {
+        Name[0] = 'x';
+        return HfsRomFileName (pPath, Name, sizeof Name) == sizeof Rom && strcmp (Name, pWant) == 0;
+    };
+
+    Expect (WriteImage (pPath, Plain) && ReadsRom ("Mac OS ROM"),
+            "a bare HFS+ volume: the blessed folder's 'tbxi', read whole, byte for byte");
+    Expect (NamesRom ("Mac OS ROM"), "and named, with its size, without reading it");
+    Expect (HfsReadRomFile (pPath, Got, sizeof Rom - 1, Name, sizeof Name) == 0,
+            "a file larger than the buffer is refused, not cut short");
+
+    Expect (WriteImage (pPath, InPartitionMap (Plain)) && ReadsRom ("Mac OS ROM"),
+            "the same volume in an Apple partition map");
+
+    Expect (MakeWrapped (pPath, Plain), "an HFS wrapper, blessed, with a stub System and no ROM file");
+    THfsVolumeInfo Info;
+    Expect (HfsDescribe (pPath, &Info) && Info.Blessed != 0, "which libhfs mounts, as the wrapper it is");
+    Expect (ReadsRom ("Mac OS ROM") && NamesRom ("Mac OS ROM"),
+            "and the ROM file is found in the HFS+ volume behind it");
+    {
+        const bool bMade = MakeWrapped ("/tmp/okapia-check-hfsplus-w.image", Plain);
+        FILE *pFile = fopen ("/tmp/okapia-check-hfsplus-w.image", "rb");
+        std::vector<uint8_t> Wrapper (8UL * 1024 * 1024);
+        const bool bRead = pFile != 0 && fread (Wrapper.data (), 1, Wrapper.size (), pFile) == Wrapper.size ();
+        if (pFile != 0)
+        {
+            fclose (pFile);
+        }
+        unlink ("/tmp/okapia-check-hfsplus-w.image");
+        Expect (bMade && bRead && WriteImage (pPath, InPartitionMap (Wrapper)) && ReadsRom ("Mac OS ROM"),
+                "a wrapper in a partition map, as on a CD");
+    }
+
+    // A catalog deep enough for index levels, cut in twelve extents; the ROM
+    // file in twenty, so both need the extents overflow file; the ROM file's
+    // name decomposed, as HFS+ stores an accent, and last of sixty.
+    std::vector<THfsPlusEntry> Deep = Entries;
+    Deep[6].pName   = "Zz ROM Mac OS e\xcc\x81";    // "é" as 'e' + U+0301
+    Deep[6].nPieces = 20;
+    static char Names[60][8];
+    for (unsigned i = 0; i < 60; i++)
+    {
+        snprintf (Names[i], sizeof Names[i], "File %02u", i);
+        Deep.push_back ({ 100 + i, kSystemFolder, Names[i], false, "TEXT", Stub, sizeof Stub, 1 });
+    }
+    Spec = { 512, 512, true, kSystemFolder, 12, false, Deep.data (), (unsigned) Deep.size () };
+    const std::vector<uint8_t> Deep512 = MakeHfsPlus (Spec, &Layout);
+    Expect (Layout.nCatalogDepth >= 3 && Layout.nOverflowRecords >= 3,
+            "(a catalog three levels deep, and overflow records for both forks)");
+    Expect (WriteImage (pPath, Deep512) && ReadsRom ("Zz ROM Mac OS e"),
+            "is read through index nodes, leaf links and overflow extents; the accent dropped");
+
+    // A B-tree whose index keys are all maxKeyLength long: the pointer is
+    // where the header says, not after the key.
+    Spec = { 512, 4096, false, kSystemFolder, 12, false, Deep.data (), (unsigned) Deep.size () };
+    Expect (WriteImage (pPath, MakeHfsPlus (Spec, &Layout)) && Layout.nCatalogDepth >= 2
+            && ReadsRom ("Zz ROM Mac OS e"), "and through fixed-length index keys");
+
+    // What must give nothing, and nothing half-read.
+    Spec = { 512, 512, true, kSystemFolder, 1, true, Deep.data (), (unsigned) Deep.size () };
+    Expect (WriteImage (pPath, MakeHfsPlus (Spec, &Layout))
+            && HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+            "a file whose overflow extents are missing is refused, not read in part");
+
+    std::vector<THfsPlusEntry> Without (Entries);
+    Without.erase (Without.begin () + 6);
+    Spec = { 4096, 4096, true, kSystemFolder, 1, false, Without.data (), (unsigned) Without.size () };
+    Expect (WriteImage (pPath, MakeHfsPlus (Spec, 0))
+            && HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0
+            && HfsRomFileName (pPath, Name, sizeof Name) == 0 && Name[0] == '\0',
+            "a blessed folder with no 'tbxi': none, though other folders have one");
+
+    Spec = { 4096, 4096, true, 0, 1, false, Entries.data (), (unsigned) Entries.size () };
+    Expect (WriteImage (pPath, MakeHfsPlus (Spec, 0))
+            && HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+            "a volume with no blessed folder has no ROM file");
+
+    Spec = { 512, 512, true, kSystemFolder, 12, false, Deep.data (), (unsigned) Deep.size () };
+    MakeHfsPlus (Spec, &Layout);
+    std::vector<uint8_t> Damaged = Deep512;
+    PutBE16 (&Damaged[Layout.nCatalogRoot + 512 - 2], 3);
+    Expect (WriteImage (pPath, Damaged) && HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+            "a root node whose record offsets do not hold together gives nothing");
+
+    std::vector<uint8_t> Short (Deep512.begin (), Deep512.begin () + Deep512.size () / 2);
+    Expect (WriteImage (pPath, Short) && HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) == 0,
+            "nor does a volume cut short");
+
+    // Bytes changed at random, a thousand times. A damaged volume may still
+    // hold a readable file — the bytes may have hit the ROM's own data, or
+    // made the decoy the blessed folder's — so what is asked is that every
+    // call returns, within the buffer. Run once under -fsanitize=address when
+    // the reader changes.
+    unsigned long nSeed = 1;
+    unsigned nWhole = 0, nNone = 0, nOther = 0, nOver = 0;
+    for (unsigned n = 0; n < 1000; n++)
+    {
+        Damaged = Deep512;
+        for (unsigned k = 0; k < 8; k++)
+        {
+            nSeed = nSeed * 1103515245 + 12345;
+            Damaged[(nSeed >> 8) % Damaged.size ()] = (uint8_t) (nSeed >> 3);
+        }
+        memset (Got, 0, sizeof Got);
+        const unsigned long nGot = WriteImage (pPath, Damaged)
+                                 ? HfsReadRomFile (pPath, Got, sizeof Got, Name, sizeof Name) : 1;
+        if (nGot == 0)
+        {
+            nNone++;
+        }
+        else if (nGot == sizeof Rom)            // its data may be what was hit
+        {
+            nWhole++;
+        }
+        else
+        {
+            nOther++;
+            nOver += nGot > sizeof Got;
+        }
+    }
+    printf ("  (%u the ROM file, %u none, %u another file)\n", nWhole, nNone, nOther);
+    Expect (nOver == 0 && nWhole + nNone + nOther == 1000,
+            "a thousand damaged volumes: every call returns, within the buffer");
+
+    unlink (pPath);
+}
+
 int main (void)
 {
     CheckSizes ();
@@ -544,6 +828,7 @@ int main (void)
     CheckUnknownLines ();
     CheckFlavour ();
     CheckLayout ();
+    CheckHfsPlusRom ();
     unlink (TMP);
 
     /*

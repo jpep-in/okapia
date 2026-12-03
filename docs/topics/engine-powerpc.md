@@ -18,6 +18,8 @@
   A PRAM whose Memory Manager byte (`$8A`, 0x25 in a new one) is 0 stops the 8.5 CD on 1.1.2 at once, Ticks never
   counting; 8.6 on 1.4 and 9.x do not mind. The probe's `PROBE_XPRAM_NOVIDEO` cleared it with the display mode
   until 2026-12-03 (`xpram_okapia.cpp`), and a card it ran on keeps the 0 until the byte is set back.
+  HFS+ volumes, the 8.5 installer's default, are read too, bare or behind their HFS wrapper
+  ([Storage](storage.md#hfs-volumes)).
 
   | ROM | Form | Nanokernel at `0x30d064` | Mac OS |
   |---|---|---|---|
@@ -258,6 +260,8 @@ setting from `SPVolCtl` — see [Input](input.md).
       whether it went in (2026-11-28)
 - [x] A boot from a New World ROM file, nothing supplied: Mac OS 8.6 from its own `Mac OS ROM` 1.4, the 8.5 CD from
       its 1.1.2 (2026-12-03)
+- [x] The same from an HFS+ volume: a Mac OS 8.5 install yields its 1.1.2 and the engine takes it (desktop host,
+      2026-12-03)
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
 
 ## Pitfalls
@@ -282,6 +286,9 @@ setting from `SPVolCtl` — see [Input](input.md).
   traps on the way: the NanoKernel 2 route's `PROBE_RSRC_OFF` list (it undoes `thng`/`sift -16497`, upstream's sound
   patch) silenced 8.5 until it was limited to that route; and the same identity is what makes the 8.5 installer put a
   "Mac OS ROM" on the disk, which the 9500 identity never does.
+- **An HFS+ System is invisible to libhfs.** On a volume the 8.5+ installer wrote, libhfs mounts the HFS wrapper and
+  finds its stub System Folder, with no `tbxi`: without the HFS+ reader the engine falls back to `rom` with "no Mac
+  OS ROM in its System Folder", which reads like a volume installed on an older Mac.
 - **The ROM is loaded after the volumes are prepared**, because the startup volume may be where it comes from
   (`kernel_ppc.cpp`). Nothing before `CardPrepareVolumes()` may assume a ROM is in place.
 
