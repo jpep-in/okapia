@@ -13,6 +13,24 @@ static TScreenReply Reply (TScreenResult Result, int nIndex, unsigned nCell = 0)
     return r;
 }
 
+// Moves a slider to nValue: true when it moved. The page reads the value on
+// ScreenChanged, as it reads a field's text.
+static bool SliderTo (TScreen *pScreen, int nIndex, unsigned nValue)
+{
+    TWidget *p = &pScreen->pWidgets[nIndex];
+    if (nValue > p->nSpan)
+    {
+        nValue = p->nSpan;
+    }
+    if (nValue == p->nValue)
+    {
+        return false;
+    }
+    p->nValue = nValue;
+    ScreenTouch (pScreen, nIndex);
+    return true;
+}
+
 // nStep is +1 or -1; wraps, and gives up rather than spinning if nothing at all
 // can hold the focus.
 static int NextFocus (const TScreen *pScreen, int nFrom, int nStep)
@@ -764,6 +782,16 @@ static TScreenReply HandleKey (TScreen *pScreen, const TEvent *pEvent)
 
     case OkKeyLeft:
     case OkKeyRight:
+        // A slider moves a stop at a time, which is what its ticks are for.
+        if (nFocused >= 0 && p->Type == WidgetSlider)
+        {
+            // To the next stop either way, from a value between two stops as
+            // well: a size typed by hand leaves the thumb between ticks.
+            const unsigned nBy = p->nStep != 0 ? p->nStep : 1;
+            const unsigned nTo = pEvent->nKey == OkKeyRight ? (p->nValue / nBy + 1) * nBy
+                               : (p->nValue == 0 ? 0 : (p->nValue - 1) / nBy * nBy);
+            return Reply (SliderTo (pScreen, nFocused, nTo) ? ScreenChanged : ScreenIdle, -1);
+        }
         // Along a strip of tabs, which turns the page as it goes — Mac OS 8's
         // tab control did the same, and there is nothing to confirm.
         if (nFocused >= 0 && p->Type == WidgetTabs)
@@ -830,6 +858,13 @@ static TScreenReply HandleKey (TScreen *pScreen, const TEvent *pEvent)
         // they do anything, on purpose: making them a second focus ring means a
         // screen behaves differently depending on where the focus already is,
         // which is the kind of rule nobody can hold in their head.
+        // Home and End take a slider to its ends.
+        if (nFocused >= 0 && p->Type == WidgetSlider
+            && (pEvent->nKey == OkKeyHome || pEvent->nKey == OkKeyEnd))
+        {
+            return Reply (SliderTo (pScreen, nFocused, pEvent->nKey == OkKeyHome ? 0 : p->nSpan)
+                          ? ScreenChanged : ScreenIdle, -1);
+        }
         if (nFocused >= 0 && p->Type == WidgetList)
         {
             const int nPage = (int) WidgetListVisible (p, pScreen->pTheme);
@@ -943,6 +978,16 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
             if (pScreen->nPressed < 0)
             {
                 return Reply (ScreenIdle, -1);
+            }
+            // A slider follows the hand wherever it goes, inside the control or
+            // not: a thumb that stopped at the edge of its rectangle would make
+            // the ends hard to reach, which is where the largest size is.
+            if (pScreen->pWidgets[pScreen->nPressed].Type == WidgetSlider)
+            {
+                const TWidget *p = &pScreen->pWidgets[pScreen->nPressed];
+                return Reply (SliderTo (pScreen, pScreen->nPressed,
+                                        WidgetSliderValueAt (p, pScreen->pTheme, pEvent->nX))
+                              ? ScreenChanged : ScreenIdle, -1);
             }
             // Dragging inside a field selects, which is the only way anyone
             // has ever selected text with a mouse.
@@ -1094,6 +1139,17 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
                 pScreen->nPressed = -1;
                 return Reply (ScreenChanged, -1);
             }
+            // A click on a slider puts the thumb under the hand and holds it
+            // there until the button comes up. It answers as a change, never
+            // as an activation: nothing is done until the page's button is.
+            if (pScreen->pWidgets[nHit].Type == WidgetSlider)
+            {
+                const TWidget *p = &pScreen->pWidgets[nHit];
+                SliderTo (pScreen, nHit, WidgetSliderValueAt (p, pScreen->pTheme, pEvent->nX));
+                ScreenTouch (pScreen, nHit);
+                pScreen->nPressed = nHit;
+                return Reply (ScreenChanged, -1);
+            }
             // A click in a field puts the caret where it landed. Without it the
             // only way to reach the middle of a name is to walk there with the
             // arrows, which nobody does.
@@ -1121,6 +1177,11 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
             const int nPressed = pScreen->nPressed;
             if (nPressed < 0)
             {
+                return Reply (ScreenIdle, -1);
+            }
+            if (pScreen->pWidgets[nPressed].Type == WidgetSlider)
+            {
+                pScreen->nPressed = -1;
                 return Reply (ScreenIdle, -1);
             }
             SetPressed (pScreen, nPressed, false);

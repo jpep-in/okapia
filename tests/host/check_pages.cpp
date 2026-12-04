@@ -1234,6 +1234,71 @@ int main (void)
                 "a second layout finds the same lines");
     }
 
+    // The size, typed or slid. The slider stops on the sizes handed in; the
+    // field takes the stop, and a number typed between two stops puts the thumb
+    // between their ticks. A size the card cannot give greys Create and says
+    // what it can.
+    printf ("\nnew volume\n");
+    {
+        TNewVolume New;
+        NewVolumeSample (&New);             // stops 20 to 320 MB, "80" typed
+        NewVolumeDraw (&s_Surface, &New);
+        TWidget *pW = 0;
+        const unsigned n = NewVolumeWidgets (&pW);
+        ScreenInit (&s_Screen, &s_Theme, pW, n);
+        int nSlider = -1, nSize = -1, nCreate = -1;
+        for (unsigned i = 0; i < n; i++)
+        {
+            if (pW[i].Type == WidgetSlider) nSlider = (int) i;
+            if (pW[i].Type == WidgetField && pW[i].pEdit == New.SizeText) nSize = (int) i;
+            if (pW[i].Type == WidgetButton && (pW[i].nState & StateDefault)) nCreate = (int) i;
+        }
+        Expect (nSlider >= 0 && nSize >= 0 && nCreate >= 0, "a field and a slider for the size");
+        Expect (nSlider >= 0 && pW[nSlider].nValue == 2 * NEWVOLUME_STEP
+                && pW[nSlider].nSpan == 4 * NEWVOLUME_STEP,
+                "80 MB puts the thumb on the third of five stops");
+
+        // The arrows, a stop at a time.
+        s_Screen.nFocus = nSlider;
+        const TEvent Right = { EventKeyDown, OkKeyRight, 0, 0, 0, 0 };
+        Expect (ScreenEvent (&s_Screen, &Right).Result == ScreenChanged, "right moves the thumb");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (strcmp (New.SizeText, "160") == 0 && NewVolumeSizeMB (&New) == 160,
+                "and the field takes the next stop");
+
+        // A click on the track, at its far end.
+        const TRect R = pW[nSlider].Rect;
+        const TEvent Down = { EventMouseDown, 0, 0, 0, R.nX + (int) R.nWidth - 1, R.nY + (int) R.nHeight / 2 };
+        const TEvent Up   = { EventMouseUp,   0, 0, 0, R.nX + (int) R.nWidth - 1, R.nY + (int) R.nHeight / 2 };
+        ScreenEvent (&s_Screen, &Down);
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (ScreenEvent (&s_Screen, &Up).Result != ScreenActivated,
+                "letting go of the slider creates nothing");
+        Expect (strcmp (New.SizeText, "320") == 0, "a click at the end takes the largest");
+
+        // Typed: between two stops, the thumb between their ticks.
+        snprintf (New.SizeText, sizeof New.SizeText, "%s", "120");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (pW[nSlider].nValue == 2 * NEWVOLUME_STEP + NEWVOLUME_STEP / 2,
+                "120 MB stands halfway between 80 and 160");
+        Expect (NewVolumeReady (&New) && !(pW[nCreate].nState & StateDisabled),
+                "and can be created");
+
+        // Letters are dropped, a size too large greys Create.
+        snprintf (New.SizeText, sizeof New.SizeText, "%s", "9a9");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (strcmp (New.SizeText, "99") == 0, "only digits stay in the field");
+        snprintf (New.SizeText, sizeof New.SizeText, "%s", "500");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (!NewVolumeReady (&New) && (pW[nCreate].nState & StateDisabled),
+                "more than the card can give cannot be created");
+        Expect (NewVolumeOperate (&New, nCreate) == NewVolumeNothing,
+                "not even past the grey");
+        snprintf (New.SizeText, sizeof New.SizeText, "%s", "0");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (!NewVolumeReady (&New), "nor nothing at all");
+    }
+
     free (s_pPixels);
     printf ("\n%u failure(s)\n", s_nFailures);
     return s_nFailures == 0 ? 0 : 1;

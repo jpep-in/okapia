@@ -57,7 +57,15 @@ same reply a tick gives.
 
 What cannot be done is greyed per line: the startup volume cannot be unmounted under itself, a volume without
 a System cannot become the startup disk. **+ New volume…** makes an empty HFS volume: it asks only the
-Macintosh volume name (27 characters) and a size that fits the card; the firmware picks the file name.
+Macintosh volume name (27 characters) and a size that fits the card; the firmware picks the file name. The size is
+typed in megabytes (digits only, 1 up to the largest stop) or set with a slider whose stops are the round sizes
+that fit (20 MB to 2 GB) and, when it falls between two, the most the card can give; every tick is named under it
+(in MB, or "1 GB" and "2 GB" for whole gigabytes),
+and a name that would touch its neighbour is left out, from the left, so the largest size always reads. The two
+follow each other: the thumb jumps to the field's stop, a typed size puts the thumb between the two stops around
+it (`NewVolumeChanged()` in `okapia_newvolume.cpp`). Out of range, Create greys and the note says the range.
+The slider is a widget of its own (`WidgetSlider`, `DrawSlider` in the theme): arrows go stop to stop, Home and
+End to the ends, and the rectangle is `ThemeSliderLegend()` taller than a field when it carries names.
 
 **Settings**: memory, screen refresh (frameskip), mouse resolution, sound output and language, two to a row; beside
 the memory, the two engines' experimental translators, **JIT** (`jit`) followed by "(68K only)" and **JIT** (`jitppc`)

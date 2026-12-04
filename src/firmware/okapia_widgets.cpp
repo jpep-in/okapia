@@ -15,6 +15,8 @@ void WidgetClear (TWidget *pWidget)
     pWidget->nState    = StateNormal;
     pWidget->nValue    = 0;
     pWidget->nSpan     = 0;
+    pWidget->nStep     = 0;
+    pWidget->ppStopLabels = 0;
     pWidget->pIcon     = 0;
     pWidget->Paint     = 0;
     pWidget->nGroup    = 0;
@@ -693,7 +695,36 @@ void WidgetDraw (TSurface *pSurface, const TTheme *pTheme, const TWidget *pWidge
     case WidgetGroup:
         pTheme->DrawGroup (pSurface, pWidget->Rect, pWidget->pText, pTheme);
         break;
+
+    case WidgetSlider:
+        pTheme->DrawSlider (pSurface, pWidget->Rect, pWidget->nValue, pWidget->nSpan,
+                            pWidget->nStep, pWidget->ppStopLabels, pWidget->nState,
+                            pTheme);
+        break;
     }
+}
+
+unsigned WidgetSliderValueAt (const TWidget *pWidget, const TTheme *pTheme, int nX)
+{
+    int nLeft, nRight;
+    ThemeSliderTravel (pTheme, pWidget->Rect, &nLeft, &nRight);
+    if (pWidget->nSpan == 0 || nX <= nLeft || nRight <= nLeft)
+    {
+        return 0;
+    }
+    if (nX >= nRight)
+    {
+        return pWidget->nSpan;
+    }
+    // Rounded to the nearest, so the stop under the hand is the one taken.
+    const long nRange = nRight - nLeft;
+    unsigned nValue = (unsigned) (((long) (nX - nLeft) * (long) pWidget->nSpan + nRange / 2)
+                                  / nRange);
+    if (pWidget->nStep > 1)
+    {
+        nValue = (nValue + pWidget->nStep / 2) / pWidget->nStep * pWidget->nStep;
+    }
+    return nValue > pWidget->nSpan ? pWidget->nSpan : nValue;
 }
 
 void WidgetDrawAll (TSurface *pSurface, const TTheme *pTheme, const TWidget *pList,
@@ -759,6 +790,7 @@ bool WidgetFocusable (const TWidget *pWidget)
     case WidgetPopup:
     case WidgetField:
     case WidgetTabs:
+    case WidgetSlider:
         return true;
     default:
         return false;

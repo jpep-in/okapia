@@ -1689,9 +1689,37 @@ static void OfferSizes (TNewVolume *pNew)
             pNew->SizeMB[pNew->nSizes++] = SIZE_RUNGS[i];
         }
     }
-    // The largest that fits, because somebody making their first volume on a
-    // card wants the card, and the ones who want less will say so.
-    pNew->nPick = pNew->nSizes == 0 ? 0 : pNew->nSizes - 1;
+    // And the most the card can give, as the slider's last stop, when it falls
+    // between two rungs: the largest size is the one typed by hand otherwise,
+    // and the slider should reach it too.
+    const unsigned long nLargest = SIZE_RUNGS[sizeof SIZE_RUNGS / sizeof SIZE_RUNGS[0] - 1];
+    const unsigned long nMost = nRoom < nLargest ? nRoom : nLargest;
+    if (nMost >= NEWVOLUME_MIN_MB && pNew->nSizes < NEWVOLUME_SIZES
+        && (pNew->nSizes == 0 || pNew->SizeMB[pNew->nSizes - 1] < nMost))
+    {
+        pNew->SizeMB[pNew->nSizes++] = nMost;
+    }
+    // The largest rung that fits, because somebody making their first volume on
+    // a card wants a good part of it, and the ones who want less will say so. A
+    // rung rather than the most the card can give: a round number, and some
+    // room left for the next one.
+    unsigned long nStart = 0;
+    for (unsigned i = 0; i < pNew->nSizes; i++)
+    {
+        for (unsigned r = 0; r < sizeof SIZE_RUNGS / sizeof SIZE_RUNGS[0]; r++)
+        {
+            nStart = pNew->SizeMB[i] == SIZE_RUNGS[r] ? SIZE_RUNGS[r] : nStart;
+        }
+    }
+    if (nStart == 0 && pNew->nSizes != 0)
+    {
+        nStart = pNew->SizeMB[pNew->nSizes - 1];
+    }
+    pNew->SizeText[0] = '\0';
+    if (nStart != 0)
+    {
+        snprintf (pNew->SizeText, sizeof pNew->SizeText, "%lu", nStart);
+    }
 }
 
 static int NewVolumeAdapter (int nIndex)
@@ -1704,6 +1732,11 @@ static int NewVolumeCancelled (void)
     return (int) NewVolumeCancel;
 }
 
+static void NewVolumeChangedAdapter (TScreen *pScreen)
+{
+    NewVolumeChanged (&s_NewVolume, pScreen);
+}
+
 static void RunNewVolume (TSurface *pOutput, TSurface *pShadow, const TTheme *pTheme)
 {
     memset (&s_NewVolume, 0, sizeof s_NewVolume);
@@ -1713,7 +1746,8 @@ static void RunNewVolume (TSurface *pOutput, TSurface *pShadow, const TTheme *pT
 
     static const TPageDriver Driver =
     {
-        NewVolumeRepaint, NewVolumeWidgets, NewVolumeAdapter, 0, 0, NewVolumeCancelled
+        NewVolumeRepaint, NewVolumeWidgets, NewVolumeAdapter, NewVolumeChangedAdapter, 0,
+        NewVolumeCancelled
     };
     if (RunPage (pOutput, pShadow, pTheme, &Driver) != (int) NewVolumeCreate)
     {
@@ -1728,7 +1762,7 @@ static void RunNewVolume (TSurface *pOutput, TSurface *pShadow, const TTheme *pT
     }
     // Created at its full size before anything is written into it (see above):
     // HostFileCreate allocates the whole file or leaves nothing.
-    const unsigned long nMB = s_NewVolume.SizeMB[s_NewVolume.nPick];
+    const unsigned long nMB = NewVolumeSizeMB (&s_NewVolume);
     if (!HostFileCreate (Path, nMB))
     {
         HostLog (FROM, HostLogError, "%s: cannot create %lu MB", Path, nMB);

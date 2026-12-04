@@ -43,7 +43,12 @@ enum TWidgetType
     // A frame with a name around controls that belong together. Decoration:
     // it takes no click and no focus, and what it holds comes after it in the
     // array so that it is drawn on top.
-    WidgetGroup
+    WidgetGroup,
+    // A value along a track: nValue of nSpan, moved by dragging the thumb,
+    // clicking the track, or the arrows. It stops on multiples of nStep (0 for
+    // anywhere), so a page that offers a few sizes gives each a step and reads
+    // which one from the value.
+    WidgetSlider
 };
 
 // The columns a list may carry beside its name, and how many there can be. The
@@ -116,8 +121,12 @@ struct TWidget
     TRect               Rect;
     const char         *pText;          // label, or the field's contents
     unsigned            nState;         // TPartState bits
-    unsigned            nValue;         // scroller position, progress in per mille
-    unsigned            nSpan;          // scroller range
+    unsigned            nValue;         // scroller position, progress in per mille, slider value
+    unsigned            nSpan;          // scroller range, slider range
+    unsigned            nStep;          // a slider's stops, 0 for none
+    // What each stop is called, one per tick from the left, or 0 for no
+    // legend. The slider is drawn taller by ThemeSliderLegend() to hold it.
+    const char *const  *ppStopLabels;
     const TGlyphImage  *pIcon;          // a list row's picture, which is real pixel art
     TIconPainter        Paint;          // an icon button's mark, which is computed
     // Which radio buttons are alternatives to one another. Picking one clears
@@ -215,6 +224,11 @@ unsigned WidgetListColumnAt (const TWidget *pWidget, const TTheme *pTheme, int n
 // -1 when the point is not on the heading band or that heading does not sort.
 int      WidgetListHeaderAt (const TWidget *pWidget, const TTheme *pTheme, int nX, int nY);
 
+/*
+ *  Sliders
+ */
+// The value a point along the slider stands for, on its nearest stop.
+unsigned WidgetSliderValueAt (const TWidget *pWidget, const TTheme *pTheme, int nX);
 
 // Where a cell is drawn: a mark's square, or a text or pop-up cell's box. Empty
 // for column 0 or an item out of view. The screen opens a pop-up cell's menu here.

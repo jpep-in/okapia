@@ -444,6 +444,143 @@ static void DrawProgress (TSurface *pSurface, const TRect &rRect, unsigned nPerM
     }
 }
 
+// The thumb is as wide as two thirds of a line and as tall as a line: a handle
+// for a finger on a trackpad as much as for a mouse.
+void ThemeSliderTravel (const TTheme *pTheme, const TRect &rSlider, int *pnLeft, int *pnRight)
+{
+    const int nHalf = (int) (pTheme->M.nLineHeight / 3);
+    *pnLeft  = rSlider.nX + nHalf;
+    *pnRight = rSlider.nX + (int) rSlider.nWidth - 1 - nHalf;
+}
+
+TRect ThemeSliderThumb (const TTheme *pTheme, const TRect &rSlider, unsigned nValue,
+                        unsigned nSpan)
+{
+    int nLeft, nRight;
+    ThemeSliderTravel (pTheme, rSlider, &nLeft, &nRight);
+    const int nAt = nSpan == 0 ? nLeft
+                  : nLeft + (int) ((long) (nRight - nLeft) * (long) (nValue > nSpan ? nSpan : nValue)
+                                   / (long) nSpan);
+    const int nWide = (int) (pTheme->M.nLineHeight / 3) * 2 + 1;
+    const int nHigh = (int) pTheme->M.nLineHeight;
+    // A little above the middle of a field's height, so the ticks under the
+    // track have room; measured from the top, so a slider made taller for its
+    // legend keeps its track level with the field beside it.
+    const int nMid = rSlider.nY + (int) pTheme->M.nFieldHeight / 2 - (int) pTheme->M.nGap / 4;
+    return Rect (nAt - nWide / 2, nMid - nHigh / 2, (unsigned) nWide, (unsigned) nHigh);
+}
+
+// The ticks hang a stroke under the thumb, half a gap long; the names stand a
+// stroke under the ticks, a line high. Offsets from the slider's top.
+static unsigned SliderTickLength (const TTheme *pTheme)
+{
+    return pTheme->M.nGap / 2 < 2 ? 2 : pTheme->M.nGap / 2;
+}
+
+static int SliderTickTop (const TTheme *pTheme)
+{
+    const TRect Thumb = ThemeSliderThumb (pTheme, Rect (0, 0, 1, 1), 0, 0);
+    return Thumb.nY + (int) Thumb.nHeight + (int) pTheme->M.nStroke;
+}
+
+static int SliderLegendTop (const TTheme *pTheme)
+{
+    return SliderTickTop (pTheme) + (int) SliderTickLength (pTheme) + (int) pTheme->M.nStroke;
+}
+
+unsigned ThemeSliderLegend (const TTheme *pTheme)
+{
+    const int nBottom = SliderLegendTop (pTheme) + (int) pTheme->M.nLineHeight;
+    return nBottom > (int) pTheme->M.nFieldHeight
+         ? (unsigned) (nBottom - (int) pTheme->M.nFieldHeight) : 0;
+}
+
+// The names under the ticks, each centred on its own and kept inside the
+// slider. Placed from the right, because the last stop is the one that may
+// fall close to the one before it (the most the card can give, just past a
+// round size), and the largest size is the one worth reading; a name that
+// would touch the one already placed is left out, its tick still there.
+static void DrawSliderLegend (TSurface *pSurface, const TRect &rRect, unsigned nSpan,
+                              unsigned nStep, const char *const *ppLabels,
+                              TOkapiaColor Color, const TTheme *pTheme)
+{
+    int nLeft, nRight;
+    ThemeSliderTravel (pTheme, rRect, &nLeft, &nRight);
+    const TRect Line = Rect (rRect.nX, rRect.nY + SliderLegendTop (pTheme), rRect.nWidth,
+                             pTheme->M.nLineHeight);
+    const int nY = GfxTextTop (pTheme->pBodyFont, Line);
+    const int nApart = (int) pTheme->M.nGap / 2;
+    // Left of the last name placed, less the space wanted between two names.
+    int nFree = rRect.nX + (int) rRect.nWidth + nApart;
+    for (int i = (int) (nSpan / nStep); i >= 0; i--)
+    {
+        const char *pText = ppLabels[i];
+        if (pText == 0 || *pText == '\0')
+        {
+            continue;
+        }
+        const int nTick = nLeft + (int) ((long) (nRight - nLeft) * (long) ((unsigned) i * nStep)
+                                         / (long) nSpan);
+        const int nWide = (int) GfxTextWidth (pTheme->pBodyFont, pText);
+        int nX = nTick - nWide / 2;
+        nX = nX < rRect.nX ? rRect.nX : nX;
+        nX = nX + nWide > rRect.nX + (int) rRect.nWidth ? rRect.nX + (int) rRect.nWidth - nWide : nX;
+        if (nX + nWide + nApart > nFree)
+        {
+            continue;
+        }
+        GfxText (pSurface, pTheme->pBodyFont, nX, nY, pText, Color);
+        nFree = nX;
+    }
+}
+
+// The Appearance Manager's slider, drawn flat: a thin rounded track, the steps
+// marked under it, and a rounded thumb standing across it. White inside like
+// every control here, so the one dark thing is the outline that says where.
+static void DrawSlider (TSurface *pSurface, const TRect &rRect, unsigned nValue,
+                        unsigned nSpan, unsigned nStep, const char *const *ppLabels,
+                        unsigned nState, const TTheme *pTheme)
+{
+    const unsigned s = pTheme->M.nStroke;
+    const TRect Thumb = ThemeSliderThumb (pTheme, rRect, nValue, nSpan);
+    const int nMid = Thumb.nY + (int) Thumb.nHeight / 2;
+    int nLeft, nRight;
+    ThemeSliderTravel (pTheme, rRect, &nLeft, &nRight);
+
+    const unsigned nTrack = 3 * s + 1;
+    const TRect Track = Rect (rRect.nX, nMid - (int) nTrack / 2, rRect.nWidth, nTrack);
+    GfxRoundFill (pSurface, Track, nTrack / 2, ColorWhite);
+    GfxRoundFrame (pSurface, Track, nTrack / 2, Ink (nState), s);
+
+    if (nStep != 0 && nSpan != 0)
+    {
+        const int nTop = rRect.nY + SliderTickTop (pTheme);
+        const unsigned nLong = SliderTickLength (pTheme);
+        for (unsigned v = 0; v <= nSpan; v += nStep)
+        {
+            const int nX = nLeft + (int) ((long) (nRight - nLeft) * (long) v / (long) nSpan);
+            GfxFill (pSurface, Rect (nX - (int) s / 2, nTop, s, nLong), Ink (nState));
+        }
+        if (ppLabels != 0)
+        {
+            DrawSliderLegend (pSurface, rRect, nSpan, nStep, ppLabels, Ink (nState), pTheme);
+        }
+    }
+
+    const unsigned nRadius = Thumb.nWidth / 3;
+    GfxRoundFill (pSurface, Thumb, nRadius, ColorWhite);
+    GfxRoundFrame (pSurface, Thumb, nRadius, Ink (nState), s);
+    // A grip across its middle, as the scroll thumbs of Mac OS 8 had.
+    const int nGrip = (int) Thumb.nWidth / 4;
+    GfxFill (pSurface, Rect (Thumb.nX + nGrip, nMid - (int) s / 2,
+                             Thumb.nWidth - 2 * (unsigned) nGrip, s), Ink (nState));
+
+    if (nState & StateFocused)
+    {
+        DrawFocusRing (pSurface, Thumb, nRadius, pTheme->M.nFocusGap, pTheme);
+    }
+}
+
 static void DrawSeparator (TSurface *pSurface, const TRect &rRect, const TTheme *)
 {
     GfxHLine (pSurface, rRect.nX, rRect.nY, rRect.nWidth, ColorLtGray);
@@ -656,7 +793,8 @@ const TTheme OkapiaThemeBase =
     DrawSeparator,
     DrawTabs,
     DrawFocusRing,
-    DrawGroup
+    DrawGroup,
+    DrawSlider
 };
 
 unsigned ThemeTabsHeight (const TTheme *pTheme)

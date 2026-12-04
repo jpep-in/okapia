@@ -175,6 +175,13 @@ struct TTheme
     // Controls that belong together, framed and named: the Views control
     // panel's groups. Drawn before what it holds, which sits on top.
     void (*DrawGroup)        (TSurface *, const TRect &, const char *, const TTheme *);
+    // A slider: a track across the rectangle, a tick under it at every step,
+    // and a thumb at nValue of nSpan. nStep 0 draws no ticks. ppLabels, when
+    // not 0, names every tick, and the rectangle is ThemeSliderLegend() taller
+    // than a field to hold the names.
+    void (*DrawSlider)       (TSurface *, const TRect &, unsigned nValue, unsigned nSpan,
+                              unsigned nStep, const char *const *ppLabels, unsigned nState,
+                              const TTheme *);
 };
 
 // The theme at 1:1. A second theme would be a second value of this type, and
@@ -209,6 +216,18 @@ TRect ThemeScrollThumb (const TTheme *pTheme, const TRect &rBar, unsigned nTop,
 // full height. The theme draws them there and a click has to find them there,
 // so both questions have one answer each.
 unsigned ThemeTabsHeight (const TTheme *pTheme);
+
+// Where a slider's thumb stands for nValue of nSpan. The theme draws it there
+// and a click has to land on the same scale, so the track's two ends, where
+// the thumb's centre stops, are worked out here and nowhere else.
+TRect ThemeSliderThumb (const TTheme *pTheme, const TRect &rSlider, unsigned nValue,
+                        unsigned nSpan);
+// The leftmost and rightmost x the thumb's centre reaches.
+void  ThemeSliderTravel (const TTheme *pTheme, const TRect &rSlider, int *pnLeft, int *pnRight);
+// How much lower than a field's height a slider's tick names reach: the slider
+// with a legend is a field's height plus this, and the row after it moves down
+// by as much.
+unsigned ThemeSliderLegend (const TTheme *pTheme);
 TRect ThemeTabRect (const TTheme *pTheme, const TRect &rStrip, const char *const *pLabels,
                     unsigned nCount, unsigned nIndex);
 

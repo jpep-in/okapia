@@ -116,7 +116,7 @@ void NewVolumeSample (TNewVolume *p)
     p->SizeMB[3] = 160;
     p->SizeMB[4] = 320;
     p->nSizes    = 5;
-    p->nPick     = 2;
+    snprintf (p->SizeText, sizeof p->SizeText, "%s", "80");
     p->nFreeMB   = 612;
 }
 
