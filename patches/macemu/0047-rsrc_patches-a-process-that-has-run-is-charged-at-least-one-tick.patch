@@ -1,0 +1,64 @@
+rsrc_patches: a process that has run is charged at least one tick
+
+Mac OS 8.5 and 8.6's Process Manager ('scod' -16465) charges a process
+for its time when it is switched out: it adds the whole Ticks since the
+last switch to the PCB's processActiveTime (+$7C), and adds nothing when
+no tick has passed. A process whose every slice ends before the next
+tick keeps 0 for ever.
+
+Mac OS Install relies on that count. It launches the Installer Engine,
+sends it 'oapp', then loops on EventAvail and GetProcessInformation
+until the Engine's processActiveTime is non-zero, and only then sends it
+'odoc' and the work. On a Power Mac of 1999 the Engine's start (code
+read from the CD, its Toolbox set up) spans ticks. With a fast CPU and
+a disk that answers at once (4 MB in about 1 ms), every slice of the
+Engine ends inside a tick: Install polls millions of times and the
+"Customized Installation" dialog never opens. Ticks themselves keep
+pace with Microseconds, I/O included: no interrupt is lost, the work is
+simply shorter than a tick.
+
+The 26 bytes that charge the time are rewritten in place: a slice with
+no tick lifts processActiveTime from 0 to 1, once; any other slice is
+charged as before. The search includes the instruction after them, so
+only this code matches. Only d0 is used, as in the original, whose
+paths left d0 and the flags in different states already.
+
+diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
+--- a/SheepShaver/src/rsrc_patches.cpp
++++ b/SheepShaver/src/rsrc_patches.cpp
+@@ -550,2 +550,35 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+ 
++		// A process that has run is charged at least one tick (8.5, 8.6). On a switch the
++		// Process Manager adds the whole Ticks since the last switch to the outgoing process's
++		// processActiveTime, so a process whose every slice ends before the next tick keeps 0
++		// for ever, and Mac OS Install waits for its Installer Engine's to become non-zero
++		// before sending it work. A fast CPU and a disk that answers at once make that happen.
++		static const uint8 charge[] = {
++			0x20, 0x2d, 0xfb, 0x58,		// move.l -$4a8(a5),d0	; Ticks at the last switch
++			0xb0, 0xb8, 0x01, 0x6a,		// cmp.l Ticks,d0
++			0x64, 0x10,			// bcc.s done		; no tick since
++			0x20, 0x0b,			// move.l a3,d0		; outgoing PCB
++			0x67, 0x0c,			// beq.s done
++			0x20, 0x38, 0x01, 0x6a,		// move.l Ticks,d0
++			0x90, 0xad, 0xfb, 0x58,		// sub.l -$4a8(a5),d0
++			0xd1, 0xab, 0x00, 0x7c,		// add.l d0,$7c(a3)	; processActiveTime
++			0x2b, 0x78, 0x01, 0x6a, 0xfb, 0x58	// done: move.l Ticks,-$4a8(a5)
++		};
++		base = find_rsrc_data((uint8 *)p, size, charge, sizeof(charge));
++		if (base) {
++			static const uint8 floor1[26] = {
++				0x20, 0x0b,			// move.l a3,d0
++				0x67, 0x16,			// beq.s done
++				0x20, 0x38, 0x01, 0x6a,		// move.l Ticks,d0
++				0x90, 0xad, 0xfb, 0x58,		// sub.l -$4a8(a5),d0
++				0x66, 0x08,			// bne.s add
++				0x4a, 0xab, 0x00, 0x7c,		// tst.l $7c(a3)
++				0x66, 0x06,			// bne.s done
++				0x70, 0x01,			// moveq #1,d0
++				0xd1, 0xab, 0x00, 0x7c		// add: add.l d0,$7c(a3)
++			};					// done:
++			memcpy((uint8 *)p + base, floor1, sizeof(floor1));
++			D(bug(" patch 2 applied\n"));
++		}
++
+ 	} else if (type == FOURCC('N','O','b','j') && id == 100) {
