@@ -687,11 +687,13 @@ static bool VersShort (const uint8 *pVers, unsigned long nGot, char *pOut, size_
 }
 
 // A "Mac OS ROM" file's version, or "" when it states none: its 'vers' 1, the
-// one the Finder's Get Info shows, else its 'gvrs' 1, laid out as a 'vers'. The
-// number is asked for, never the lowest: 9.1's file holds 'vers' -21202
-// "6.1f9", 1 "6.1" and 2 "1.1"; the 9.2.2 CD's (Mac OS CPU Software 4.3) has
-// no 'vers' 1, a 'gvrs' 1 "8.8.1" and a 'vers' 2 "1.0" — the package's, not
-// the ROM's (both read with macOS and libhfs, 2026-12-03).
+// one the Finder's Get Info shows, else its 'gvrs' 1, laid out as a 'vers',
+// else its 'vers' 2. The number is asked for, never the lowest: 9.1's file
+// holds 'vers' -21202 "6.1f9", 1 "6.1" and 2 "1.1"; the 9.2.2 CD's (Mac OS CPU
+// Software 4.3) has no 'vers' 1, a 'gvrs' 1 "8.8.1" and a 'vers' 2 "1.0" — the
+// package's, not the ROM's, so it comes last (both read with macOS and libhfs,
+// 2026-12-03). 8.6's file has nothing but a 'vers' 2 "8.6" ("Mac OS 8.6"): the
+// System it came with, which still tells one file from another (2026-12-04).
 static void ForkVersion (const TResFork &Fork, char *pOut, size_t nOutSize)
 {
     if (pOut == 0 || nOutSize == 0)
@@ -699,11 +701,11 @@ static void ForkVersion (const TResFork &Fork, char *pOut, size_t nOutSize)
         return;
     }
     pOut[0] = '\0';
-    static const char *const Types[] = { "vers", "gvrs" };
-    for (const char *pType : Types)
+    static const struct { const char *pType; int nId; } Wanted[] = { { "vers", 1 }, { "gvrs", 1 }, { "vers", 2 } };
+    for (const auto &w : Wanted)
     {
         uint32 nData = 0;
-        const unsigned long nLength = FindResource (Fork, pType, &nData, 1);
+        const unsigned long nLength = FindResource (Fork, w.pType, &nData, w.nId);
         uint8 Vers[7 + 32];
         const unsigned long nWanted = nLength < sizeof Vers ? nLength : sizeof Vers;
         if (nWanted >= 7 && ReadAt (Fork, nData, Vers, nWanted)
