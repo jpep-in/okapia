@@ -1009,6 +1009,16 @@ TScreenReply ScreenEvent (TScreen *pScreen, const TEvent *pEvent)
                     return Reply (ScreenChanged, -1);
                 }
                 TWidget *pList = &pScreen->pWidgets[nHit];
+                // A heading that sorts answers as a command: the order is the
+                // page's to decide, and it keeps the selection on its volume.
+                const int nHeading = WidgetListHeaderAt (pList, pScreen->pTheme,
+                                                         pEvent->nX, pEvent->nY);
+                if (nHeading >= 0)
+                {
+                    ScreenTouch (pScreen, nHit);
+                    pScreen->nPressed = -1;
+                    return Reply (ScreenActivated, nHit, LIST_HEADER_CELL | (unsigned) nHeading);
+                }
                 const int nItem = WidgetListItemAt (pList, pScreen->pTheme,
                                                     pEvent->nX, pEvent->nY);
                 ListChoose (pScreen, nHit, nItem);

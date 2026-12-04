@@ -71,7 +71,15 @@ struct TListColumn
     unsigned           nWidth = 0;      // text and pop-up: the content's width
     const struct TListItem *pChoices = nullptr; // a pop-up's answers
     unsigned           nChoices = 0;
+    // A click on its heading sorts the list by it: the screen reports the
+    // heading as LIST_HEADER_CELL | column, and the page decides what it means.
+    bool               bSortable = false;
 };
+
+// The cell a heading reports when it is clicked, or'ed with its column: 0 for
+// the name's heading, 1..nColumns for the others. Far above any column, so a
+// page that has never heard of headings cannot mistake one for a mark.
+static const unsigned LIST_HEADER_CELL = 0x100;
 
 // What a list holds. Rows are not components of their own: a list that scrolls
 // cannot be an array of row components, because every scroll would mean
@@ -145,6 +153,15 @@ struct TWidget
     // A password: drawn as one bullet per character, and never copied out.
     // The bytes stay what they are; only what the screen shows changes.
     bool                bSecret;
+
+    // A list's heading over its names, at the left of the band; 0 for none. A
+    // list with one sorts by name when it is clicked.
+    const char         *pNameHeader;
+    // Which heading the rows are sorted by, as the page says: 0 for the name,
+    // 1..nColumns, or -1 for none. It wears a small triangle, pointing up for
+    // ascending and down for descending, as the Finder's list views had it.
+    int                 nSortColumn;
+    bool                bSortDown;
 };
 
 // Fills one in with nothing set. Every screen builds its components through
@@ -193,6 +210,11 @@ int      WidgetListItemAt (const TWidget *pWidget, const TTheme *pTheme, int nX,
 // answers a column even for a point in the heading, so a caller that wants a
 // row must ask WidgetListItemAt as well.
 unsigned WidgetListColumnAt (const TWidget *pWidget, const TTheme *pTheme, int nX);
+
+// Which sortable heading is under the point: 0 for the name's, 1..nColumns, or
+// -1 when the point is not on the heading band or that heading does not sort.
+int      WidgetListHeaderAt (const TWidget *pWidget, const TTheme *pTheme, int nX, int nY);
+
 
 // Where a cell is drawn: a mark's square, or a text or pop-up cell's box. Empty
 // for column 0 or an item out of view. The screen opens a pop-up cell's menu here.

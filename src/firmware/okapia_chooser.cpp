@@ -8,6 +8,7 @@
 #include "okapia_chooser.h"
 #include "okapia_icons.h"
 #include "okapia_page.h"
+#include "okapia_screen.h"
 #include "okapia_strings.h"
 
 #include <string.h>
@@ -64,6 +65,23 @@ static TListItem s_MountItems[3];
 // and set without looking away from the row one is reading.
 enum { ColMounted = 1, ColSystem = 2, ColMountAs = 3, ColStartup = 4 };
 static TListColumn s_Columns[LIST_COLUMNS];
+
+// Each heading and the order it stands for, 0 being the name's: the one table
+// both ways go through.
+static const TChooserSort SortOfColumn[LIST_COLUMNS + 1] =
+    { SortName, SortMounted, SortSystem, SortMountAs, SortStartup };
+
+static int ColumnOfSort (TChooserSort Sort)
+{
+    for (unsigned c = 0; c <= LIST_COLUMNS; c++)
+    {
+        if (SortOfColumn[c] == Sort)
+        {
+            return (int) c;
+        }
+    }
+    return -1;
+}
 
 // The name, and in its own column the System and the processor it is built
 // for: "7.1.2, 68k". What is wrong with the volume (in use) is said on the line
@@ -216,6 +234,104 @@ int ChooserSelected (void)
     return s_nList < 0 ? -1 : VolumeOf (s_Widgets[s_nList].nChoice);
 }
 
+// "9.0.4" as 904, "8.6" as 860; -1 for no System at all.
+static int SystemOrder (const char *p)
+{
+    if (*p == '\0')
+    {
+        return -1;
+    }
+    int nPart[3] = { 0, 0, 0 };
+    for (unsigned i = 0; i < 3 && *p != '\0'; i++)
+    {
+        while (*p >= '0' && *p <= '9')
+        {
+            nPart[i] = nPart[i] * 10 + (*p++ - '0');
+        }
+        if (*p == '.')
+        {
+            p++;
+        }
+    }
+    return nPart[0] * 10000 + nPart[1] * 100 + nPart[2];
+}
+
+static int CompareText (const char *a, const char *b)
+{
+    for (;; a++, b++)
+    {
+        int ca = (unsigned char) *a, cb = (unsigned char) *b;
+        ca = ca >= 'A' && ca <= 'Z' ? ca + 32 : ca;
+        cb = cb >= 'A' && cb <= 'Z' ? cb + 32 : cb;
+        if (ca != cb || ca == 0)
+        {
+            return ca - cb;
+        }
+    }
+}
+
+// Negative when a goes before b. bStartupA and bStartupB because whether a
+// volume is the startup one is the model's, not the volume's.
+static int CompareVolumes (const TChooser *pChooser, const TChooserVolume *a, bool bStartupA,
+                           const TChooserVolume *b, bool bStartupB)
+{
+    int n = 0;
+    switch (pChooser->Sort)
+    {
+    case SortSystem:
+        {
+            const int sa = SystemOrder (a->System), sb = SystemOrder (b->System);
+            if ((sa < 0) != (sb < 0))
+            {
+                return sa < 0 ? 1 : -1;     // no System last, either way
+            }
+            n = sa - sb;
+        }
+        break;
+    case SortName:      break;
+    case SortMounted:   n = (int) b->bMounted - (int) a->bMounted; break;
+    case SortMountAs:   n = (int) a->Mount - (int) b->Mount; break;
+    case SortStartup:   n = (int) bStartupB - (int) bStartupA; break;
+    }
+    if (n != 0)
+    {
+        return pChooser->bSortDown ? -n : n;
+    }
+    n = CompareText (a->Name, b->Name);
+    if (pChooser->Sort == SortName && pChooser->bSortDown)
+    {
+        n = -n;
+    }
+    return n != 0 ? n : CompareText (a->Path, b->Path);
+}
+
+void ChooserSort (TChooser *pChooser)
+{
+    // An insertion sort: thirty-two volumes at most, sorted once when the card
+    // is read and once per click, and it keeps equal ones where they were.
+    for (unsigned i = 1; i < pChooser->nCount; i++)
+    {
+        const TChooserVolume Moving = pChooser->Volumes[i];
+        const bool bStartup = (int) i == pChooser->nStartup;
+        unsigned j = i;
+        while (j > 0 && CompareVolumes (pChooser, &Moving, bStartup, &pChooser->Volumes[j - 1],
+                                        (int) (j - 1) == pChooser->nStartup) < 0)
+        {
+            pChooser->Volumes[j] = pChooser->Volumes[j - 1];
+            if ((int) (j - 1) == pChooser->nStartup)
+            {
+                pChooser->nStartup = (int) j;
+            }
+            j--;
+        }
+        pChooser->Volumes[j] = Moving;
+        if (bStartup)
+        {
+            pChooser->nStartup = (int) j;
+        }
+    }
+}
+
 void ChooserSettleEngines (TChooser *pChooser)
 {
     // The rule in one place: a System built for one processor settles which
@@ -255,6 +371,11 @@ static const TGlyphImage *EraIcon (const char *pSystem)
 void ChooserSync (TChooser *pChooser)
 {
     const int nSel = ChooserSelected ();
+    if (s_nList >= 0)
+    {
+        s_Widgets[s_nList].nSortColumn = ColumnOfSort (pChooser->Sort);
+        s_Widgets[s_nList].bSortDown   = pChooser->bSortDown;
+    }
 
     for (unsigned i = 0; i < pChooser->nCount; i++)
     {
@@ -340,6 +461,21 @@ void ChooserSync (TChooser *pChooser)
     }
 }
 
+void ChooserTouch (TScreen *pScreen)
+{
+    // Not the whole page: a redraw of everything at every event flickered and
+    // queued the pointer under QEMU (boot-menu.md, Pitfalls). These are the
+    // components ChooserSync() restates beyond the rows themselves.
+    ScreenTouch (pScreen, s_nDetail);
+    ScreenTouch (pScreen, s_nRom);
+    if (s_nEngine >= 0)
+    {
+        ScreenTouch (pScreen, s_nEngine - 1);
+        ScreenTouch (pScreen, s_nEngine);
+    }
+    ScreenTouch (pScreen, s_Page.nStart);
+}
+
 TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell)
 {
     const int nSel = ChooserSelected ();
@@ -353,6 +489,38 @@ TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell)
         if (v->CPU == CPUUniversal)
         {
             v->Engine = s_Widgets[s_nEngine].nChoice == 1 ? CPUPowerPC : CPU68k;
+        }
+        ChooserSync (pChooser);
+        return ChooserNothing;
+    }
+
+    // A heading: the same one turns the order round, another sorts by itself,
+    // ascending. The selection stays on its volume, wherever that goes, and
+    // comes into view: a click that sorted the chosen row off the screen would
+    // leave the line under the list describing something nobody can see.
+    if (nIndex == s_nList && (nCell & LIST_HEADER_CELL) != 0)
+    {
+        const unsigned nColumn = nCell & ~LIST_HEADER_CELL;
+        if (nColumn <= LIST_COLUMNS)
+        {
+            const TChooserSort Sort = SortOfColumn[nColumn];
+            pChooser->bSortDown = Sort == pChooser->Sort ? !pChooser->bSortDown : false;
+            pChooser->Sort = Sort;
+            char Chosen[sizeof pChooser->Volumes[0].Path] = "";
+            if (nSel >= 0)
+            {
+                StrAppend (Chosen, sizeof Chosen, 0, pChooser->Volumes[nSel].Path);
+            }
+            ChooserSort (pChooser);
+            for (unsigned i = 0; nSel >= 0 && i < pChooser->nCount; i++)
+            {
+                if (strcmp (pChooser->Volumes[i].Path, Chosen) == 0)
+                {
+                    s_Widgets[s_nList].nChoice = RowOf ((int) i);
+                    WidgetListReveal (&s_Widgets[s_nList], &s_Page.Theme);
+                    break;
+                }
+            }
         }
         ChooserSync (pChooser);
         return ChooserNothing;
@@ -584,19 +752,23 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
     s_Columns[ColMounted - 1] = TListColumn ();
     s_Columns[ColMounted - 1].pHeader  = Str (StrMountVerb);
     s_Columns[ColMounted - 1].bLeading = true;
+    s_Columns[ColMounted - 1].bSortable = true;
     s_Columns[ColSystem - 1] = TListColumn ();
     s_Columns[ColSystem - 1].pHeader   = Str (StrTabSystem);
     s_Columns[ColSystem - 1].Kind      = ListCellText;
     s_Columns[ColSystem - 1].nWidth    = nSystemWidth;
+    s_Columns[ColSystem - 1].bSortable = true;
     s_Columns[ColMountAs - 1] = TListColumn ();
     s_Columns[ColMountAs - 1].pHeader  = Str (StrMountAs);
     s_Columns[ColMountAs - 1].Kind     = ListCellPopup;
     s_Columns[ColMountAs - 1].nWidth   = nMountWidth;
     s_Columns[ColMountAs - 1].pChoices = s_MountItems;
     s_Columns[ColMountAs - 1].nChoices = 3;
+    s_Columns[ColMountAs - 1].bSortable = true;
     s_Columns[ColStartup - 1] = TListColumn ();
     s_Columns[ColStartup - 1].pHeader  = Str (StrStartupShort);
     s_Columns[ColStartup - 1].bRadio   = true;
+    s_Columns[ColStartup - 1].bSortable = true;
 
     s_nList = (int) s_Page.nCount;
     TWidget *pList = Add (WidgetList, LayoutRow (&Layout, LayoutRoom (&Layout)
@@ -607,6 +779,7 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
     pList->pItems   = s_Items;
     pList->pColumns = s_Columns;
     pList->nColumns = LIST_COLUMNS;
+    pList->pNameHeader = Str (StrColumnName);
     pList->nItems   = pChooser->nCount + 1;
     // The startup volume, or the first one — and on a card with no volume at
     // all, the only row there is, which is the one that makes one.
@@ -614,6 +787,10 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
                     : RowOf (pChooser->nStartup >= 0 ? pChooser->nStartup : 0);
     // The keyboard starts on the name, where reading starts.
     pList->nCell    = 0;
+    // And the row in view: sorted by System, the startup volume can be the
+    // last of a dozen, and a page that opened on a selection below its edge
+    // described a row nobody could see.
+    WidgetListReveal (pList, pTheme);
 
     ChooserSync (pChooser);
     ChooserRepaint (pSurface);

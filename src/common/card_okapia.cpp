@@ -34,8 +34,9 @@
  *  volumes, it does not touch them.
  */
 
-// Enough for any card worth booting from, and it costs 8 KB of stack-free BSS.
-static const unsigned MAX_VOLUMES = 8;
+// The same as the boot menu's CHOOSER_MAX (okapia_chooser.h), so that both see
+// the same card; about 150 bytes of BSS per volume.
+static const unsigned MAX_VOLUMES = 32;
 static THfsVolumeInfo s_Volumes[MAX_VOLUMES];
 static unsigned s_nVolumes = 0;
 

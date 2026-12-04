@@ -32,6 +32,9 @@ void WidgetClear (TWidget *pWidget)
     pWidget->nCell     = 0;
     pWidget->nCellPick = -1;
     pWidget->bSecret   = false;
+    pWidget->pNameHeader = 0;
+    pWidget->nSortColumn = -1;
+    pWidget->bSortDown   = false;
 }
 
 
@@ -124,10 +127,28 @@ static unsigned RowHeight (const TWidget *pWidget, const TTheme *pTheme)
 // A column is as wide as its heading or its mark, whichever is the broader, with
 // a gutter on each side. Measured rather than chosen, because these headings are
 // translated and French runs longer than English almost everywhere.
+// The sort mark's half height: its triangle is 2n+1 wide and n+1 high, sized
+// from the line as the pop-up's is from the control. Larger than the pop-up's:
+// it is pale, and a pale mark has to be bigger to be seen at all.
+static unsigned SortHalf (const TTheme *pTheme)
+{
+    const unsigned n = pTheme->M.nLineHeight * 2 / 7;
+    return n < 4 ? 4 : n;
+}
+
+// The room a sortable heading keeps beside its words for the mark, whether it
+// wears it or not: a column that widened when it was clicked would move every
+// other one.
+static unsigned SortRoom (const TTheme *pTheme)
+{
+    return pTheme->M.nGap / 2 + 2 * SortHalf (pTheme) + 1;
+}
+
 static unsigned ColumnWidth (const TTheme *pTheme, const TListColumn *pColumn)
 {
-    const unsigned nText = pColumn->pHeader != 0
-                         ? GfxTextWidth (pTheme->pBodyFont, pColumn->pHeader) : 0;
+    const unsigned nText = (pColumn->pHeader != 0
+                            ? GfxTextWidth (pTheme->pBodyFont, pColumn->pHeader) : 0)
+                         + (pColumn->bSortable ? SortRoom (pTheme) : 0);
     const unsigned nBody = pColumn->Kind == ListCellMark ? pTheme->M.nCheckSize
                                                          : pColumn->nWidth;
     const unsigned nWide = nText > nBody ? nText : nBody;
@@ -284,6 +305,21 @@ TRect WidgetListCellRect (const TWidget *pWidget, const TTheme *pTheme, int nIte
     return WidgetListCell (pWidget, pTheme, nItem, nColumn);
 }
 
+int WidgetListHeaderAt (const TWidget *pWidget, const TTheme *pTheme, int nX, int nY)
+{
+    const TRect Head = WidgetListHeader (pWidget, pTheme);
+    if (Head.nHeight == 0 || !RectContains (Head, nX, nY))
+    {
+        return -1;
+    }
+    const unsigned nColumn = WidgetListColumnAt (pWidget, pTheme, nX);
+    if (nColumn == 0)
+    {
+        return pWidget->pNameHeader != 0 ? 0 : -1;
+    }
+    return pWidget->pColumns[nColumn - 1].bSortable ? (int) nColumn : -1;
+}
+
 int WidgetListItemAt (const TWidget *pWidget, const TTheme *pTheme, int nX, int nY)
 {
     const TRect Rows = ListRows (pWidget, pTheme);
@@ -320,6 +356,27 @@ void WidgetListReveal (TWidget *pWidget, const TTheme *pTheme)
     }
 }
 
+// The triangle beside the heading the rows are sorted by, after the words at
+// nX: apex up for ascending, down for descending. Nearly equilateral (n wide on
+// each side of its axis, 3n/2 high, so a row is 2/3 of a pixel wider each side
+// than the one before), filled in a mid grey and with no outline: it says
+// which way the rows run without competing with the headings for the eye. A
+// solid black one is the pop-up's, and there it means a menu.
+static void DrawSortMark (TSurface *pSurface, const TTheme *pTheme, int nX, int nTop,
+                          bool bDown)
+{
+    const int nHalf = (int) SortHalf (pTheme);
+    const int nHigh = nHalf * 3 / 2;
+    const int nCX = nX + (int) pTheme->M.nGap / 2 + nHalf;
+    const int nCY = nTop + ((int) pTheme->M.nLineHeight - (nHigh + 1)) / 2;
+    for (int row = 0; row <= nHigh; row++)
+    {
+        const int nY = bDown ? nCY + nHigh - row : nCY + row;
+        const int nOut = (row * 4 + 3) / 6;                 // 2/3 of row, rounded
+        GfxHLine (pSurface, nCX - nOut, nY, (unsigned) (2 * nOut + 1), ColorDim);
+    }
+}
+
 static void DrawList (TSurface *pSurface, const TTheme *pTheme, const TWidget *pWidget)
 {
     pTheme->DrawListFrame (pSurface, pWidget->Rect, pTheme);
@@ -330,11 +387,43 @@ static void DrawList (TSurface *pSurface, const TTheme *pTheme, const TWidget *p
     {
         for (unsigned i = 0; i < pWidget->nColumns; i++)
         {
-            const unsigned nWide = ColumnWidth (pTheme, &pWidget->pColumns[i]);
-            const TRect Box = Rect (ColumnLeft (pWidget, pTheme, i + 1), Head.nY, nWide,
-                                    pTheme->M.nLineHeight);
-            GfxTextBox (pSurface, pTheme->pBodyFont, Box, pWidget->pColumns[i].pHeader,
-                        ColorBlack, TextAlignCenter);
+            const TListColumn *pColumn = &pWidget->pColumns[i];
+            const unsigned nWide = ColumnWidth (pTheme, pColumn);
+            const int nLeft = ColumnLeft (pWidget, pTheme, i + 1);
+            if (!pColumn->bSortable)
+            {
+                GfxTextBox (pSurface, pTheme->pBodyFont,
+                            Rect (nLeft, Head.nY, nWide, pTheme->M.nLineHeight),
+                            pColumn->pHeader, ColorBlack, TextAlignCenter);
+                continue;
+            }
+            // The words and the mark's room centred together, so the heading
+            // stands where it stood before it could sort.
+            const unsigned nText = pColumn->pHeader != 0
+                                 ? GfxTextWidth (pTheme->pBodyFont, pColumn->pHeader) : 0;
+            const int nX = nLeft + ((int) nWide - (int) (nText + SortRoom (pTheme))) / 2;
+            GfxTextBox (pSurface, pTheme->pBodyFont,
+                        Rect (nX, Head.nY, nText + 1, pTheme->M.nLineHeight),
+                        pColumn->pHeader, ColorBlack, TextAlignLeft);
+            if (pWidget->nSortColumn == (int) i + 1)
+            {
+                DrawSortMark (pSurface, pTheme, nX + (int) nText, Head.nY, pWidget->bSortDown);
+            }
+        }
+        // The name's heading, where the names start.
+        if (pWidget->pNameHeader != 0)
+        {
+            const TRect Rows = ListRows (pWidget, pTheme);
+            const int nX = Rows.nX + (int) pTheme->M.nGap
+                         + (int) ColumnsWidth (pWidget, pTheme, true);
+            const unsigned nText = GfxTextWidth (pTheme->pBodyFont, pWidget->pNameHeader);
+            GfxTextBox (pSurface, pTheme->pBodyFont,
+                        Rect (nX, Head.nY, nText + 1, pTheme->M.nLineHeight),
+                        pWidget->pNameHeader, ColorBlack, TextAlignLeft);
+            if (pWidget->nSortColumn == 0)
+            {
+                DrawSortMark (pSurface, pTheme, nX + (int) nText, Head.nY, pWidget->bSortDown);
+            }
         }
         GfxFill (pSurface,
                  Rect (Head.nX, Head.nY + (int) Head.nHeight - (int) pTheme->M.nStroke,

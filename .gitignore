@@ -55,6 +55,7 @@ tests/host/check_rom
 tests/host/check_card
 tests/host/check_install
 tests/host/check_prefs_file
+tests/host/check_inventory
 tests/host/make_large_volume
 tests/host/render_chooser
 tests/host/render_pages

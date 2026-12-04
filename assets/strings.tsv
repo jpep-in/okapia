@@ -102,6 +102,7 @@ mount_as	Mount as	Monter comme
 mount_hd	Hard disk	Disque dur
 mount_cd	CD-ROM	CD-ROM
 mount_verb	Mount	Monter
+column_name	Name	Nom
 rom_is	ROM:	ROM :
 rom_of_volume	on this volume	du volume
 rom_none	none	aucune

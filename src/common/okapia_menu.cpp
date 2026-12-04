@@ -315,6 +315,10 @@ static void GatherVolumes (TChooser *pChooser)
             break;
         }
     }
+
+    // In the order the page shows, which the card's directory does not give:
+    // by System and name until a heading is clicked (ChooserSort).
+    ChooserSort (pChooser);
 }
 
 // What the user chose, onto the card. Every `disk` line is replaced rather than
@@ -1493,9 +1497,10 @@ static int ChooserAdapter (int nIndex)
     return (int) ChooserOperate (&s_Chooser, nIndex, s_nCell);
 }
 
-static void ChooserChanged (TScreen *)
+static void ChooserChanged (TScreen *pScreen)
 {
     ChooserSync (&s_Chooser);
+    ChooserTouch (pScreen);
 }
 
 // Answered by the settings page and handled by the window, which owns the

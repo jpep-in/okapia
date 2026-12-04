@@ -462,6 +462,124 @@ int main (void)
                 "and a disabled box does not answer");
     }
 
+    // An arrow key moves the selection, and the line under the list follows it
+    // on the screen and not only in the model: the screen repaints only what the
+    // event reached, so the line kept naming the row before until a click
+    // repainted the page. The loop's answer to ScreenChanged is ChooserSync()
+    // and then ChooserTouch(), done here as it does them.
+    {
+        Open ();
+        TWidget *pW = 0;
+        ChooserWidgets (&pW);
+        const int nList = FindList ();
+        ScreenFocus (&s_Screen, nList);
+        Select (0);
+        s_Screen.bDirtyAll   = false;
+        s_Screen.nDirtyCount = 0;
+        const TScreenReply R = Send (Key (OkKeyDown, 0));
+        ChooserSync (&s_Model);
+        ChooserTouch (&s_Screen);
+        Expect (R.Result == ScreenChanged && ChooserSelected () == 1, "down selects the next volume");
+        const char *pPath = s_Model.Volumes[1].Path;
+        int nDetail = -1;
+        const unsigned nAll = ChooserWidgets (&pW);
+        for (unsigned i = 0; i < nAll; i++)
+        {
+            if (pW[i].Type != WidgetList && pW[i].pText != 0
+                && strncmp (pW[i].pText, pPath, strlen (pPath)) == 0)
+            {
+                nDetail = (int) i;
+            }
+        }
+        bool bTouched = s_Screen.bDirtyAll;
+        for (unsigned i = 0; i < s_Screen.nDirtyCount; i++)
+        {
+            bTouched = bTouched || (int) s_Screen.nDirty[i] == nDetail;
+        }
+        Expect (nDetail >= 0, "the line under the list names it");
+        Expect (bTouched && !s_Screen.bDirtyAll,
+                "and is repainted, without repainting the whole page");
+    }
+
+    // The order: by System and then by name until a heading is clicked, the
+    // startup volume followed wherever it goes. The card's directory gave the
+    // order before, which on APFS is a hash and on FAT the order of copying.
+    {
+        ChooserSample (&s_Model);
+        ChooserSort (&s_Model);
+        static const char *const Want[] =
+            { "Système 6.0.8", "Macintosh HD", "Mac HD 7.6", "Mac OS 8.1", "Mac OS 8.6",
+              "Mac OS 8.6 install", "Travaux" };
+        bool bOrder = s_Model.nCount == sizeof Want / sizeof Want[0];
+        for (unsigned i = 0; bOrder && i < s_Model.nCount; i++)
+        {
+            bOrder = strcmp (s_Model.Volumes[i].Name, Want[i]) == 0;
+        }
+        Expect (bOrder, "by System, ties by name, the volume without a System last");
+        Expect (s_Model.nStartup == 1 && strcmp (s_Model.Volumes[1].Name, "Macintosh HD") == 0,
+                "and the startup volume is still the one that starts");
+    }
+    {
+        Open ();
+        TWidget *pW = 0;
+        ChooserWidgets (&pW);
+        const int nList = FindList ();
+        const TWidget *pL = &pW[nList];
+        // Where each heading answers, found by asking the widget, as the
+        // screen does.
+        int nAt[LIST_COLUMNS + 1][2];
+        for (unsigned c = 0; c <= LIST_COLUMNS; c++)
+        {
+            nAt[c][0] = nAt[c][1] = -1;
+        }
+        for (int y = pL->Rect.nY; y < pL->Rect.nY + 40; y++)
+        {
+            for (int x = pL->Rect.nX; x < pL->Rect.nX + (int) pL->Rect.nWidth; x++)
+            {
+                const int c = WidgetListHeaderAt (pL, &s_Theme, x, y);
+                if (c >= 0 && nAt[c][0] < 0)
+                {
+                    nAt[c][0] = x;
+                    nAt[c][1] = y;
+                }
+            }
+        }
+        bool bAll = true;
+        for (unsigned c = 0; c <= LIST_COLUMNS; c++)
+        {
+            bAll = bAll && nAt[c][0] >= 0;
+        }
+        Expect (bAll, "every heading sorts, the name's included");
+        Expect (pL->nSortColumn == ColSystem && !pL->bSortDown,
+                "the System heading wears the mark, ascending");
+
+        const char *pChosen = s_Model.Volumes[ChooserSelected ()].Path;
+        char Chosen[64];
+        snprintf (Chosen, sizeof Chosen, "%s", pChosen);
+        TEvent Down = { EventMouseDown, 0, 0, 0, nAt[ColSystem][0], nAt[ColSystem][1] };
+        const TScreenReply R = ScreenEvent (&s_Screen, &Down);
+        Expect (R.Result == ScreenActivated && R.nIndex == nList
+                && R.nCell == (LIST_HEADER_CELL | ColSystem),
+                "a click on a heading answers as the heading");
+        ChooserOperate (&s_Model, R.nIndex, R.nCell);
+        Expect (s_Model.bSortDown && pL->bSortDown
+                && strcmp (s_Model.Volumes[0].Name, "Mac OS 8.6") == 0
+                && strcmp (s_Model.Volumes[s_Model.nCount - 1].Name, "Travaux") == 0,
+                "the same heading again turns the order round, data volumes still last");
+        Expect (strcmp (s_Model.Volumes[ChooserSelected ()].Path, Chosen) == 0,
+                "and the selection stays on its volume");
+        Expect (s_Model.nStartup >= 0
+                && strcmp (s_Model.Volumes[s_Model.nStartup].Name, "Macintosh HD") == 0,
+                "as does the startup mark");
+
+        TEvent Name = { EventMouseDown, 0, 0, 0, nAt[0][0], nAt[0][1] };
+        const TScreenReply N = ScreenEvent (&s_Screen, &Name);
+        ChooserOperate (&s_Model, N.nIndex, N.nCell);
+        Expect (s_Model.Sort == SortName && !s_Model.bSortDown && pL->nSortColumn == 0
+                && strcmp (s_Model.Volumes[0].Name, "Mac HD 7.6") == 0,
+                "another heading sorts by itself, ascending");
+    }
+
     // The keyboard reaches everything, and Escape destroys nothing.
     Open ();
     unsigned nFocusable = 0;

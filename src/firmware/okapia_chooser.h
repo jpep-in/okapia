@@ -20,9 +20,11 @@
 
 #include "okapia_widgets.h"
 
-// Enough for any card worth booting from, and the same ceiling the kernel's own
-// inventory uses.
-static const unsigned CHOOSER_MAX = 8;
+// The same ceiling the kernel's own inventory uses. Eight was too few: a card
+// holding each System's installed disk and its CD has a dozen images, and the
+// ones past the eighth were left out of the list without a word. The list
+// scrolls, so the screen sets no limit; each volume costs about 230 bytes here.
+static const unsigned CHOOSER_MAX = 32;
 
 // One volume, as the chooser needs it. The strings are copied in rather than
 // pointed at: the caller's inventory is free to go away, and a screen that
@@ -75,11 +77,27 @@ struct TChooserVolume
     char RomVersion[16];                // and its 'vers', "1.1.2"; "" when it states none
 };
 
+// What the volumes are listed by: a heading of the table, clicked. The first is
+// zero so that a model nobody has sorted yet is in the default order, by System
+// and then by name, which puts each System's disk beside its CD. The directory's
+// own order was the default before, and it is no order at all: APFS returns its
+// hash order and FAT the order the files were copied in.
+enum TChooserSort
+{
+    SortSystem,
+    SortName,
+    SortMounted,                        // mounted first
+    SortMountAs,                        // hard disk, read-only, CD-ROM
+    SortStartup                         // the startup volume first
+};
+
 struct TChooser
 {
     TChooserVolume Volumes[CHOOSER_MAX];
     unsigned       nCount;
     int            nStartup;            // the volume that boots, or -1
+    TChooserSort   Sort;                // which heading, and which way
+    bool           bSortDown;
     // Which emulator this kernel image actually carries — one per image, since
     // the two cores define the same symbols (docs/contributing/build.md). Handed in as data so
     // the screen can say that starting the other one means going round through
@@ -123,10 +141,25 @@ unsigned ChooserWidgets (TWidget **ppList);
 // calls it too, so the screen and the silent boot cannot disagree.
 void ChooserSettleEngines (TChooser *pChooser);
 
+// Puts the volumes in the order Sort and bSortDown say, keeping nStartup on the
+// same volume. Ties go by name, then by file, always ascending, so the order is
+// the same on every card that holds the same files. A volume without a System
+// goes after the others whichever way the System heading points: there is
+// nothing to compare it by, and a list that opened on data volumes would hide
+// the Systems under them.
+void ChooserSort (TChooser *pChooser);
+
 // Brings the controls in step with whichever volume is selected: what is true
 // of one is not true of the next, and a tick box left showing the last one's
 // answer is worse than no tick box at all.
 void ChooserSync (TChooser *pChooser);
+
+// Marks for repainting what ChooserSync() restates outside the list. The screen
+// repaints only the component an event reached, so an arrow key that moved the
+// selection left the line under the list naming the row before, until a click
+// repainted the whole page. Called after ChooserSync() when the selection moves.
+struct TScreen;
+void ChooserTouch (TScreen *pScreen);
 
 // What the control at nIndex means. The model is brought up to date first, so a
 // control that only changes the model answers ChooserNothing and the caller has

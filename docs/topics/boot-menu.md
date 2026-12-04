@@ -40,6 +40,16 @@ without looking away from it (`okapia_chooser.cpp`, columns `ColMounted` … `Co
 | line under the list | about the selected volume: its file, free space (a CD's size) and state, ready or in use |
 | Emulator | 68k (Basilisk II) or PowerPC (SheepShaver): active for a universal System, greyed but shown otherwise; for a volume with no System the whole line (label, popup, ROM) is hidden (`StateHidden`: not drawn, not hit, not focused), since it would name an emulator and a ROM for something that cannot start. Beside it, the ROM that would start the volume, in the engines' order (`RomText()` in `okapia_chooser.cpp`): `romppc` when the card holds it — named, like `rom`, by what its header says (`RomLabel()` in `okapia_rom.cpp`: "Power Mac 9500 $077D.28F1 (okapia-ppc.rom)", the major version at offset 8 and the minor at `0x12` as the Technical Notes' ROM table gives them, a name by checksum where the machine is established or by the Old World nanokernel's board code name, "Mac OS ROM" for a New World file copied plain, whose version stayed in its resource fork) — then the volume's own "Mac OS ROM" with the short version of its `'vers'` 1, as the Finder's Get Info gives it ("Mac OS ROM 1.1.2 du volume"; HFS or HFS+, `HfsRomFileName()`), or of its `'gvrs'` 1 when it has no `'vers'` 1 (the 9.2.2 CD's file: `'gvrs'` 1 "8.8.1", and a `'vers'` 2 "1.0" that is the package's), or as a last resort of its `'vers'` 2, the package's version (8.6's file has nothing else: "Mac OS ROM 8.6 du volume"), then `rom`; `rom` for the 68k. It changes with the emulator chosen |
 
+**The order.** By System and then by name, which puts each System's disk beside its CD; a volume with no System
+last, whichever way the heading points. Clicking a heading (the name's included) sorts by it, ascending; clicking it
+again turns the order round. The heading in force wears a small triangle in mid grey with no outline, up for
+ascending, down for descending (`DrawSortMark()` in `okapia_widgets.cpp`): pale grey was too faint to find, and
+solid black is the pop-up's mark.
+The selection and the startup mark stay on their volumes, and the selected row is brought into view, as it is when
+the page opens (`ChooserSort()` in `okapia_chooser.cpp`). The order is not kept between starts. The card's own
+order was used before: APFS returns entries in its hash order and FAT in the order the files were copied, so the
+same card listed differently on each.
+
 A list column is a mark (tick or radio), text or a pop-up (`TListColumn::Kind` in `okapia_widgets.h`), and leads
 the row or follows the name (`bLeading`). A pop-up cell opens the screen's one menu over the cell
 (`MenuOpenCell()` in `okapia_screen.cpp`); the answer comes back as the list's `nCellPick` with the column, the
@@ -373,6 +383,18 @@ levels — note, caution, stop — because they are a promise about consequences
   sleeps through the scheduler once there is one (`FwSleep()`).
 - **A redraw of the whole screen at every event** flickered and, under a QEMU window, cost enough to queue the
   pointer's reports.
+- **A page that restates other components on `ScreenChanged` must touch them.** The screen repaints only the component
+  the event reached: an arrow key moved the chooser's selection and left the line under the list, and the ROM line,
+  naming the row before until a click repainted the page. `ChooserTouch()` marks what `ChooserSync()` restates
+  (`check_chooser`).
+- **The volume list had a ceiling of eight** (`CHOOSER_MAX`, and `MAX_VOLUMES` in `card_okapia.cpp`): a card holding
+  each System's disk and its CD has a dozen images, and the ones after the eighth in the directory's order were left
+  out without a word. Both are 32 now, the list scrolls, and `HfsInventory()` logs what it leaves out
+  (`check_inventory`).
+- **A sorted list moves the rows under the indices.** The startup mark (`nStartup`) and the selection (`nChoice`)
+  are positions: `ChooserSort()` carries `nStartup` along with its volume, and a heading click puts the selection
+  back on its volume by path. The heading reports itself as `LIST_HEADER_CELL | column`, far above any mark, so a
+  page that does not sort never mistakes it for one.
 
 ## Development notes
 
@@ -404,7 +426,7 @@ levels — note, caution, stop — because they are a promise about consequences
 
 ## References
 
-- Tests: `tests/host/check_geometry.cpp`, `check_screen.cpp`, `check_chooser.cpp`, `check_pages.cpp` (the network
+- Tests: `tests/host/check_geometry.cpp`, `check_screen.cpp`, `check_chooser.cpp`, `check_inventory.cpp`, `check_pages.cpp` (the network
   page's behaviour, its password never drawn or copied); renders: `render_specimen`, `render_chooser`, `render_pages`
   (`-network.ppm`)
 - Mac OS 8's tab control: `kControlTabLargeProc` (128) and `kControlTabSmallProc` (129), "new with the Appearance

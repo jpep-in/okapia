@@ -332,11 +332,21 @@ unsigned HfsInventory (THfsVolumeInfo *pList, unsigned nMax)
 
     unsigned nFound = 0;
     struct dirent *pEntry;
-    while (nFound < nMax && (pEntry = readdir (pDir)) != 0)
+    while ((pEntry = readdir (pDir)) != 0)
     {
         if (!LooksLikeAnImage (pEntry->d_name))
         {
             continue;
+        }
+        // Said rather than done quietly: the directory's order decides which
+        // images are left out, so the volume that goes missing is a different
+        // one from card to card, and nothing on the screen would say why.
+        if (nFound == nMax)
+        {
+            CLogger::Get ()->Write (FROM, LogWarning,
+                                    "More than %u images on the card: %s and any after it are not listed",
+                                    nMax, pEntry->d_name);
+            break;
         }
 
         // Built by hand rather than with snprintf: a truncated path would
