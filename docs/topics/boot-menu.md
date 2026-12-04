@@ -192,6 +192,8 @@ line. Nothing is stored for the settled cases: a stored answer that repeats what
 contradict it. Measured on the test images: System 7.1 has no PowerPC resource; 7.6 carries `cfrg`×10,
 `nlib`×10, `ntrb`×8, `ndrv`×7 — from 7.5 on, one System file carries both.
 
+An `engine` line is split at its **last** space: the path has spaces of its own (`/Mac OS 8.1.dsk 68k`).
+
 The firmware is handed the engine as data (`FirmwareRun (TFirmwareEngine)`) and answers
 `FirmwareWantedEngine()`; it never knows Basilisk or SheepShaver exist.
 

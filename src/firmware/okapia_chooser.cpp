@@ -653,6 +653,16 @@ unsigned ChooserEngineLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE
     return n;
 }
 
+int ChooserEngineLinePath (const char *pLine)
+{
+    int nLast = -1;
+    for (int i = 0; pLine[i] != '\0'; i++)
+    {
+        nLast = pLine[i] == ' ' ? i : nLast;
+    }
+    return nLast;
+}
+
 TChooserCPU ChooserStartupEngine (const TChooser *pChooser)
 {
     if (pChooser->nStartup < 0 || pChooser->nStartup >= (int) pChooser->nCount)

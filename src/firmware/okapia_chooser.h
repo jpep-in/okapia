@@ -201,6 +201,12 @@ unsigned ChooserCdromLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE]
 unsigned ChooserEngineLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE],
                              unsigned nMax);
 
+// How long the path of an `engine` line is: up to its last space, since the
+// path has spaces of its own ("/Mac OS 8.1.dsk 68k"). -1 with no space at all.
+// Split at the first, it was "/Mac", which named no volume, and the answer
+// was never applied.
+int ChooserEngineLinePath (const char *pLine);
+
 // Which driver the Macintosh is to start from, as the `bootdriver` preference
 // states it: main.cpp:139 writes it into the parameter RAM at 0x7a, which is
 // where a Macintosh keeps its startup device, and SheepShaver reads the same

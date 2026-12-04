@@ -991,6 +991,12 @@ int main (void)
         Expect (strstr (RomLine (), Want) != 0, "the volume's ROM with its version");
     }
 
+    printf ("\nAn engine line read back\n");
+    Expect (ChooserEngineLinePath ("/Mac OS 8.1.dsk 68k") == 15,
+            "the path runs to the last space, spaces of its own and all");
+    Expect (ChooserEngineLinePath ("/a powerpc") == 2, "a path without spaces as before");
+    Expect (ChooserEngineLinePath ("/nospace") == -1, "a line with no answer is no line");
+
     printf ("\n%u failure(s)\n", s_nFailures);
     free (s_pPixels);
     return s_nFailures == 0 ? 0 : 1;

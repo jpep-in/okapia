@@ -218,16 +218,13 @@ static void GatherVolumes (TChooser *pChooser)
             break;
         }
         // "<path> <engine>" — the path first because that is what identifies
-        // the volume, and one space because SavePrefsToStream writes one.
-        const char *pSpace = pLine;
-        while (*pSpace != '\0' && *pSpace != ' ')
-        {
-            pSpace++;
-        }
-        if (*pSpace == '\0')
+        // the volume (ChooserEngineLinePath).
+        const int nPath = ChooserEngineLinePath (pLine);
+        if (nPath < 0)
         {
             continue;
         }
+        const char *pSpace = pLine + nPath;
         const unsigned nPathLen = (unsigned) (pSpace - pLine);
         const bool bPowerPC = pSpace[1] == 'p';
         for (unsigned i = 0; i < pChooser->nCount; i++)
