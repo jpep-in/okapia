@@ -75,6 +75,12 @@ struct TChooserVolume
     unsigned long nTotalKB;             // what a read-only volume is asked for
     char Rom[32];                       // its own "Mac OS ROM" (type tbxi), by name; "" for none
     char RomVersion[16];                // and its 'vers', "1.1.2"; "" when it states none
+    // Fast start when this volume starts the Macintosh: guest time at
+    // GUEST_CLOCK_FAST_SPEED until the Finder (guest_clock.cpp). Per volume,
+    // because it helps where the start is long and idles cleanly (Mac OS 9.1
+    // to 9.2.2 on their own ROM) and nowhere else, and it is the System that
+    // decides that. A `faststart <path>` line.
+    bool bFastStart;
 };
 
 // What the volumes are listed by: a heading of the table, clicked. The first is
@@ -206,6 +212,11 @@ unsigned ChooserEngineLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE
 // Split at the first, it was "/Mac", which named no volume, and the answer
 // was never applied.
 int ChooserEngineLinePath (const char *pLine);
+
+// The `faststart` lines, same contract: one path per volume asked to start
+// fast, mounted or not, so the answer survives a volume being put aside.
+unsigned ChooserFastStartLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE],
+                                unsigned nMax);
 
 // Which driver the Macintosh is to start from, as the `bootdriver` preference
 // states it: main.cpp:139 writes it into the parameter RAM at 0x7a, which is

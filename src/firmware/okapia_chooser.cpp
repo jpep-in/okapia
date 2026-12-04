@@ -47,6 +47,7 @@ static int s_nList     = -1;
 static int s_nDetail   = -1;
 static int s_nRom      = -1;
 static int s_nEngine   = -1;
+static int s_nFast     = -1;
 
 // The two answers the emulator popup offers, in the order TChooserCPU numbers
 // them minus the two that are not answers: index 0 is CPU68k, index 1 is
@@ -448,6 +449,12 @@ void ChooserSync (TChooser *pChooser)
         {
             WidgetSetState (&s_Widgets[s_nRom], bShown ? StateNormal : StateHidden);
         }
+        if (s_nFast >= 0)
+        {
+            WidgetSetState (&s_Widgets[s_nFast],
+                            !bShown ? StateHidden
+                            : pChooser->Volumes[nSel].bFastStart ? StateChecked : StateNormal);
+        }
     }
 
     // Nothing to start from is not an error to report at the last moment: the
@@ -473,6 +480,7 @@ void ChooserTouch (TScreen *pScreen)
         ScreenTouch (pScreen, s_nEngine - 1);
         ScreenTouch (pScreen, s_nEngine);
     }
+    ScreenTouch (pScreen, s_nFast);
     ScreenTouch (pScreen, s_Page.nStart);
 }
 
@@ -489,6 +497,19 @@ TChooserAction ChooserOperate (TChooser *pChooser, int nIndex, unsigned nCell)
         if (v->CPU == CPUUniversal)
         {
             v->Engine = s_Widgets[s_nEngine].nChoice == 1 ? CPUPowerPC : CPU68k;
+        }
+        ChooserSync (pChooser);
+        return ChooserNothing;
+    }
+
+    if (nIndex == s_nFast && nSel >= 0)
+    {
+        // Hidden, and so out of reach, on a volume with no System; tested here
+        // as well for the reason the popup's is.
+        TChooserVolume *v = &pChooser->Volumes[nSel];
+        if (v->bBootable && v->System[0] != '\0')
+        {
+            v->bFastStart = !v->bFastStart;
         }
         ChooserSync (pChooser);
         return ChooserNothing;
@@ -663,6 +684,21 @@ int ChooserEngineLinePath (const char *pLine)
     return nLast;
 }
 
+unsigned ChooserFastStartLines (const TChooser *pChooser, char Lines[][CHOOSER_LINE],
+                                unsigned nMax)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < pChooser->nCount && n < nMax; i++)
+    {
+        if (pChooser->Volumes[i].bFastStart)
+        {
+            StrAppend (Lines[n], CHOOSER_LINE, 0, pChooser->Volumes[i].Path);
+            n++;
+        }
+    }
+    return n;
+}
+
 TChooserCPU ChooserStartupEngine (const TChooser *pChooser)
 {
     if (pChooser->nStartup < 0 || pChooser->nStartup >= (int) pChooser->nCount)
@@ -711,6 +747,16 @@ void ChooserDraw (TSurface *pSurface, TChooser *pChooser)
                                    0, StateNormal);
         pPopup->pItems = s_EngineItems;
         pPopup->nItems = 2;
+        // Fast start at the right end, the ROM taking what is between: both
+        // are about how this volume starts, and the box goes with the volume.
+        const unsigned nFast = pTheme->M.nCheckSize + pTheme->M.nGap
+                             + GfxTextWidth (pTheme->pBodyFont, Str (StrFastStart));
+        TRect Fast = RowLast (&Band, nFast, StateFocused);
+        Fast = Rect (Fast.nX,
+                     Fast.nY + (int) (pTheme->M.nButtonHeight - pTheme->M.nCheckSize) / 2,
+                     Fast.nWidth, pTheme->M.nCheckSize);
+        s_nFast = (int) s_Page.nCount;
+        Add (WidgetCheckbox, Fast, Str (StrFastStart), StateNormal);
         s_nRom = (int) s_Page.nCount;
         Add (WidgetLabel, RowRest (&Band, StateNormal), s_Rom, StateNormal);
     }

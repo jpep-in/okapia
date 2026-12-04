@@ -115,6 +115,7 @@ cpu_universal	universal	universel
 emulator	Emulator	Émulateur
 emulator_68k	68k (Basilisk II)	68k (Basilisk II)
 emulator_powerpc	PowerPC (SheepShaver)	PowerPC (SheepShaver)
+fast_start	Fast start	Démarrage rapide
 volume_name	Volume name	Nom du volume
 shared_group	Folder sharing	Partage de dossier
 share	Share	Partager

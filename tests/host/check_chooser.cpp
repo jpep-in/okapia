@@ -997,6 +997,35 @@ int main (void)
     Expect (ChooserEngineLinePath ("/a powerpc") == 2, "a path without spaces as before");
     Expect (ChooserEngineLinePath ("/nospace") == -1, "a line with no answer is no line");
 
+    printf ("\nFast start, per volume\n");
+    {
+        Open ();
+        const int nFast = Find (WidgetCheckbox, Str (StrFastStart));
+        TWidget *pW = 0;
+        ChooserWidgets (&pW);
+        Expect (nFast >= 0, "a fast start box on the line under the list");
+        Select (5);                                     // the 8.6, a System
+        Expect (nFast >= 0 && !(pW[nFast].nState & (StateHidden | StateChecked)),
+                "shown and clear for a volume with a System");
+        Operate (nFast);
+        Expect (s_Model.Volumes[5].bFastStart && (pW[nFast].nState & StateChecked),
+                "a click ticks it, for that volume");
+        Expect (ChooserFastStartLines (&s_Model, Out, CHOOSER_MAX) == 1
+                && strcmp (Out[0], s_Model.Volumes[5].Path) == 0,
+                "and the preferences get one line, its path");
+        Select (0);
+        Expect (!(pW[nFast].nState & StateChecked), "another volume keeps its own answer");
+        Select (4);                                     // no readable System
+        Expect (pW[nFast].nState & StateHidden, "a volume with no System has no box");
+        Operate (nFast);
+        Expect (!s_Model.Volumes[4].bFastStart, "and cannot be driven past it");
+        Select (5);
+        Operate (nFast);
+        Expect (!s_Model.Volumes[5].bFastStart
+                && ChooserFastStartLines (&s_Model, Out, CHOOSER_MAX) == 0,
+                "a second click clears it, and its line goes");
+    }
+
     printf ("\n%u failure(s)\n", s_nFailures);
     free (s_pPixels);
     return s_nFailures == 0 ? 0 : 1;

@@ -197,6 +197,7 @@ static void GatherVolumes (TChooser *pChooser)
         v->nFreeKB   = Found[i].FreeKB;
         v->nTotalKB  = Found[i].TotalKB;
         v->bMounted  = false;
+        v->bFastStart = false;
         // A CD image is offered as a CD, as the welcome page names it: what a
         // real Macintosh saw, and read-only. A `disk` line below still makes
         // it a hard disk, which is how the user's choice of one is kept.
@@ -238,6 +239,24 @@ static void GatherVolumes (TChooser *pChooser)
             if (k == nPathLen && a[k] == '\0')
             {
                 pChooser->Volumes[i].Engine = bPowerPC ? CPUPowerPC : CPU68k;
+                break;
+            }
+        }
+    }
+
+    // Which volumes start fast: a whole line is a path.
+    for (int nIndex = 0; ; nIndex++)
+    {
+        const char *pLine = PrefsFindString ("faststart", nIndex);
+        if (pLine == 0)
+        {
+            break;
+        }
+        for (unsigned i = 0; i < pChooser->nCount; i++)
+        {
+            if (strcmp (pChooser->Volumes[i].Path, pLine) == 0)
+            {
+                pChooser->Volumes[i].bFastStart = true;
                 break;
             }
         }
@@ -367,6 +386,18 @@ static void ApplyVolumes (const TChooser *pChooser)
     {
         PrefsAddString ("engine", Lines[i]);
         HostLog (FROM, HostLogNotice, "engine %s", Lines[i]);
+    }
+
+    // And fast start, replaced the same way.
+    const unsigned nFast = ChooserFastStartLines (pChooser, Lines, CHOOSER_MAX);
+    while (PrefsFindString ("faststart", 0) != 0)
+    {
+        PrefsRemoveItem ("faststart", 0);
+    }
+    for (unsigned i = 0; i < nFast; i++)
+    {
+        PrefsAddString ("faststart", Lines[i]);
+        HostLog (FROM, HostLogNotice, "faststart %s", Lines[i]);
     }
     SavePrefs ();
 }

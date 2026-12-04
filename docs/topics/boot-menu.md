@@ -194,13 +194,21 @@ contradict it. Measured on the test images: System 7.1 has no PowerPC resource; 
 
 An `engine` line is split at its **last** space: the path has spaces of its own (`/Mac OS 8.1.dsk 68k`).
 
+**Fast start**, per volume: the box at the right end of the line under the list, beside the ROM, shown for a
+volume with a System. Ticked, the volume gets a `faststart <path>` line, and when it is the startup volume
+`GuestClockStart()` runs guest time at 4× until the Finder is up and idle, a key or the button goes down, or the
+time limits (`guest_clock.cpp`, the idea Blue's). `OKAPIA_FASTSTART=<speed>` overrides the lines for every volume,
+0 or 1 turning it off. It pays where the start is long and the idle is seen, Mac OS 9.1 to 9.2.2 on their own ROM
+(the Finder in 5 s instead of 8 on 9.2.2); elsewhere it ends early or does little. On a board the 60 Hz tick keeps
+its own pace, which the log says.
+
 The firmware is handed the engine as data (`FirmwareRun (TFirmwareEngine)`) and answers
 `FirmwareWantedEngine()`; it never knows Basilisk or SheepShaver exist.
 
 ### Writing the preferences
 
 Everything the menu changes goes to `Okapia_Prefs` through one `SavePrefs()` when the window closes, which keeps lines it does not
-recognise. `disk`, `cdrom` and `engine` lines are **replaced**, not edited: the order is the setting.
+recognise. `disk`, `cdrom`, `engine` and `faststart` lines are **replaced**, not edited: the order is the setting.
 
 ### Four layers, one seam
 

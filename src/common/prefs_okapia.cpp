@@ -101,6 +101,9 @@ prefs_desc platform_prefs_items[] = {
 	// the question itself, and a stored answer would one day contradict it.
 	// Declared "multiple" for the same reason `disk` is: a card holds several.
 	{"engine", TYPE_STRING, true, "which emulator starts a universal System: <path> 68k|powerpc"},
+	// One line per volume that starts with fast start (guest_clock.cpp): the
+	// boot menu's box on the line under the volume list.
+	{"faststart", TYPE_STRING, true, "start this volume with fast start, guest time faster until the Finder: <path>"},
 	// One card, two Macintoshes, and they do not take the same ROM: SheepShaver
 	// runs a real PowerMac ROM where Basilisk replaces the Toolbox. Falls back
 	// to `rom` when absent, so a card written before this keyword existed still

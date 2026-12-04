@@ -1,6 +1,9 @@
 /*
  * guest_clock.cpp — the Macintosh's sense of elapsed time, and fast start
- * (guest_clock.h). Experimental, off by default: OKAPIA_FASTSTART=<speed>.
+ * (guest_clock.h). Experimental, off by default: per volume, a `faststart <path>`
+ * line for the startup volume (the boot menu's box) runs it at
+ * GUEST_CLOCK_FAST_SPEED; OKAPIA_FASTSTART=<speed> overrides that for every
+ * volume, 0 or 1 turning it off.
  *
  * Guest time is base_guest + (host - base_host) x speed, re-based at every
  * change of speed, so it never goes back and never jumps. Fast start runs it
@@ -30,6 +33,7 @@
 #include <string.h>
 
 #include "cpu_emulation.h"
+#include "prefs.h"
 
 #define FROM "guest-clock"
 
@@ -115,6 +119,37 @@ static void End (const char *pWhy)
     LogCalibrations ("At the end of fast start");
 }
 
+// The speed the boot menu's box asks for. Four brought Mac OS 9.2.2 on its own
+// ROM to the Finder in 5 s instead of 8 (the NanoKernel 2 route, the JIT on).
+static const unsigned GUEST_CLOCK_FAST_SPEED = 4;
+
+// Whether the volume this start is made from has a `faststart` line. The
+// startup volume as the engines find it: the first `cdrom` when bootdriver is
+// the CD driver's (-62, cdrom.h), else the first `disk`, without the `*` that
+// mounts it read-only.
+static bool StartupFastStart (void)
+{
+    const bool bCd = PrefsFindInt32 ("bootdriver") == -62;
+    const char *pVolume = PrefsFindString (bCd ? "cdrom" : "disk");
+    if (pVolume == 0)
+    {
+        return false;
+    }
+    pVolume += *pVolume == '*' ? 1 : 0;
+    for (int i = 0; ; i++)
+    {
+        const char *pLine = PrefsFindString ("faststart", i);
+        if (pLine == 0)
+        {
+            return false;
+        }
+        if (strcmp (pLine, pVolume) == 0)
+        {
+            return true;
+        }
+    }
+}
+
 void GuestClockStart (void)
 {
     // Guest time goes on from where it was: a restart in place must not see
@@ -125,7 +160,8 @@ void GuestClockStart (void)
     s_bFinder = s_bIdled = s_bFinderLogged = false;
 
     const char *pSpeed = getenv ("OKAPIA_FASTSTART");
-    s_nSpeed = pSpeed != 0 ? (unsigned) atoi (pSpeed) : 1;
+    s_nSpeed = pSpeed != 0         ? (unsigned) atoi (pSpeed)
+             : StartupFastStart () ? GUEST_CLOCK_FAST_SPEED : 1;
     if (s_nSpeed <= 1)
     {
         s_nSpeed = 1;
