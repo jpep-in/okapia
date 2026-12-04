@@ -753,13 +753,14 @@ static void CheckHfsPlusRom (void)
         Expect (HfsRomFileName (pPath, Name, sizeof Name, Short, sizeof Short) == sizeof Rom
                 && strcmp (Short, "1.1") == 0, "cut to the room given, never past it");
     }
-    // The 9.2.2 CD's file: no 'vers' 1, its version in 'gvrs' 1; and a 'vers'
-    // 2 alone is the package's version, not the ROM's, so it says nothing.
+    // The 9.2.2 CD's file: no 'vers' 1, its version in 'gvrs' 1; 8.6's: a
+    // 'vers' 2 alone, the package's version, taken as the last resort.
     {
         struct { const char *pType; uint16_t nId; const char *pWant; const char *pWhat; } Cases[] =
         {
             { "gvrs", 1, "8.8.1", "no 'vers' 1: the 'gvrs' 1, laid out the same" },
-            { "vers", 2, "",      "a 'vers' 2 alone is the package's version: none given" },
+            { "vers", 2, "8.6",   "a 'vers' 2 alone (8.6's file): the package's version, the last resort" },
+            { "vers", 3, "",      "no 'vers' 1 or 2 and no 'gvrs' 1: none given" },
         };
         for (const auto &c : Cases)
         {
