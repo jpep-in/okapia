@@ -175,7 +175,12 @@ bool ScreenPaintDirty (TSurface *pSurface, TScreen *pScreen, TRect *pDamage)
     for (unsigned i = 0; i < pScreen->nDirtyCount; i++)
     {
         const TWidget *p = &pScreen->pWidgets[pScreen->nDirty[i]];
-        const TRect Around = RectInset (p->Rect, -(int) nReach, -(int) nReach);
+        // Words never wear a ring, and are laid out without the room for one:
+        // the new-volume sheet's note runs up to Cancel, and clearing a ring's
+        // reach around it took the button's left edge with it.
+        const bool bWords = p->Type == WidgetLabel || p->Type == WidgetParagraph;
+        const int nOut = bWords ? 0 : (int) nReach;
+        const TRect Around = RectInset (p->Rect, -nOut, -nOut);
         GfxFill (pSurface, Around, pScreen->Background);
         WidgetDraw (pSurface, pScreen->pTheme, p);
         *pDamage = RectUnion (*pDamage, Around);

@@ -409,6 +409,9 @@ levels — note, caution, stop — because they are a promise about consequences
   each System's disk and its CD has a dozen images, and the ones after the eighth in the directory's order were left
   out without a word. Both are 32 now, the list scrolls, and `HfsInventory()` logs what it leaves out
   (`check_inventory`).
+- **A label repainted alone clears only its own rectangle.** `ScreenPaintDirty()` clears a focus ring's reach
+  around a dirty control, but words are laid out with no room for a ring: the new-volume note runs up to Cancel,
+  and clearing around it at every change of size took the button's left edge (`check_screen`).
 - **A sorted list moves the rows under the indices.** The startup mark (`nStartup`) and the selection (`nChoice`)
   are positions: `ChooserSort()` carries `nStartup` along with its volume, and a heading click puts the selection
   back on its volume by path. The heading reports itself as `LIST_HEADER_CELL | column`, far above any mark, so a

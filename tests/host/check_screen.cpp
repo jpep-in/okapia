@@ -659,6 +659,40 @@ static void CheckMouse (void)
     Expect (S.nFocus == WStart, "Tab starts again from the first control");
 }
 
+// A label repainted on its own clears its own rectangle and nothing more. The
+// new-volume sheet's note runs up to Cancel, and clearing a focus ring's reach
+// around the note took the button's left edge with it at every change.
+static void CheckRepaintBeside (void)
+{
+    printf ("Repainting a label beside a button\n");
+    static const unsigned W_ = 240, H_ = 60;
+    static unsigned char Before[W_ * H_ * 4], After[W_ * H_ * 4];
+    TSurface A = { Before, W_, H_, W_ * 4 };
+    TSurface B = { After,  W_, H_, W_ * 4 };
+
+    TWidget V[2];
+    WidgetClear (&V[0]);
+    WidgetClear (&V[1]);
+    V[0].Type  = WidgetLabel;
+    V[0].Rect  = Rect (10, 10, 100, s_Theme.M.nLineHeight);
+    V[0].pText = "note";
+    V[1].Type  = WidgetButton;
+    V[1].Rect  = Rect (110, 6, 80, s_Theme.M.nButtonHeight);
+    V[1].pText = "Cancel";
+
+    GfxClear (&A, ColorWhite);
+    WidgetDrawAll (&A, &s_Theme, V, 2);
+    memcpy (After, Before, sizeof Before);
+
+    TScreen S;
+    ScreenInit (&S, &s_Theme, V, 2);
+    TRect Damage;
+    ScreenPaintDirty (&B, &S, &Damage);     // the first paint is the whole page's
+    ScreenTouch (&S, 0);
+    Expect (ScreenPaintDirty (&B, &S, &Damage), "the label alone is repainted");
+    Expect (memcmp (Before, After, sizeof Before) == 0, "and the button beside it is whole");
+}
+
 int main (void)
 {
     CheckTraversal ();
@@ -669,6 +703,7 @@ int main (void)
     CheckSelection ();
     CheckMenu ();
     CheckMouse ();
+    CheckRepaintBeside ();
 
     printf ("\n%u failure(s)\n", s_nFailures);
     return s_nFailures == 0 ? 0 : 1;
