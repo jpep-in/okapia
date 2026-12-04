@@ -58,8 +58,10 @@ same reply a tick gives.
 What cannot be done is greyed per line: the startup volume cannot be unmounted under itself, a volume without
 a System cannot become the startup disk. **+ New volume…** makes an empty HFS volume: it asks only the
 Macintosh volume name (27 characters) and a size that fits the card; the firmware picks the file name. The size is
-typed in megabytes (digits only, 1 up to the largest stop) or set with a slider whose stops are the round sizes
-that fit (20 MB to 2 GB) and, when it falls between two, the most the card can give; every tick is named under it
+typed in megabytes (digits only, from 1 up to `TNewVolume::nMaxMB`: the card's room less its margin, at most the
+largest file the card holds, `HostFileMaxMB()`, 4095 on a board's FAT32, and HFS's own 2 TB) or set with a slider
+whose stops are the round sizes that fit (20 MB to 2 GB) and, when it falls between two, the most the card can
+give; a typed size past the last stop leaves the thumb at the right end. Every tick is named under it
 (in MB, or "1 GB" and "2 GB" for whole gigabytes),
 and a name that would touch its neighbour is left out, from the left, so the largest size always reads. The two
 follow each other: the thumb jumps to the field's stop, a typed size puts the thumb between the two stops around
@@ -409,6 +411,10 @@ levels — note, caution, stop — because they are a promise about consequences
   each System's disk and its CD has a dozen images, and the ones after the eighth in the directory's order were left
   out without a word. Both are 32 now, the list scrolls, and `HfsInventory()` logs what it leaves out
   (`check_inventory`).
+- **2 GB was never HFS's limit.** The size list stopped there on the belief that HFS standard ran out of
+  allocation blocks; libhfs grows the allocation block with the volume (`hfs.c:1571`) and stays within 65535 of
+  them, up to 2 TB. What does stop is the card: FatFs without exFAT cannot hold a file of 4 GiB, and an
+  `f_lseek` to 4096 MB wraps to 0, so a board offers 4095 MB at most (`HostFileMaxMB()`).
 - **A label repainted alone clears only its own rectangle.** `ScreenPaintDirty()` clears a focus ring's reach
   around a dirty control, but words are laid out with no room for a ring: the new-volume note runs up to Cancel,
   and clearing around it at every change of size took the button's left edge (`check_screen`).

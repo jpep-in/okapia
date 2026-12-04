@@ -118,6 +118,7 @@ void NewVolumeSample (TNewVolume *p)
     p->nSizes    = 5;
     snprintf (p->SizeText, sizeof p->SizeText, "%s", "80");
     p->nFreeMB   = 612;
+    p->nMaxMB    = 548;
 }
 
 // The Wi-Fi joined, a street's worth of networks around it, and the awkward

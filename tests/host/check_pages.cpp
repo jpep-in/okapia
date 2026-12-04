@@ -1288,7 +1288,13 @@ int main (void)
         snprintf (New.SizeText, sizeof New.SizeText, "%s", "9a9");
         NewVolumeChanged (&New, &s_Screen);
         Expect (strcmp (New.SizeText, "99") == 0, "only digits stay in the field");
+        // Past the last stop and within the card: allowed, the thumb at the end.
         snprintf (New.SizeText, sizeof New.SizeText, "%s", "500");
+        NewVolumeChanged (&New, &s_Screen);
+        Expect (NewVolumeReady (&New) && !(pW[nCreate].nState & StateDisabled)
+                && pW[nSlider].nValue == pW[nSlider].nSpan,
+                "past the last stop but within the card: allowed, the thumb at the end");
+        snprintf (New.SizeText, sizeof New.SizeText, "%s", "549");
         NewVolumeChanged (&New, &s_Screen);
         Expect (!NewVolumeReady (&New) && (pW[nCreate].nState & StateDisabled),
                 "more than the card can give cannot be created");

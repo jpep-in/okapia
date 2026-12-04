@@ -29,18 +29,23 @@
 // refuses beyond (libhfs/hfs.h:28).
 static const unsigned NEWVOLUME_NAME = 28;
 
-// The slider's stops: the eight rungs, 20 MB to 2 GB (where HFS standard runs
-// out of allocation blocks), and the most the card can give when that falls
-// between two of them.
+// The slider's stops: the eight rungs, 20 MB to 2 GB, and the most the card can
+// give when that falls between two of them. A larger size is typed; the thumb
+// then stays at the right end.
 static const unsigned NEWVOLUME_SIZES = 9;
 
 // The smallest volume asked for by hand. libhfs formats a megabyte; nothing
 // smaller is a volume anybody means.
 static const unsigned long NEWVOLUME_MIN_MB = 1;
 
-// "2048" and a terminator, with room for a digit too many, which is refused
+// HFS standard's ceiling, 2 TB: its sizes are 32-bit counts of 512-byte blocks.
+// libhfs grows the allocation block with the volume (hfs.c:1571), so it is the
+// volume's own fields that stop first.
+static const unsigned long NEWVOLUME_HFS_MAX_MB = 2UL * 1024 * 1024 - 1;
+
+// "2097151" and a terminator, with room for a digit too many, which is refused
 // rather than silently cut.
-static const unsigned NEWVOLUME_SIZE_TEXT = 6;
+static const unsigned NEWVOLUME_SIZE_TEXT = 9;
 
 // The slider's units between two stops: a typed size between two of them puts
 // the thumb between their ticks, in proportion.
@@ -62,6 +67,9 @@ struct TNewVolume
     char          SizeText[NEWVOLUME_SIZE_TEXT];
 
     unsigned long nFreeMB;              // what is left on the card, for the eye
+    // The most a typed size may be: the card's room less its margin, the
+    // largest file the card's file system holds, and HFS's own ceiling.
+    unsigned long nMaxMB;
 };
 
 enum TNewVolumeAction

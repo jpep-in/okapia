@@ -1667,9 +1667,11 @@ static int ConfirmCancelled (void)
 // nothing at all.
 static const unsigned long CARD_MARGIN_MB = 64;
 
-// The rungs offered, smallest first. It stops at 2 GB because HFS standard runs
-// out of allocation blocks there: 65535 of them, and libhfs sizes the block
-// from the volume (hfs.c:1573), so beyond that there is nothing left to give.
+// The slider's rungs, smallest first. They stop at 2 GB, the size most Systems
+// here are at home with; a larger volume is typed, up to what the card and HFS
+// allow (TNewVolume::nMaxMB). It was once the hard limit, on the belief that
+// HFS standard ran out of allocation blocks there, but libhfs grows the
+// allocation block with the volume (hfs.c:1571) and keeps to 65535 of them.
 static const unsigned long SIZE_RUNGS[] = { 20, 40, 80, 160, 320, 640, 1024, 2048 };
 
 static unsigned long CardFreeMB (void)
@@ -1707,7 +1709,10 @@ static void OfferSizes (TNewVolume *pNew)
     pNew->nFreeMB = CardFreeMB ();
     const unsigned long nMargin = pNew->nFreeMB / 10 > CARD_MARGIN_MB
                                 ? pNew->nFreeMB / 10 : CARD_MARGIN_MB;
-    const unsigned long nRoom = pNew->nFreeMB > nMargin ? pNew->nFreeMB - nMargin : 0;
+    unsigned long nRoom = pNew->nFreeMB > nMargin ? pNew->nFreeMB - nMargin : 0;
+    nRoom = nRoom < HostFileMaxMB () ? nRoom : HostFileMaxMB ();
+    nRoom = nRoom < NEWVOLUME_HFS_MAX_MB ? nRoom : NEWVOLUME_HFS_MAX_MB;
+    pNew->nMaxMB = nRoom;
 
     pNew->nSizes = 0;
     for (unsigned i = 0; i < sizeof SIZE_RUNGS / sizeof SIZE_RUNGS[0]; i++)

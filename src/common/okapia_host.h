@@ -186,6 +186,8 @@ const char *HostCardLocation (void);
 bool HostFileExists (const char *pPath);
 // A new file of its whole size, allocated before anything is written into it.
 bool HostFileCreate (const char *pPath, unsigned long nMB);
+// The largest file the card's file system holds, in whole megabytes.
+unsigned long HostFileMaxMB (void);
 enum THostRemove
 {
     HostRemoved,

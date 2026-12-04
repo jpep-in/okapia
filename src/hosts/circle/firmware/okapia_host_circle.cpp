@@ -285,6 +285,14 @@ const char *HostCardLocation (void)
     return 0;
 }
 
+// FAT32 holds a file of 4 GiB less a byte, and FatFs's offsets are 32 bits
+// with exFAT off (FF_FS_EXFAT 0 in circle-stdlib's ffconf.h): 4096 MB would
+// wrap to an f_lseek to 0, so the last whole megabyte below is the most.
+unsigned long HostFileMaxMB (void)
+{
+    return 4095;
+}
+
 bool HostFileExists (const char *pPath)
 {
     char Full[96];

@@ -73,7 +73,7 @@ unsigned long NewVolumeSizeMB (const TNewVolume *pNew)
     }
     for (; *p != '\0'; p++)
     {
-        if (*p < '0' || *p > '9' || n > 100000)
+        if (*p < '0' || *p > '9' || n > NEWVOLUME_HFS_MAX_MB)
         {
             return 0;
         }
@@ -82,15 +82,10 @@ unsigned long NewVolumeSizeMB (const TNewVolume *pNew)
     return n;
 }
 
-static unsigned long LargestMB (const TNewVolume *pNew)
-{
-    return pNew->nSizes == 0 ? 0 : pNew->SizeMB[pNew->nSizes - 1];
-}
-
 static bool SizeAllowed (const TNewVolume *pNew)
 {
     const unsigned long n = NewVolumeSizeMB (pNew);
-    return pNew->nSizes != 0 && n >= NEWVOLUME_MIN_MB && n <= LargestMB (pNew);
+    return pNew->nSizes != 0 && n >= NEWVOLUME_MIN_MB && n <= pNew->nMaxMB;
 }
 
 bool NewVolumeReady (const TNewVolume *pNew)
@@ -121,7 +116,7 @@ static void NoteText (const TNewVolume *pNew)
         n = StrAppend (s_Note, sizeof s_Note, n, " ");
         n = StrAppend (s_Note, sizeof s_Note, n, Str (StrSizeAnd));
         n = StrAppend (s_Note, sizeof s_Note, n, " ");
-        n = StrAppendNumber (s_Note, sizeof s_Note, n, LargestMB (pNew));
+        n = StrAppendNumber (s_Note, sizeof s_Note, n, pNew->nMaxMB);
         n = StrAppend (s_Note, sizeof s_Note, n, " ");
         StrAppend (s_Note, sizeof s_Note, n, Str (StrUnitMb));
         return;
@@ -308,7 +303,7 @@ void NewVolumeDraw (TSurface *pSurface, TNewVolume *pNew)
                   L.nWidth, pTheme->M.nLineHeight);
         PageAdd (&s_Page, WidgetLabel, L, Str (StrSize), StateNormal);
         s_nSize = (int) s_Page.nCount;
-        const unsigned nDigits = GfxTextWidth (pTheme->pBodyFont, "00000")
+        const unsigned nDigits = GfxTextWidth (pTheme->pBodyFont, "0000000")
                                + 2 * ThemeFieldInset (pTheme);
         TWidget *p = PageAdd (&s_Page, WidgetField, RowNext (&Band, nDigits, StateFocused),
                               pNew->SizeText, StateNormal);

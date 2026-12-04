@@ -2175,6 +2175,13 @@ bool HostCardSpace (unsigned long *pTotalMB, unsigned long *pFreeMB)
     return true;
 }
 
+// A folder on the Mac's own disk: APFS and HFS+ hold files far larger than any
+// HFS volume, whose own ceiling the menu applies.
+unsigned long HostFileMaxMB (void)
+{
+    return ~0UL;
+}
+
 bool HostFileExists (const char *pPath)
 {
     struct stat Info;
