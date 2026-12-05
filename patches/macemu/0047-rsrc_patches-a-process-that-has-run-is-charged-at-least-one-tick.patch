@@ -1,6 +1,6 @@
 rsrc_patches: a process that has run is charged at least one tick
 
-Mac OS 8.5 and 8.6's Process Manager ('scod' -16465) charges a process
+Mac OS 8.5 to 9.2.2's Process Manager charges a process
 for its time when it is switched out: it adds the whole Ticks since the
 last switch to the PCB's processActiveTime (+$7C), and adds nothing when
 no tick has passed. A process whose every slice ends before the next
@@ -23,42 +23,170 @@ charged as before. The search includes the instruction after them, so
 only this code matches. Only d0 is used, as in the original, whose
 paths left d0 and the flags in different states already.
 
+The Process Manager's code is not the same everywhere:
+- 8.5, 8.6 and 9.0.4: 68k, 'scod' -16465, patched as CheckLoad loads it.
+  The A5 global that holds Ticks at the last switch moves between
+  releases (-$4A8 in 8.5 and 8.6, -$57E in 9.0.4): the search takes any
+  offset, provided it is the same at its three uses.
+- 9.1 to 9.2.2: native PowerPC in a PEF container, the System file's
+  data fork (9.1) or the "Mac OS ROM" file (9.2.2), loaded by the Code
+  Fragment Manager and run in place; no resource load passes through
+  CheckLoad, and patching disk reads would patch a copy of those files
+  as well. PatchProcessMgrActiveTime() looks for its twelve words in RAM
+  at the first idle of each start (the Finder's), and twice more ten
+  seconds apart if not found, rewrites nine of them the same way, and
+  flushes both of the code's translated views (at its RAM offset on the
+  NanoKernel 2 route, at RAMBase plus it on SheepShaver's).
+
+diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
+--- a/SheepShaver/src/emul_op.cpp
++++ b/SheepShaver/src/emul_op.cpp
+@@ -578,6 +578,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+ 			break;
+ 
+ 		case OP_IDLE_TIME:
++			PatchProcessMgrActiveTime();	// once the Process Manager's native code is loaded (9.1 to 9.2.2)
+ 			// Sleep if no events pending
+ 			if (ReadMacInt32(0x14c) == 0)
+ 				idle_wait();
+@@ -585,6 +586,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+ 			break;
+ 
+ 		case OP_IDLE_TIME_2:
++			PatchProcessMgrActiveTime();
+ 			// Sleep if no events pending
+ 			if (ReadMacInt32(0x14c) == 0)
+ 				idle_wait();
+diff --git a/SheepShaver/src/include/rsrc_patches.h b/SheepShaver/src/include/rsrc_patches.h
+--- a/SheepShaver/src/include/rsrc_patches.h
++++ b/SheepShaver/src/include/rsrc_patches.h
+@@ -24,5 +24,6 @@
+ extern void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size);
+ extern void CheckLoad(uint32 type, const char *name, uint16 *p, uint32 size);
+ extern void PatchNativeResourceManager(void);
++extern void PatchProcessMgrActiveTime(void);	// Mac OS 9.1 to 9.2.2, at idle
+ 
+ #endif
 diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
 --- a/SheepShaver/src/rsrc_patches.cpp
 +++ b/SheepShaver/src/rsrc_patches.cpp
-@@ -550,2 +550,35 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -623,6 +623,49 @@ static void CheckLoad_body(uint32 type, int16 id, uint16 *p, uint32 size)
+ 			PROBE_RSRC_APPLIED(1);
+ 		}
  
-+		// A process that has run is charged at least one tick (8.5, 8.6). On a switch the
++		// A process that has run is charged at least one tick (8.5, 8.6, 9.0.4). On a switch the
 +		// Process Manager adds the whole Ticks since the last switch to the outgoing process's
 +		// processActiveTime, so a process whose every slice ends before the next tick keeps 0
 +		// for ever, and Mac OS Install waits for its Installer Engine's to become non-zero
 +		// before sending it work. A fast CPU and a disk that answers at once make that happen.
++		// The A5 global that holds Ticks at the last switch moves between releases (-$4a8 in
++		// 8.5 and 8.6, -$57e in 9.0.4): the search takes any offset, the same at its three uses.
 +		static const uint8 charge[] = {
-+			0x20, 0x2d, 0xfb, 0x58,		// move.l -$4a8(a5),d0	; Ticks at the last switch
++			0x20, 0x2d, 0x00, 0x00,		// move.l last(a5),d0	; Ticks at the last switch
 +			0xb0, 0xb8, 0x01, 0x6a,		// cmp.l Ticks,d0
 +			0x64, 0x10,			// bcc.s done		; no tick since
 +			0x20, 0x0b,			// move.l a3,d0		; outgoing PCB
 +			0x67, 0x0c,			// beq.s done
 +			0x20, 0x38, 0x01, 0x6a,		// move.l Ticks,d0
-+			0x90, 0xad, 0xfb, 0x58,		// sub.l -$4a8(a5),d0
++			0x90, 0xad, 0x00, 0x00,		// sub.l last(a5),d0
 +			0xd1, 0xab, 0x00, 0x7c,		// add.l d0,$7c(a3)	; processActiveTime
-+			0x2b, 0x78, 0x01, 0x6a, 0xfb, 0x58	// done: move.l Ticks,-$4a8(a5)
++			0x2b, 0x78, 0x01, 0x6a, 0x00, 0x00	// done: move.l Ticks,last(a5)
 +		};
-+		base = find_rsrc_data((uint8 *)p, size, charge, sizeof(charge));
-+		if (base) {
-+			static const uint8 floor1[26] = {
++		for (uint32 ofs = 0; ofs + sizeof(charge) <= size; ofs += 2) {
++			uint8 *q = (uint8 *)p + ofs;
++			bool match = true;
++			for (uint32 i = 0; i < sizeof(charge) && match; i++)
++				if (i != 2 && i != 3 && i != 20 && i != 21 && i != 30 && i != 31)
++					match = q[i] == charge[i];
++			if (!match || memcmp(q + 2, q + 20, 2) || memcmp(q + 2, q + 30, 2))
++				continue;
++			uint8 floor1[26] = {
 +				0x20, 0x0b,			// move.l a3,d0
 +				0x67, 0x16,			// beq.s done
 +				0x20, 0x38, 0x01, 0x6a,		// move.l Ticks,d0
-+				0x90, 0xad, 0xfb, 0x58,		// sub.l -$4a8(a5),d0
++				0x90, 0xad, q[2], q[3],		// sub.l last(a5),d0
 +				0x66, 0x08,			// bne.s add
 +				0x4a, 0xab, 0x00, 0x7c,		// tst.l $7c(a3)
 +				0x66, 0x06,			// bne.s done
 +				0x70, 0x01,			// moveq #1,d0
 +				0xd1, 0xab, 0x00, 0x7c		// add: add.l d0,$7c(a3)
-+			};					// done:
-+			memcpy((uint8 *)p + base, floor1, sizeof(floor1));
++			};					// done: the original move.l Ticks,last(a5)
++			memcpy(q, floor1, sizeof(floor1));
 +			D(bug(" patch 2 applied\n"));
++			PROBE_RSRC_APPLIED(2);
++			break;
 +		}
 +
  	} else if (type == FOURCC('N','O','b','j') && id == 100) {
+ 		D(bug("NObj 100 found\n"));
+ 
+@@ -1123,3 +1166,69 @@ void PatchNativeResourceManager(void)
+ #endif
+ #endif
+ }
++
++
++/*
++ *  A process that has run is charged at least one tick: Mac OS 9.1 to 9.2.2
++ *
++ *  The same race as the 'scod' -16465 patch above (Mac OS Install waits for its Installer
++ *  Engine's processActiveTime to leave 0; a slice that ends before the next tick charges
++ *  nothing). From 9.1 on, the Process Manager is native PowerPC code in a PEF container: the
++ *  System file's data fork (9.1) or the "Mac OS ROM" file (9.2.2), loaded by the Code Fragment
++ *  Manager and run in place. No resource load passes through CheckLoad, and patching disk reads
++ *  would also patch a copy of those files. So the code is patched in RAM, once loaded: at the
++ *  first idle of each start (the Finder's), and twice more ten seconds apart if not found.
++ *
++ *    lwz r9,0(r28)            ; Ticks at the last switch
++ *    lwz r4,Ticks ; cmplw r9,r4 ; bge done ; cmplwi r31,0 ; beq done
++ *    lwz r4,Ticks ; lwz r6,$7c(r31) ; subfc r5,r9,r4 ; add r7,r5,r6 ; stw r7,$7c(r31)
++ *  done: lwz r4,Ticks ...     ; then stw r4,0(r28)
++ *
++ *  The nine words from the first lwz r4 become: charge the Ticks since the last switch, and
++ *  if the process's total is still 0, make it 1. The code has run by then, so the
++ *  translated blocks are flushed.
++ */
++void PatchProcessMgrActiveTime(void)
++{
++	static uint32 last_ticks, last_scan, scans;
++	static uint32 site;			// RAM offset of the patched code, 0 when not patched
++	static const uint32 sig[12] = {
++		0x813c0000, 0x8080016a, 0x7c092040, 0x40800020, 0x281f0000, 0x41820018,
++		0x8080016a, 0x80df007c, 0x7ca92010, 0x7ce53214, 0x90ff007c, 0x8080016a
++	};
++	static const uint32 floor1[9] = {
++		0x281f0000,	// cmplwi r31,0		; outgoing process
++		0x41820020,	// beq done
++		0x8080016a,	// lwz r4,Ticks
++		0x80df007c,	// lwz r6,$7c(r31)	; processActiveTime
++		0x7ca92050,	// subf r5,r9,r4	; Ticks since the last switch
++		0x7ce53215,	// add. r7,r5,r6
++		0x40820008,	// bne +8
++		0x38e00001,	// li r7,1		; ran, never charged: 1
++		0x90ff007c	// stw r7,$7c(r31)
++	};				// done:
++	const uint32 ticks = ReadMacInt32(0x16a);
++	if (ticks < last_ticks)		// a restart: the System loads its code again
++		site = 0, scans = 0;
++	last_ticks = ticks;
++	if (site || scans >= 3 || (scans && ticks - last_scan < 600))
++		return;
++	scans++;
++	last_scan = ticks;
++	uint32 w[12];
++	for (int i = 0; i < 12; i++)
++		w[i] = htonl(sig[i]);
++	for (uint32 a = 0; a + sizeof(w) <= RAMSize; a += 4) {
++		if (*(uint32 *)(RAMBaseHost + a) != w[0] || memcmp(RAMBaseHost + a, w, sizeof(w)))
++			continue;
++		for (int i = 0; i < 9; i++)
++			*(uint32 *)(RAMBaseHost + a + 4 + 4 * i) = htonl(floor1[i]);
++		site = a;
++		// The code runs at its RAM offset on the NanoKernel 2 route and at RAMBase plus it on
++		// SheepShaver's: drop both views' translations.
++		FlushCodeCache(a, a + sizeof(w));
++		FlushCodeCache(RAMBase + a, RAMBase + a + sizeof(w));
++		fprintf(stderr, "Process Manager: activeTime floor at RAM+0x%x (Ticks %u, scan %u)\n", a, ticks, scans);
++		return;
++	}
++}

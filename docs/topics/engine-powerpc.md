@@ -352,14 +352,17 @@ setting from `SPVolCtl` — see [Input](input.md).
   ([study](../notes/research/macos9-nanokernel2.md#pitfalls)).
 - **`set -o pipefail` with `strings f | grep -q pattern`** answers "no" when the pattern is there: `grep -q` exits
   early, `strings` dies of SIGPIPE, and that is the pipeline's status. Use `grep -qa` on the file.
-- **A process whose every slice ends inside a tick is charged no time** (Mac OS 8.5, 8.6). The Process Manager
-  ('scod' -16465) adds the whole Ticks since the last switch to the outgoing process's `processActiveTime`, and Mac OS
+- **A process whose every slice ends inside a tick is charged no time** (Mac OS 8.5 to 9.2.2). The Process Manager
+  adds the whole Ticks since the last switch to the outgoing process's `processActiveTime`, and Mac OS
   Install loops on `EventAvail` and `GetProcessInformation` until its Installer Engine's is non-zero before sending it
   `odoc` and the work. Under the translator, with a disk that answers 4 MB in about a millisecond, every slice of the
   Engine ended inside a tick: millions of polls, and "Customized Installation…" never opened. Ticks keep pace with
   `Microseconds` through I/O (no interrupt is lost); the work is simply shorter than a tick. `patches/macemu/0047`
   charges such a slice one tick, once (2026-12-04: 4/4 opened, the control stalled 1 in 2). A loaded host slows the
   translator and hides the race: judge a fix and its control in the same run, side by side.
+  The code differs by release: 68k `'scod'` -16465 with the last-switch Ticks at A5-$4A8 (8.5, 8.6) or A5-$57E
+  (9.0.4), then native PowerPC loaded by the Code Fragment Manager from the System's data fork (9.1) or the ROM file
+  (9.2.2), which no resource load shows: that one is found in RAM at the first idle.
 - **The NanoKernel 2 route's sound DMA moved at the VBL only** (9.0 to 9.2.2 on their own ROM, emulated Burgundy and
   DBDMA in `probe_of.cpp`, research patch 0034). `probe_snd_poll()` let one call in 64 through, a filter written for a
   call per instruction; it is called from the interrupt check, about 1 kHz, so the DMA ran in bursts of 12 to 17 ms.
