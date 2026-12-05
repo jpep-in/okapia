@@ -15,6 +15,7 @@
 #include "okapia_circle.h"
 #include "hal_circle.h"
 #include "clock_okapia.h"
+#include "guest_clock.h"
 #include "mac_ram_okapia.h"
 #include "okapia_input.h"
 #include "okapia_output.h"
@@ -225,7 +226,8 @@ static void *TickThread (void *)
     Uint64 nNext = SDL_GetTicksNS ();
     for (;;)
     {
-        nNext += (Uint64) s_nTickPeriod * 1000 / s_nTickSpeed;
+        { static unsigned n, d; if (d == 0) GuestClockScale (&n, &d);   // PROBE_CLOCK
+          nNext += (Uint64) s_nTickPeriod * 1000 * d / n / s_nTickSpeed; }
         const Uint64 nNow = SDL_GetTicksNS ();
         if (nNext > nNow)
         {

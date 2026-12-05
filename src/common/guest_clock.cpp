@@ -29,6 +29,7 @@
 #include "hal_circle.h"
 #include "guest_clock.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,7 +69,35 @@ static void Rebase (unsigned nRate)
     BoardTickSpeed (nRate);
 }
 
+// PROBE (PROBE_CLOCK=N/D): guest time runs N/D as fast as the host's for the whole run, input or not; the 60 Hz tick
+// and the CPU seam follow (board_desktop.cpp, cpu_ticks_okapia.cpp). A test of how the guest reacts to its speed
+// against its own clock: more or fewer instructions per guest second without touching the CPU.
+void GuestClockScale (unsigned *pNum, unsigned *pDen)
+{
+    static unsigned s_nNum, s_nDen;
+    if (s_nDen == 0)
+    {
+        s_nNum = s_nDen = 1;
+        if (const char *p = getenv ("PROBE_CLOCK"))
+        {
+            unsigned n = 0, d = 0;
+            if (sscanf (p, "%u/%u", &n, &d) == 2 && n != 0 && d != 0) { s_nNum = n; s_nDen = d; }
+            fprintf (stderr, "PROBE CLOCK: guest time runs %u/%u of the host's\n", s_nNum, s_nDen);
+        }
+    }
+    *pNum = s_nNum; *pDen = s_nDen;
+}
+
+static u64 GuestClockRaw (void);
 u64 GuestClockUsec (void)
+{
+    unsigned nNum, nDen;
+    GuestClockScale (&nNum, &nDen);
+    const u64 nRaw = GuestClockRaw ();
+    return nNum == nDen ? nRaw : nRaw * nNum / nDen;
+}
+
+static u64 GuestClockRaw (void)
 {
     if (s_bFast)
     {
@@ -154,7 +183,7 @@ void GuestClockStart (void)
 {
     // Guest time goes on from where it was: a restart in place must not see
     // the clock go back
-    GuestClockUsec ();
+    GuestClockRaw ();
     Rebase (1);
     s_bFast = false;
     s_bFinder = s_bIdled = s_bFinderLogged = false;
@@ -210,7 +239,7 @@ void GuestClockPoll (void)
     {
         return;
     }
-    const u64 nNow = GuestClockUsec ();
+    const u64 nNow = GuestClockRaw ();
     if (!s_bFinder && s_bFinderLogged)
     {
         s_bFinder = true;
@@ -230,7 +259,7 @@ void GuestClockIdle (void)
     {
         return;
     }
-    const u64 nNow = GuestClockUsec ();
+    const u64 nNow = GuestClockRaw ();
     const bool bBusy = nNow - s_nLastIdle > BUSY_US;
     s_nLastIdle = nNow;
     if (!s_bFinder || !s_bIdled || bBusy)

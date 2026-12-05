@@ -360,6 +360,17 @@ setting from `SPVolCtl` — see [Input](input.md).
   `Microseconds` through I/O (no interrupt is lost); the work is simply shorter than a tick. `patches/macemu/0047`
   charges such a slice one tick, once (2026-12-04: 4/4 opened, the control stalled 1 in 2). A loaded host slows the
   translator and hides the race: judge a fix and its control in the same run, side by side.
+- **The NanoKernel 2 route's sound DMA moved at the VBL only** (9.0 to 9.2.2 on their own ROM, emulated Burgundy and
+  DBDMA in `probe_of.cpp`, research patch 0034). `probe_snd_poll()` let one call in 64 through, a filter written for a
+  call per instruction; it is called from the interrupt check, about 1 kHz, so the DMA ran in bursts of 12 to 17 ms.
+  9.0's ring is 24 ms in two halves: a burst passed both half-ring interrupts, they coalesced, and the DMA met an
+  unflipped STOP — 9.0 sounded chopped, 9.1 and 9.2.2 lost 22 ms every other buffer of a synchronous sound. The
+  filter is gone (2026-12-05: tones whole on 9.0, 9.1, 9.2.2). Two older measures stay because they still measure:
+  `snd_prime`'s 90 ms lead (CoreAudio holes per 75 s session: 45 with none, 1–2 at 30 ms, 0 at 90) and
+  `PROBE_SND_IRQACK`, the DMA interrupt held until the driver's clear (without it sounds are cut). SheepShaver's own
+  route (8.x, any ROM file) plays through its sound component, not this chip, and needs neither. `PROBE_SND_TRACE=<n>`
+  prints the DMA's timeline. 9.0's ROM loads its PIH level table through `r5`, not `r25`: a Heathrow graft that
+  matched only `r25` booted 9.0 to the Finder with no sound after the chime.
 
 ## Development notes
 

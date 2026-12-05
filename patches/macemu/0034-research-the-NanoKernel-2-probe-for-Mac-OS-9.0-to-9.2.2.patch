@@ -1,11 +1,11 @@
-research: the NanoKernel 2 probe for Mac OS 9.1 to 9.2.2
+research: the NanoKernel 2 probe for Mac OS 9.0 to 9.2.2
 
-RESEARCH ONLY: this patch lives on branch nk2-probe and is not meant for
-upstream nor for main. It is the probe's state of 2026-12-02 20:25 (the
-build of compat-assets' cards os922-jit and os922-install), saved whole
-so that it survives, with the two sound fixes of 2026-12-03 (last item
-below); it is to be cut into a reviewable series once the route is
-understood.
+RESEARCH ONLY: this patch lives on branch system9 and is not meant for
+upstream nor for main. It began as the probe's state of 2026-12-02
+20:25 (the build of compat-assets' cards os922-jit and os922-install),
+saved whole so that it survives; each later item below is dated, and
+each was folded in here rather than patched on top. It is to be cut into
+a reviewable series once the route is understood.
 
 What it does, behind PROBE_* environment variables (nothing changes
 without them):
@@ -32,11 +32,10 @@ without them):
 - Sound, 2026-12-03: rom_patches.cpp copies the Trampoline's interrupt
   group table and sets HWInfo+0xa8 to it (left 0, ROM 8.8's 68k
   dispatcher read its group byte from low memory 0x13 and 9.2.2 froze
-  at the first sound after the Finder); probe_of.cpp puts 30 ms of
-  silence ahead of each sound DMA RUN in the host queue
-  (PROBE_SND_LEAD_MS; without it, a 7 to 14 ms hole near the start of
-  every 9.1 alert) and dumps ROM and RAM at the first coalesced sound
-  interrupt (PROBE_FREEZE_DUMP=<prefix>).
+  at the first sound after the Finder); probe_of.cpp puts silence
+  ahead of each sound DMA RUN or WAKE in the host queue
+  (PROBE_SND_LEAD_MS, default 90; see 2026-12-05 below) and dumps ROM and
+  RAM at the first coalesced sound interrupt (PROBE_FREEZE_DUMP=<prefix>).
 - Mac RAM, 2026-12-03: any size up to 256 MB, not only 128 MB. The
   kernel bank is [0x68fb0000, 0x69400000) (vm.hpp, the JIT's third
   window): above 256 MB of PhysicalMemorySize NanoKernel 2's HTAB is
@@ -68,15 +67,45 @@ without them):
 - Boot device, 2026-12-04: PROBE_BOOTDEV_DISK and _CD answer on the
   NanoKernel 2 route only. On SheepShaver's they made every disk say it
   is SCSI (bus 0, ID 4) to anything asking, a disk-driver updater too.
+- Mac OS 9.0 and 9.0.4 on their own ROMs, 2026-12-04: the Heathrow
+  graft finds the PIH's level-table load through any register (r25 in
+  NanoKernel 2.21 and 2.27, r5 in 2.11 and 2.13); without it 9.0 starts
+  with its 68k levels read from physical 0x3f60 and no sound after the
+  chime. probe_emu_swi_patch: NanoKernel 2.11's emulator, entered for an
+  interrupt while blue runs native code, ignores a pending software
+  interrupt (the Time Manager's, from an MP timer), so native code that
+  waits for Ticks waits forever (the CD's USBServicesLib); a stub in the
+  emulator's free tail tests the ECB word (PROBE_NO_EMU_SWI keeps the
+  ROM). PROBE_NVPARTS and PROBE_ROMFFC: a CHRP-partitioned NVRAM and the
+  ROM image mapped at 0xFFC00000, for ROM 1.7.1's Trampoline.
+- Sound, 2026-12-05: the DBDMA is serviced at every interrupt check
+  (about 1 kHz, gated to 500 us of host time). A one-in-64 filter,
+  written for a call per instruction, left it to the 60 Hz VBL in bursts
+  of 12 to 17 ms that overran 9.0's 24 ms ring past both half-ring
+  interrupts: they coalesced and the DMA met an unflipped STOP (9.0 in
+  pieces, 9.1 and 9.2.2 lost 22 ms every other buffer of a synchronous
+  sound). The lead is 90 ms: on CoreAudio, holes per 75 s tone test 45
+  with none, 1 to 2 at 30 ms, none at 90. PROBE_SND_TRACE=<lines> prints
+  the output DMA's timeline from its first loud frame.
+- Diagnosis, 2026-12-04 (Mac OS 8.6's installer stall under the
+  translator; no mistranslation found): PPC_JIT_CHECK=lo-hi runs each
+  block in the range through the interpreter first, its stores logged
+  (vm.hpp, VM_STORE_LOG) and undone, then translated, and compares;
+  PROBE_JIT_INTERP keeps the interpreter's hooked ranges on SheepShaver's
+  route; PROBE_IRQSTAT and PROBE_IRQ_DROP count and drop interrupts by
+  run mode; OP_PROBE_HOOK puts a host callback in front of _OSDispatch
+  (PROBE_HLE, its host side in Okapia's cpu_ticks_okapia.cpp);
+  PROBE_WATCH_APNAME, PROBE_TRACEPC, PROBE_WD_DUMP, PROBE_TRAPS,
+  PROBE_KT_*, PROBE_SC_MINTICKS, PROBE_RFI_EMU, PROBE_TW, PROBE_RSRCFIND
+  and PROBE_WATCH_MAX/_STK for the rest.
 
 Its design notes and evidence are outside the repository (compat-assets
 probes-os9/nk2-loader-design.md, runs/); the summary is
-docs/notes/research/macos9-nanokernel2.md on branch system9. Blue
+docs/notes/research/macos9-nanokernel2.md. Blue
 (AGPL-3.0) and DingusPPC were read as oracles; no code was copied.
 
 
 diff --git a/BasiliskII/src/cdrom.cpp b/BasiliskII/src/cdrom.cpp
-index 581190d..60faadc 100644
 --- a/BasiliskII/src/cdrom.cpp
 +++ b/BasiliskII/src/cdrom.cpp
 @@ -605,6 +605,11 @@ int16 CDROMPrime(uint32 pb, uint32 dce)
@@ -136,7 +165,6 @@ index 581190d..60faadc 100644
  					WriteMacInt32(pb + csParam + 4, 0x05208000);
  					break;
 diff --git a/BasiliskII/src/disk.cpp b/BasiliskII/src/disk.cpp
-index 6d8d608..13c693c 100644
 --- a/BasiliskII/src/disk.cpp
 +++ b/BasiliskII/src/disk.cpp
 @@ -452,7 +452,36 @@ int16 DiskStatus(uint32 pb, uint32 dce)
@@ -190,7 +218,6 @@ index 6d8d608..13c693c 100644
  					break;
 diff --git a/SheepShaver/src/audio.cpp b/SheepShaver/src/audio.cpp
 deleted file mode 120000
-index 3cc4fd9..0000000
 --- a/SheepShaver/src/audio.cpp
 +++ /dev/null
 @@ -1 +0,0 @@
@@ -198,7 +225,6 @@ index 3cc4fd9..0000000
 \ No newline at end of file
 diff --git a/SheepShaver/src/audio.cpp b/SheepShaver/src/audio.cpp
 new file mode 100644
-index 0000000..393faee
 --- /dev/null
 +++ b/SheepShaver/src/audio.cpp
 @@ -0,0 +1,852 @@
@@ -1055,7 +1081,6 @@ index 0000000..393faee
 +	return noErr;
 +}
 diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
-index d17415f..2be43c3 100644
 --- a/SheepShaver/src/emul_op.cpp
 +++ b/SheepShaver/src/emul_op.cpp
 @@ -49,6 +49,9 @@
@@ -1188,7 +1213,19 @@ index d17415f..2be43c3 100644
  			break;
  
  		case OP_CHECK_SYSV: {		// Check we are not using MacOS < 8.1 with a NewWorld ROM
-@@ -504,3 +597,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -498,9 +591,39 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+ 			r->d[0] = (uint32)-2;
+ 			break;
+ 
++		case OP_PROBE_HOOK: {	// PROBE_HLE
++			extern void ProbeHleHook(M68kRegisters *r);
++			ProbeHleHook(r);
++			break;
++		}
++
+ 		default:
+ 			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
+ 			QuitEmulator();
  			break;
  	}
  }
@@ -1216,12 +1253,30 @@ index d17415f..2be43c3 100644
 +		QuitEmulator();
 +	}
 +}
+diff --git a/SheepShaver/src/include/emul_op.h b/SheepShaver/src/include/emul_op.h
+--- a/SheepShaver/src/include/emul_op.h
++++ b/SheepShaver/src/include/emul_op.h
+@@ -49,6 +49,7 @@ enum {	// Selectors for EMUL_OP opcodes
+ 	OP_SCSI_DISPATCH, OP_SCSI_ATOMIC,
+ 	OP_CHECK_SYSV, OP_NTRB_17_PATCH, OP_NTRB_17_PATCH2, OP_NTRB_17_PATCH3, OP_NTRB_17_PATCH4, OP_CHECKLOAD,
+ 	OP_EXTFS_COMM, OP_EXTFS_HFS, OP_IDLE_TIME, OP_IDLE_TIME_2,
++	OP_PROBE_HOOK,	// PROBE: a host callback put in front of a trap (PROBE_HLE)
+ 	OP_MAX
+ };
+ const uint16 M68K_EMUL_RETURN = 0xfe40;	// Extended opcodes
+@@ -107,6 +108,7 @@ const uint16 M68K_EMUL_OP_EXTFS_COMM = M68K_EMUL_BREAK + OP_EXTFS_COMM;
+ const uint16 M68K_EMUL_OP_EXTFS_HFS = M68K_EMUL_BREAK + OP_EXTFS_HFS;
+ const uint16 M68K_EMUL_OP_IDLE_TIME = M68K_EMUL_BREAK + OP_IDLE_TIME;
+ const uint16 M68K_EMUL_OP_IDLE_TIME_2 = M68K_EMUL_BREAK + OP_IDLE_TIME_2;
++const uint16 M68K_EMUL_OP_PROBE_HOOK = M68K_EMUL_BREAK + OP_PROBE_HOOK;
+ 
+ extern "C" void EmulOp(M68kRegisters *r, uint32 pc, int selector);
+ 
 diff --git a/SheepShaver/src/kpx_cpu/probe_of.cpp b/SheepShaver/src/kpx_cpu/probe_of.cpp
 new file mode 100644
-index 0000000..d9d6dec
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/probe_of.cpp
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1090 @@
 +#include <unistd.h>
 +/*
 + *  probe_of.cpp - PROBE: a fake Open Firmware client interface for Apple's Trampoline
@@ -1349,10 +1404,42 @@ index 0000000..d9d6dec
 +static int N_nvram = -1, N_rtas, N_macio, N_pic, N_root, N_chosen, N_memory, N_cpu, N_options, N_aliases, N_openprom, N_rom, N_macos;
 +static int I_stdout, I_memory, I_mmu;
 +
++// PROBE (PROBE_NVPARTS=1): an 8 KB NVRAM laid out in CHRP partitions (header: signature, checksum, length in 16-byte
++// units, 12-byte name) instead of a blank one. ROM 1.7.1's Trampoline walks the partition chain from offset 0, and a
++// blank header (length 0) sends it round the same partition forever; later Trampolines read one header and go on.
++static uint8 of_nvram[0x2000];
++static uint32 of_nvram_pos;
++static void of_nvram_part(uint32 off, uint8 sig, uint16 len16, const char *name)
++{
++	uint8 *h = of_nvram + off; h[0] = sig; h[2] = len16 >> 8; h[3] = len16 & 0xff;
++	for (int k = 0; k < 12; k++) h[4 + k] = *name ? (uint8)*name++ : 0;
++	unsigned sum = h[0]; for (int k = 2; k < 16; k++) sum += h[k];
++	while (sum > 0xff) sum = (sum & 0xff) + (sum >> 8);
++	h[1] = (uint8)sum;
++}
++static bool of_nvram_parts(void)
++{
++	static int on = -1;
++	if (on < 0) {
++		on = getenv("PROBE_NVPARTS") != 0;
++		if (on) {
++			of_nvram_part(0x0000, 0x70, 0x80, "common");		// Open Firmware's variables, none set
++			of_nvram_part(0x0800, 0x5f, 0x80, "APL,MacOS75");	// Mac OS's own (XPRAM, Name Registry)
++			of_nvram_part(0x1000, 0x7f, 0x100, "wwwwwwwwwwww");	// free space to the end
++			fprintf(stderr, "PROBE NVPARTS: NVRAM in CHRP partitions: common, APL,MacOS75, free\n");
++		}
++	}
++	return on;
++}
++
 +static uint32 of_lzss_phys;
++
++static uint32 of_ram;
++static inline uint32 of_ram_size(void) { return of_ram; }
 +
 +static void probe_of_build_tree(uint32 ram)
 +{
++	of_ram = ram;
 +	of_nodes.clear(); of_insts.clear();
 +	N_root = of_add(-1, "device-tree");
 +	const bool pm11 = PROBE_GETENV("PROBE_OF_PM11") != 0;	// G3 Blue & White: Grackle, Paddington, Heathrow PIC, Cuda, ADB and USB
@@ -1645,10 +1732,13 @@ index 0000000..d9d6dec
 +		ret(0, arg(2));
 +	} else if (svc == "read") {
 +		int i = inst_of_ih(arg(0)); uint32 r = i == I_stdout ? (uint32)-2 : 0;
-+		if (i >= 0 && of_insts[i].node == N_nvram) { for (uint32 k = 0; k < arg(2); k++) WriteMacInt8(arg(1) + k, 0); r = arg(2); }	// blank NVRAM
++		if (i >= 0 && of_insts[i].node == N_nvram) {	// blank NVRAM, or PROBE_NVPARTS's partitioned one
++			for (uint32 k = 0; k < arg(2); k++) WriteMacInt8(arg(1) + k, of_nvram_parts() ? of_nvram[(of_nvram_pos + k) & 0x1fff] : 0);
++			of_nvram_pos += arg(2); r = arg(2); }
 +		ret(0, r); OFD("%s len %u -> %d", i < 0 ? "?" : of_insts[i].path.c_str(), arg(2), (int)r);
 +	} else if (svc == "seek") {
-+		int i = inst_of_ih(arg(0)); ret(0, 0); OFD("%s %08x:%08x", i < 0 ? "?" : of_insts[i].path.c_str(), arg(1), arg(2));
++		int i = inst_of_ih(arg(0)); if (i >= 0 && of_insts[i].node == N_nvram) of_nvram_pos = arg(2);
++		ret(0, 0); OFD("%s %08x:%08x", i < 0 ? "?" : of_insts[i].path.c_str(), arg(1), arg(2));
 +	} else if (svc == "claim") {
 +		uint32 r = of_claim(arg(0), arg(1), arg(2)); ret(0, r); OFD("virt %08x size %08x align %x -> %08x", arg(0), arg(1), arg(2), r);
 +	} else if (svc == "release") {
@@ -1660,7 +1750,11 @@ index 0000000..d9d6dec
 +		const std::string who = i < 0 ? "?" : of_insts[i].path;
 +		OFD("\"%s\" on %s (", m.c_str(), who.c_str()); for (uint32 k = 2; k < nargs; k++) OFD(k > 2 ? " %08x" : "%08x", arg(k)); OFD(")");
 +		uint32 cr = 0;
-+		if (m == "claim" && i == I_mmu && arg(4) == 0) {	// virtual space only: above RAM, so accesses through it are seen
++		if (m == "claim" && i == I_mmu && arg(4) == 0 && arg(3) == 0x400000 && getenv("PROBE_ROMFFC")) {
++			// PROBE: ROM 1.7.1's Trampoline maps the 4 MB ROM image itself and checks that it fell in segment F, at
++			// 0xFFC00000, where its ConfigInfo's page map (ffc0007f/ffcf3253) puts it: a real OF gives the top
++			ret(1, 0xffc00000); OFD(" -> ffc00000 (virtual, the ROM's place)"); }
++		else if (m == "claim" && i == I_mmu && arg(4) == 0) {	// virtual space only: above RAM, so accesses through it are seen
 +			static uint32 vpool = 0xe0000000; uint32 al = arg(2) ? arg(2) : 0x1000; vpool = (vpool + al - 1) & ~(al - 1);
 +			uint32 r = vpool; vpool += (arg(3) + 0xfff) & ~0xfff; ret(1, r); OFD(" -> %08x (virtual)", r); }
 +		else if (m == "claim" && (i == I_memory || i == I_mmu)) { uint32 r = of_claim(arg(4), arg(3), arg(2)); ret(1, r); OFD(" -> %08x", r); if (r == (uint32)-1) cr = (uint32)-1; }
@@ -1737,13 +1831,18 @@ index 0000000..d9d6dec
 +}
 +
 +static uint32 of_stray_pages[256]; static unsigned of_stray_n, of_stray_total;
-+void probe_tramp_stray(uint32 a)
++uint32 probe_tramp_stray(uint32 a)
 +{
++	// PROBE_ROMFFC: an OF "map" onto RAM is honoured (ROM 1.7.1's Trampoline reads the ROM image through its mapping at
++	// 0xFFC00000); the address returned is the physical one, or a itself when nothing maps it
++	static const bool honour = getenv("PROBE_ROMFFC") != 0;
++	if (honour) for (auto &m : of_maps) if (a - m.virt < m.size && m.phys + (a - m.virt) < of_ram_size()) return m.phys + (a - m.virt);
 +	of_stray_total++;
-+	for (unsigned i = 0; i < of_stray_n; i++) if (of_stray_pages[i] == (a & ~0xfff)) return;
++	for (unsigned i = 0; i < of_stray_n; i++) if (of_stray_pages[i] == (a & ~0xfff)) return a;
 +	if (of_stray_n < 256) of_stray_pages[of_stray_n++] = a & ~0xfff;
-+	for (auto &m : of_maps) if (a - m.virt < m.size) { fprintf(stderr, "PROBE TRAMP: access outside RAM at %08x = device %08x\n", a, m.phys + (a - m.virt)); return; }
++	for (auto &m : of_maps) if (a - m.virt < m.size) { fprintf(stderr, "PROBE TRAMP: access outside RAM at %08x = device %08x\n", a, m.phys + (a - m.virt)); return a; }
 +	fprintf(stderr, "PROBE TRAMP: access outside RAM at %08x\n", a);
++	return a;
 +}
 +
 +void probe_tramp_dump(powerpc_cpu *cpu)
@@ -1830,14 +1929,23 @@ index 0000000..d9d6dec
 +static struct probe_watch_init { probe_watch_init() { if (PROBE_GETENV("PROBE_WATCH")) probe_watch_val = strtoul(PROBE_GETENV("PROBE_WATCH"), 0, 16); if (PROBE_GETENV("PROBE_WATCH_ADDR")) probe_watch_addr = strtoul(PROBE_GETENV("PROBE_WATCH_ADDR"), 0, 16); } } probe_watch_init_;
 +void probe_watch_hit(uint32 a, uint32 v, int size)
 +{
-+	static unsigned n; if (!PROBE_GETENV("PROBE_WATCH") || n++ > 400) return;
++	static unsigned n; static unsigned nmax = PROBE_GETENV("PROBE_WATCH_MAX") ? atoi(PROBE_GETENV("PROBE_WATCH_MAX")) : 400; if (!PROBE_GETENV("PROBE_WATCH") || n++ > nmax) return;
 +	extern sheepshaver_cpu *ppc_cpu;
 +	fprintf(stderr, "WATCH write%d %08x <- %08x pc=%08x lr=%08x r24(68k pc)=%08x r1=%08x\n", size, a, v,
 +		ppc_cpu ? ppc_cpu->get_register(powerpc_registers::PC).i : 0, ppc_cpu ? ppc_cpu->get_register(powerpc_registers::LR).i : 0,
 +		ppc_cpu ? ppc_cpu->get_register(powerpc_registers::GPR(24)).i : 0, ppc_cpu ? ppc_cpu->get_register(powerpc_registers::GPR(1)).i : 0);
++	if (ppc_cpu && PROBE_GETENV("PROBE_WATCH_STK")) { const uint32 sp = ppc_cpu->get_register(powerpc_registers::GPR(1)).i;	// PROBE: the 68k stack (a7 = r1 in the emulator)
++		fprintf(stderr, "   STK %08x:", sp); for (uint32 q = sp; q < sp + 0x60; q += 2) fprintf(stderr, " %04x", ReadMacInt16(q)); fprintf(stderr, "\n"); }
 +	if (ppc_cpu && PROBE_GETENV("PROBE_WATCH_CODE")) { const uint32 pc = ppc_cpu->get_register(powerpc_registers::PC).i; static int once; if (pc < 0x08000000 && !once++) {
 +		fprintf(stderr, "   CODE at %08x:", pc - 0x40); for (uint32 q = pc - 0x40; q < pc + 0x20; q += 4) fprintf(stderr, " %08x", ReadMacInt32(q)); fprintf(stderr, "\n");
 +		fprintf(stderr, "   GPR:"); for (int i = 0; i < 32; i++) fprintf(stderr, " r%d=%08x", i, ppc_cpu->get_register(powerpc_registers::GPR(i)).i); fprintf(stderr, "\n"); } }
++	if (ppc_cpu && PROBE_GETENV("PROBE_WATCH_TICKS")) {	// PROBE: the old value, Ticks, and the 68k code around the writer once per 68k pc
++		const uint32 pc68 = ppc_cpu->get_register(powerpc_registers::GPR(24)).i & ~1u;
++		fprintf(stderr, "   old %08x Ticks %u CurApName len %u '%c%c%c'\n", ReadMacInt32(a & ~3u), ReadMacInt32(0x16a), ReadMacInt8(0x910), ReadMacInt8(0x911), ReadMacInt8(0x912), ReadMacInt8(0x913));
++		static uint32 seen[16]; static unsigned nseen; bool isnew = true;
++		for (unsigned i = 0; i < nseen; i++) if (seen[i] == pc68) isnew = false;
++		if (isnew && nseen < 16) { seen[nseen++] = pc68;
++			for (uint32 q = pc68 - 0x80; q < pc68 + 0x40; q += 16) fprintf(stderr, "   CODE68 %08x: %04x %04x %04x %04x %04x %04x %04x %04x\n", q, ReadMacInt16(q), ReadMacInt16(q + 2), ReadMacInt16(q + 4), ReadMacInt16(q + 6), ReadMacInt16(q + 8), ReadMacInt16(q + 10), ReadMacInt16(q + 12), ReadMacInt16(q + 14)); } }
 +	if (ppc_cpu && PROBE_GETENV("PROBE_WATCH_68K")) { const uint32 a3 = ppc_cpu->get_register(powerpc_registers::GPR(19)).i, a4 = ppc_cpu->get_register(powerpc_registers::GPR(20)).i, d0 = ppc_cpu->get_register(powerpc_registers::GPR(8)).i;
 +		fprintf(stderr, "   68k d0=%08x a3=%08x [%08x %08x %08x %08x] a4=%08x [%08x %08x %08x %08x]\n", d0, a3, ReadMacInt32(a3), ReadMacInt32(a3 + 4), ReadMacInt32(a3 + 8), ReadMacInt32(a3 + 12),
 +			a4, ReadMacInt32(a4), ReadMacInt32(a4 + 4), ReadMacInt32(a4 + 8), ReadMacInt32(a4 + 12));
@@ -1895,6 +2003,7 @@ index 0000000..d9d6dec
 +	if (hw_pulse_reraised <= 40) fprintf(stderr, "PROBE IRQ %llx raised again: seen by the dispatcher, not acknowledged (%u re-raises, %u acks) Ticks %u\n", (unsigned long long)hw_pulse, hw_pulse_reraised, hw_pulse_acked, ReadMacInt32(0x16a));
 +	hw_sync();
 +}
++void probe_snd_trace(const char *, uint32, uint32);
 +bool probe_heathrow_pending(int irq) { return (hw_pulse >> irq) & 1; }	// raised and not yet shown to the dispatcher
 +unsigned probe_heathrow_coalesced;
 +void probe_heathrow_pulse(int irq)
@@ -1905,14 +2014,14 @@ index 0000000..d9d6dec
 +		if (f) { snprintf(n, sizeof n, "%s.rom", f); if (FILE *o = fopen(n, "wb")) { fwrite(Mac2HostAddr(probe_nk2_rombase), 1, 0x400000, o); fclose(o); }
 +			snprintf(n, sizeof n, "%s.ram", f); if (FILE *o = fopen(n, "wb")) { for (uint32 q = 0; q < probe_nk2_ram; q += 0x1000) fwrite(Mac2HostAddr(q), 1, 0x1000, o); fclose(o); }
 +			fprintf(stderr, "PROBE FREEZE dump %s.rom/.ram\n", f); } }
-+	if ((hw_pulse & bit) && probe_heathrow_coalesced++ < 20) fprintf(stderr, "PROBE SND irq %d coalesced: raised again before the dispatcher saw the previous one (Ticks %u)\n", irq, ReadMacInt32(0x16a)); hw_pulse |= bit; hw_levels |= bit; hw_events |= bit; hw_pulse_shown = false; hw_sync();
++	if ((hw_pulse & bit) && probe_heathrow_coalesced++ < 20) fprintf(stderr, "PROBE SND irq %d coalesced: raised again before the dispatcher saw the previous one (Ticks %u)\n", irq, ReadMacInt32(0x16a)); if (hw_pulse & bit) probe_snd_trace("COALESCED", irq, 0); hw_pulse |= bit; hw_levels |= bit; hw_events |= bit; hw_pulse_shown = false; hw_sync();
 +}
 +static void hw_pulse_read(uint32 off)
 +{
 +	if (!hw_pulse) return;
 +	static int lg = -1; if (lg < 0) lg = PROBE_GETENV("PROBE_SND_IRQLOG") != 0;
 +	static int ack = -1; if (ack < 0) ack = PROBE_GETENV("PROBE_SND_IRQACK") != 0;	// hold until the handler's own acknowledgement
-+	if (off == 0x2c || off == 0x1c) { if (lg && !hw_pulse_shown) fprintf(stderr, "PROBE IRQ shown to the dispatcher (+%02x, pulse %llx, mask %llx) Ticks %u\n", off, (unsigned long long)hw_pulse, (unsigned long long)hw_mask, ReadMacInt32(0x16a)); hw_pulse_shown = true; return; }
++	if (off == 0x2c || off == 0x1c) { if (lg && !hw_pulse_shown) fprintf(stderr, "PROBE IRQ shown to the dispatcher (+%02x, pulse %llx, mask %llx) Ticks %u\n", off, (unsigned long long)hw_pulse, (unsigned long long)hw_mask, ReadMacInt32(0x16a)); if (!hw_pulse_shown) probe_snd_trace("shown", off, (uint32)hw_pulse); hw_pulse_shown = true; return; }
 +	if (hw_pulse_shown) {
 +		if (ack) { hw_events &= ~hw_pulse; extern uint64 GetTicks_usec(void); hw_pulse_seen_us = GetTicks_usec(); hw_sync(); return; }	// the level stays pending; only the event (the CPU line) goes
 +		if (lg) fprintf(stderr, "PROBE IRQ dropped after a read of +%02x Ticks %u\n", off, ReadMacInt32(0x16a)); hw_levels &= ~hw_pulse; hw_events &= ~hw_pulse; hw_pulse = 0; hw_sync(); }
@@ -1926,7 +2035,7 @@ index 0000000..d9d6dec
 +	case 0x14: hw_mask = (hw_mask & 0x80000000ffffffffull) | ((uint64)(v & 0x7fffffff) << 32); break;
 +	case 0x18: hw_events &= ~((uint64)(v & 0x7fffffff) << 32); break;
 +	case 0x24: hw_mask = (hw_mask & 0x7fffffff00000000ull) | v; break;
-+	case 0x28: if (hw_pulse & v & 0x7fffffff) { hw_levels &= ~(hw_pulse & v); hw_pulse &= ~(uint64)v; hw_pulse_seen_us = 0; hw_pulse_acked++; }	// the handler acknowledged its DMA interrupt
++	case 0x28: if (hw_pulse & v & 0x7fffffff) { hw_levels &= ~(hw_pulse & v); hw_pulse &= ~(uint64)v; hw_pulse_seen_us = 0; hw_pulse_acked++; probe_snd_trace("ack", v, (uint32)hw_pulse); }	// the handler acknowledged its DMA interrupt
 +		if ((hw_mask & 0x80000000u) && (v & 0x80000000u)) hw_events = 0; else hw_events &= ~(uint64)(v & 0x7fffffff);
 +		break;
 +	default: break;
@@ -1999,7 +2108,7 @@ index 0000000..d9d6dec
 +static void snd_pulse(SndChan &c)
 +{
 +	extern void probe_heathrow_pulse(int);
-+	c.irqs++; probe_heathrow_pulse(c.irq);
++	c.irqs++; if (&c == snd_ch) probe_snd_trace("irq", c.cmd_ptr, c.cmds); probe_heathrow_pulse(c.irq);
 +	if (snd_irq_log++ < snd_log_max / 3) fprintf(stderr, "PROBE SND irq %d (dma %s, %u commands, %u interrupts) Ticks %u\n", c.irq, c.irq == 8 ? "out" : "in", c.cmds, c.irqs, ReadMacInt32(0x16a));
 +}
 +static bool snd_cond(const SndChan &c, uint32 sel, uint8 two)	// a command's i/b/w field: 0 never, 1 if true, 2 if false, 3 always
@@ -2014,6 +2123,14 @@ index 0000000..d9d6dec
 +	return gate && c.cmd < 7 && snd_cond(c, c.int_sel, (c.bits >> 4) & 3) && probe_heathrow_pending(c.irq);
 +}
 +uint64 probe_insns;	// PROBE: guest instructions (kpx's block and interpreter paths)
++static unsigned snd_trace_left = ~0u;	// PROBE_SND_TRACE=<lines>: a timeline of the output channel and its interrupt, after the first loud frame
++void probe_snd_trace(const char *what, uint32 a, uint32 b)
++{
++	if (snd_trace_left == ~0u) { const char *v = PROBE_GETENV("PROBE_SND_TRACE"); snd_trace_left = v ? atoi(v) : 0; }
++	if (!snd_trace_left || !snd_loud_frames) return; snd_trace_left--;
++	extern uint64 GetTicks_usec(void); static uint64 t0, i0; const uint64 now = GetTicks_usec(); if (!t0) { t0 = now; i0 = probe_insns; }
++	fprintf(stderr, "TRACE %8.3f ms insns %8llu %-10s %08x %08x\n", (now - t0) / 1000.0, (unsigned long long)(probe_insns - i0), what, a, b);
++}
 +static uint64 run_us, run_insns, run_frames; static unsigned run_under, run_qmin = ~0u, run_qempty;	// one DMA run, RUN to STOP
 +static void snd_speed_note_write(void)	// after each host write: the host queue's level
 +{
@@ -2027,7 +2144,7 @@ index 0000000..d9d6dec
 +// PROBE_SND_LEAD_MS (default 30) before the first frame moves the whole sound later by that much instead.
 +static void snd_prime(void)
 +{
-+	static int lead = -1; if (lead < 0) { const char *v = PROBE_GETENV("PROBE_SND_LEAD_MS"); lead = (v ? atoi(v) : 30) * 441 / 10; }
++	static int lead = -1; if (lead < 0) { const char *v = PROBE_GETENV("PROBE_SND_LEAD_MS"); lead = (v ? atoi(v) : 90) * 441 / 10; }
 +	extern unsigned AudioProbeWaiting(void); extern void AudioWriteFrames(const int16 *, unsigned);
 +	static const int16 zero[512 * 2] = {};
 +	const unsigned w = AudioProbeWaiting(); if (w == ~0u) return;
@@ -2058,6 +2175,7 @@ index 0000000..d9d6dec
 +	const uint8 *d = Mac2HostAddr(c.cmd_ptr); const uint32 w0 = le_get(d);
 +	c.desc = c.cmd_ptr; c.cmd = d[3] >> 4; c.bits = d[2]; c.addr = le_get(d + 4); c.left = w0 & 0xffff; c.cmds++;
 +	c.stat &= ~DB_WAKE;
++	if (&c == snd_ch) probe_snd_trace("fetch", c.cmd_ptr, (uint32)c.cmd << 28 | (uint32)c.bits << 16 | c.left);
 +	if (snd_log++ < snd_log_max) fprintf(stderr, "PROBE SND dma %s cmd %u key %u bits %02x req %u addr %08x dep %08x at %08x Ticks %u\n", &c == snd_ch ? "out" : "in",
 +		c.cmd, d[3] & 7, c.bits, c.left, c.addr, le_get(d + 8), c.cmd_ptr, ReadMacInt32(0x16a));
 +	if (c.cmd <= 3) { if (c.left) c.in_cmd = true; else snd_finish(c); }
@@ -2145,6 +2263,7 @@ index 0000000..d9d6dec
 +	const uint32 base = snd_frames;	// the frame counter follows the output as it moves (LOAD_QUAD stamps read it)
 +	snd_run(snd_ch[1], due, false);
 +	const uint32 moved = snd_run(snd_ch[0], due, true);
++	if (moved || due > 64) probe_snd_trace(from_read ? "svc-read" : "svc", due, moved);
 +	const bool playing = (snd_ch[0].stat & DB_ACTIVE) && !(snd_ch[0].stat & DB_PAUSE);
 +	const uint32 used = playing ? moved : due;	// still playing: time not covered by data is owed to the next call
 +	snd_frames = base + used;
@@ -2164,7 +2283,8 @@ index 0000000..d9d6dec
 +void probe_snd_wav_flush(void) { snd_wav_header(); }
 +void probe_snd_poll(void)	// from the processor's interrupt check: every half millisecond of host time, as a codec would take frames
 +{
-+	static unsigned n; if (++n & 63) return;
++	static int every = -1; if (every < 0) every = PROBE_GETENV("PROBE_SND_POLL64") ? 63 : 0;	// PROBE: the old 1-in-64 filter, for comparison
++	static unsigned n; if (++n & every) return;
 +	extern uint64 GetTicks_usec(void); static uint64 last; const uint64 now = GetTicks_usec();
 +	if (now - last < 500) return;
 +	last = now; snd_service(false);
@@ -2201,7 +2321,7 @@ index 0000000..d9d6dec
 +				}
 +				c.stat &= ~(DB_RUN | DB_ACTIVE | DB_DEAD); c.in_cmd = false; }
 +		} else if (m & DB_PAUSE) { if (d & DB_PAUSE) c.stat = (c.stat | DB_PAUSE); else c.stat &= ~DB_PAUSE; }
-+		else if ((m & DB_WAKE) && (d & DB_WAKE) && !(c.stat & DB_ACTIVE) && (c.stat & DB_RUN)) { c.stat |= DB_ACTIVE; c.in_cmd = false; if (&c == snd_ch) snd_prime(); }
++		else if ((m & DB_WAKE) && (d & DB_WAKE) && !(c.stat & DB_ACTIVE) && (c.stat & DB_RUN)) { if (&c == snd_ch) probe_snd_trace("WAKE", c.cmd_ptr, 0); c.stat |= DB_ACTIVE; c.in_cmd = false; if (&c == snd_ch) snd_prime(); }
 +		break; }
 +	case 0x0c: if (!(c.stat & DB_ACTIVE)) c.cmd_ptr = v; break;
 +	case 0x10: c.int_sel = v & 0xff00ff; break;
@@ -2248,7 +2368,6 @@ index 0000000..d9d6dec
 +uint32 probe_nring[256][6]; unsigned probe_nring_pos;	// PROBE: native block ring (ppc-cpu.cpp)
 +uint32 probe_shim_lo[2] = {0x22d5c0, 0x22eff0}, probe_shim_len[2] = {0x1a00, 0x1450}, probe_rts0 = 0x3ac8;	// PROBE: the USB shims (rom_patches.cpp finds them per ROM)
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-index cf3b977..084763b 100755
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 @@ -182,6 +182,10 @@ public:
@@ -2375,17 +2494,46 @@ index cf3b977..084763b 100755
  void HandleInterrupt(powerpc_registers *r)
  {
  #ifdef USE_SDL_VIDEO
-@@ -1066,6 +1137,9 @@ void HandleInterrupt(powerpc_registers *r)
+@@ -1066,9 +1137,37 @@ void HandleInterrupt(powerpc_registers *r)
  	SDL_PumpEvents();
  #endif
  
 +	// PROBE: no v1 interrupt entry under NanoKernel 2 (step 3 of the design delivers them through 0x500)
 +	{ extern uint32 probe_nk2; if (probe_nk2) return; }
 +
++	// PROBE_IRQSTAT: what becomes of each interrupt, by run mode (JIT against interpreter)
++	static const bool irqstat = getenv("PROBE_IRQSTAT") != NULL;
++	static unsigned long irq_n[8], irq_calls;
++	struct irq_count { int k; irq_count(int kk) : k(kk) {} };
++	#define IRQ_STAT(k) do { if (irqstat) { irq_n[k]++; if (++irq_calls % 512 == 0) fprintf(stderr, "PROBE IRQSTAT Ticks %u (%lu s): nest %lu 68k %lu native %lu native-kernel %lu emulop %lu emulop-masked %lu other %lu\n", ReadMacInt32(0x16a), (unsigned long)time(NULL) % 100000, irq_n[0], irq_n[1], irq_n[2], irq_n[3], irq_n[4], irq_n[5], irq_n[6]); } } while (0)
++
++	// PROBE_IRQ_DROP=n: n interrupts in ten dropped as an untakeable one is, to see whether losing them alone (as the
++	// JIT does, 20 to 40%) brings the 8.6 installer's stall under the interpreter
++	// PROBE_IRQ_DROP_MASK=hex: only triggers with one of these sources pending count and may be dropped;
++	// PROBE_IRQ_DROP_EXACT=hex: only triggers with exactly these sources pending (1 VIA/VBL, 0x20 Time Manager, 0x40 ADB)
++	{ static const int drop = getenv("PROBE_IRQ_DROP") ? atoi(getenv("PROBE_IRQ_DROP")) : 0; static unsigned k, dropped, seen;
++	  static const uint32 mask = getenv("PROBE_IRQ_DROP_MASK") ? strtoul(getenv("PROBE_IRQ_DROP_MASK"), 0, 16) : 0;
++	  static const uint32 exact = getenv("PROBE_IRQ_DROP_EXACT") ? strtoul(getenv("PROBE_IRQ_DROP_EXACT"), 0, 16) : 0;
++	  const uint32 f = InterruptFlags;
++	  if (drop > 0 && (mask == 0 || (f & mask) != 0) && (exact == 0 || f == exact)) {
++		seen++;
++		if ((int)(k++ % 10) < drop) { if ((++dropped & 255) == 0) fprintf(stderr, "PROBE IRQDROP %u of %u matching (flags now %x)\n", dropped, seen, f); return; } } }
++
  	// Do nothing if interrupts are disabled
- 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
+-	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
++	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0) {
++		IRQ_STAT(0);
  		return;
-@@ -1153,6 +1227,8 @@ void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector)
++	}
++	{
++		const uint32 mode = ReadMacInt32(XLM_RUN_MODE);
++		IRQ_STAT(mode == MODE_68K ? 1 : mode == MODE_NATIVE ? (r->gpr[1] != KernelDataAddr ? 2 : 3) : mode == MODE_EMUL_OP ? ((ReadMacInt32(XLM_68K_R25) & 7) == 0 ? 4 : 5) : 6);
++	}
++	#undef IRQ_STAT
+ 
+ 	// Update interrupt count
+ #if EMUL_TIME_STATS
+@@ -1153,6 +1252,8 @@ void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector)
  // Execute NATIVE_OP routine
  void sheepshaver_cpu::execute_native_op(uint32 selector)
  {
@@ -2394,14 +2542,13 @@ index cf3b977..084763b 100755
  #if EMUL_TIME_STATS
  	native_exec_count++;
  	const clock_t native_exec_start = clock();
-@@ -1355,3 +1431,5 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
+@@ -1355,3 +1456,5 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
  	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
  	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
  }
 +
 +#include "probe_of.cpp"
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index e5af091..b88e4d1 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 @@ -46,6 +46,10 @@
@@ -2478,15 +2625,16 @@ index e5af091..b88e4d1 100644
  
  // What the translator reads in the CPU
  struct ppc_jit_access {
-@@ -92,6 +144,7 @@ struct ppc_jit_access {
+@@ -92,6 +144,8 @@ struct ppc_jit_access {
  	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
  	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
  	static void trigger_interrupt(powerpc_cpu *cpu) { cpu->trigger_interrupt(); }
 +	static void *cache_range(powerpc_cpu *cpu) { return &cpu->cache_range; }	// PROBE+JIT: isync's pending icbi range
++	static void run(powerpc_cpu *cpu, const instr_info_t *ii, uint32 op) { ii->execute(cpu, op); }	// PROBE+JIT: PPC_JIT_CHECK's interpreter run
  };
  typedef ppc_jit_access::instr_info_t instr_info_t;
  typedef void (*handler_fn)(powerpc_cpu *, uint32);
-@@ -120,6 +173,7 @@ struct switches_t {
+@@ -120,6 +174,7 @@ struct switches_t {
  	bool fp;				// PPC_JIT_FP=0: every FP arithmetic, compare and FPSCR form through its handler
  	bool crlive;			// PPC_JIT_CRLIVE=0: every exit makes its lazy CR field, whatever the target does with it
  	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
@@ -2494,7 +2642,7 @@ index e5af091..b88e4d1 100644
  	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
  	unsigned n_decline;
  	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
-@@ -427,6 +481,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
+@@ -427,6 +482,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
  uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
  uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
  uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
@@ -2503,18 +2651,17 @@ index e5af091..b88e4d1 100644
  uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
  uint32 *fsave_thunk, *frestore_thunk;	// d16-d31 to fcache_save and back (a stub's call to C)
  uint64 fcache_save[16];
-@@ -436,11 +492,37 @@ uint64 fcache_save[16];
+@@ -436,11 +493,37 @@ uint64 fcache_save[16];
  uint64 mem_cold_offset(uint32 off)
  {
  	const uint32 ea = off + guest_low();
 -	return (uint64)((uintptr)vm_do_get_real_address(ea) - (uintptr)VMBaseDiff);
--}
 +	if ((++probe_jit_cold_loads & 255) == 0 && probe_coldhist_on) {
 +		probe_coldhist[ea >> 20]++;		// PROBE_JIT_COLDHIST: one load in 256, by megabyte
 +		if (ea - 0x68f00000u < 0x300000u) probe_coldhist_kb[(ea - 0x68f00000u) >> 12]++;	// and by page near the kernel bank
 +	}
 +	return (uint64)((uintptr)vm_do_get_real_address(ea) - guest_base());
-+}
+ }
 +// PROBE+JIT: a store outside the direct window, through vm.hpp's writer (the
 +// probe's device models hook it there). x0 = the offset from the window's low
 +// end, with the form (M_*) in bits 32-39; x1 = the value as translate_mem has
@@ -2543,7 +2690,7 @@ index e5af091..b88e4d1 100644
  
  typedef uint64 (*enter_fn)(void *code);
  enter_fn jit_enter;
-@@ -476,8 +558,54 @@ void emit_poison(void)
+@@ -476,8 +559,54 @@ void emit_poison(void)
  void build_thunks(powerpc_cpu *cpu)
  {
  	powerpc_registers *regs = ppc_jit_access::regs(cpu);
@@ -2599,7 +2746,7 @@ index e5af091..b88e4d1 100644
  	write_begin();
  	uint32 *start = code_ptr;
  
-@@ -490,7 +618,7 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -490,7 +619,7 @@ void build_thunks(powerpc_cpu *cpu)
  	STP_x(25, 26, SP, 64);
  	STP_x(27, 28, SP, 80);
  	MOV_ximm(X_REGS, (uintptr)regs);
@@ -2608,7 +2755,7 @@ index e5af091..b88e4d1 100644
  	MOV_ximm(X_SIZE, guest_size());
  	move_pinned(false);
  	LDR_wi(W_CR, X_REGS, OFF_CR);
-@@ -632,6 +760,39 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -632,6 +761,39 @@ void build_thunks(powerpc_cpu *cpu)
  	ADD_xi(SP, SP, 144);
  	RET();
  
@@ -2648,7 +2795,7 @@ index e5af091..b88e4d1 100644
  	// The cached FPRs (d16-d31) around a stub's call to C, which may
  	// clobber them, while the block goes on with them afterwards. Kept in
  	// memory, not on the stack: a handler that leaves exits from inside
-@@ -730,7 +891,15 @@ struct block_entry {
+@@ -730,7 +892,15 @@ struct block_entry {
  	uint32 head;			// its entry's own first word, while it is marked
  	bool marked;
  };
@@ -2665,7 +2812,7 @@ index e5af091..b88e4d1 100644
  const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
  const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
  block_entry *block_table;
-@@ -948,6 +1117,8 @@ struct stub_t {
+@@ -948,6 +1118,8 @@ struct stub_t {
  	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
  	bool fcached;			// d16-d31 hold FPRs there
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
@@ -2674,7 +2821,7 @@ index e5af091..b88e4d1 100644
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -984,6 +1155,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -984,6 +1156,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fprf = cx.fprf;
  	t->fprf_single = cx.fprf_single;
  	t->fcached = false;
@@ -2683,7 +2830,7 @@ index e5af091..b88e4d1 100644
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -1406,11 +1579,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
+@@ -1406,11 +1580,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
  	switch (op >> 26) {
  	case 6: case 17: case 46: case 47:
  		return false;
@@ -2698,7 +2845,7 @@ index e5af091..b88e4d1 100644
  			return false;
  		}
  	}
-@@ -2217,6 +2393,25 @@ int translate_dcbz(uint32 op)
+@@ -2217,6 +2394,25 @@ int translate_dcbz(uint32 op)
  enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
         M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
  
@@ -2724,7 +2871,7 @@ index e5af091..b88e4d1 100644
  // The value stfs stores, as fp_store_single_convert computes it, from FPR r
  // into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
  // as the host's FPCR stands, as the handler's C conversion) inside. No flag.
-@@ -2305,6 +2500,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -2305,6 +2501,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	emit(word ^ UXTW);
  	cold->access = word;
  	cold->back = code_ptr;
@@ -2735,7 +2882,7 @@ index e5af091..b88e4d1 100644
  	switch (kind) {
  	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
  		if (kind == M_LWZ) REV_w(t, t);
-@@ -2637,6 +2836,25 @@ int translate_fp(uint32 op)
+@@ -2637,6 +2837,25 @@ int translate_fp(uint32 op)
  	return r;
  }
  
@@ -2761,7 +2908,7 @@ index e5af091..b88e4d1 100644
  int translate_native(uint32 op)
  {
  	switch (op >> 26) {
-@@ -2669,6 +2887,7 @@ int translate_native(uint32 op)
+@@ -2669,6 +2888,7 @@ int translate_native(uint32 op)
  		case 33: return translate_crop(op, 1, false, true);			// crnor
  		case 193: return translate_crop(op, 2, false, false);		// crxor
  		case 289: return translate_crop(op, 2, true, false);		// creqv
@@ -2769,7 +2916,7 @@ index e5af091..b88e4d1 100644
  		}
  		return T_NONE;
  	}
-@@ -2738,6 +2957,8 @@ int translate_native(uint32 op)
+@@ -2738,6 +2958,8 @@ int translate_native(uint32 op)
  		case 150: return translate_stwcx(op);
  		case 19: return translate_mfcr(op);
  		case 144: return translate_mtcrf(op);
@@ -2778,7 +2925,7 @@ index e5af091..b88e4d1 100644
  		case 598: case 854:								// sync, eieio
  		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
  			return T_NEXT;								// kpx's nop
-@@ -2803,6 +3024,21 @@ bool declined(uint32 op)
+@@ -2803,6 +3025,21 @@ bool declined(uint32 op)
  	return false;
  }
  
@@ -2800,7 +2947,7 @@ index e5af091..b88e4d1 100644
  // The code that follows the block's end
  void emit_stubs(void)
  {
-@@ -2810,8 +3046,37 @@ void emit_stubs(void)
+@@ -2810,8 +3047,37 @@ void emit_stubs(void)
  		const stub_t &t = stubs[i];
  		if (t.tbz) fix14(t.branch, code_ptr);
  		else fix19(t.branch, code_ptr);
@@ -2838,7 +2985,7 @@ index e5af091..b88e4d1 100644
  			// The access again, as vm.hpp routes it: [x20, x16], x16 the
  			// thunk's offset; the block goes on after its own access
  			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
-@@ -2883,13 +3148,107 @@ void emit_stubs(void)
+@@ -2883,13 +3149,107 @@ void emit_stubs(void)
  
  // Translates the block at pc, into its entry if it has one; everything is
  // forgotten first if any table is short of room (flush_generation then moves)
@@ -2946,7 +3093,7 @@ index e5af091..b88e4d1 100644
  	cx.cpu = cpu;
  	cx.pc = pc;
  	blk_pc = pc;
-@@ -2907,8 +3266,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2907,8 +3267,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	unsigned n = 0;
  	bool ended = false;
  	while (n < sw.block_max) {
@@ -2958,7 +3105,7 @@ index e5af091..b88e4d1 100644
  		const uint32 opcode = vm_read_memory_4(cx.pc);
  		src_words[n_src + n] = opcode;
  		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
-@@ -2940,6 +3301,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2940,6 +3302,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		}
  		if (r == T_END) {
  			ended = true;
@@ -2971,7 +3118,7 @@ index e5af091..b88e4d1 100644
  			break;
  		}
  		cx.pc += 4;
-@@ -2950,6 +3317,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2950,6 +3318,10 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		emit_exit_static(cx.pc, cx.pc - 4, CHAIN_END);
  	}
  	blk_last = ended ? cx.pc : cx.pc - 4;
@@ -2982,7 +3129,7 @@ index e5af091..b88e4d1 100644
  	// A stub is reached from wherever its branch was, where w29 may not hold
  	// the copy yet: stubs read the file
  	cx.gslot = -1;
-@@ -3072,10 +3443,12 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
+@@ -3072,10 +3444,12 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
  		if (e->src + e->n == n_src)
  			n_src = e->src;
  		stats.in_place++;
@@ -2995,7 +3142,7 @@ index e5af091..b88e4d1 100644
  	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
  	if (generation == flush_generation) {
  		write_begin();
-@@ -3115,6 +3488,30 @@ void print_stats(void)
+@@ -3115,12 +3489,276 @@ void print_stats(void)
  	char line[1024];
  	ppc_jit_arm64_report(line, sizeof line);
  	fprintf(stderr, "ppc-jit: %s\n", line);
@@ -3026,7 +3173,253 @@ index e5af091..b88e4d1 100644
  	if (forms_report(line, sizeof line, 30))
  		fprintf(stderr, "ppc-jit: interpreted %s\n", line);
  }
-@@ -3146,8 +3543,9 @@ void jit_ppc_host_poll(void)
+ 
+ } // namespace
+ 
++/*
++ *  PPC_JIT_CHECK=lo-hi: lockstep checking (bisection with no person in the loop).
++ *  Every block starting in [lo, hi) runs twice from the same state: first through
++ *  the interpreter's handlers, its stores logged (vm.hpp, VM_STORE_LOG) and then
++ *  undone, then translated. The registers and the stored bytes are compared and
++ *  the differences logged with the block's source. Run with PPC_JIT_CHAIN=0 and
++ *  PPC_JIT_LUT=0, so that translated code leaves after one block. Blocks with a
++ *  form whose effect is outside the registers and guest memory (emulator calls,
++ *  sc, rfi, mtmsr, the time base, reservations, icbi) are not checked.
++ */
++bool vm_store_log_on;
++// PROBE_WATCH_APNAME: every store that changes CurApName ($910) logged with the host time (the Process Manager's
++// switches, exact, with the interpreter or with PPC_JIT_MEM=0); shares VM_STORE_LOG with the checker
++static bool watch_apname, chk_logging, apname_dirty;
++static struct watch_init { watch_init() { watch_apname = getenv("PROBE_WATCH_APNAME") != NULL; if (watch_apname) vm_store_log_on = true; } } watch_init_now;
++
++#include <fenv.h>
++
++namespace {
++
++struct chk_store { uint8 *m; uint32 addr; unsigned n; uint8 old[32], neu[32]; };
++struct chk_state { uint32 gpr[32]; uint64 fpr[32]; uint32 cr, xer, fpscr, lr, ctr, pc; };
++const unsigned CHK_STORES = 256;
++chk_store chk_log[CHK_STORES];
++unsigned chk_nlog;
++bool chk_overflow;
++bool chk_on;
++uint32 chk_lo, chk_hi;
++unsigned long chk_blocks, chk_skipped, chk_diffs;
++unsigned chk_reports;
++uint32 chk_reported[256];
++unsigned chk_nreported;
++chk_state chk_s0, chk_si;
++chk_state chk_step[65];		// the interpreter's state after each instruction
++unsigned chk_step_log[65];	// and how many stores it had made by then
++unsigned chk_nsteps;
++
++void chk_save(const powerpc_registers *r, chk_state &s)
++{
++	memcpy(s.gpr, r->gpr, sizeof s.gpr);
++	for (int i = 0; i < 32; i++)
++		memcpy(&s.fpr[i], &r->fpr[i], 8);
++	s.cr = r->cr.get();
++	s.xer = r->xer.get();
++	s.fpscr = r->fpscr;
++	s.lr = r->lr;
++	s.ctr = r->ctr;
++	s.pc = r->pc;
++}
++
++void chk_load(powerpc_registers *r, const chk_state &s)
++{
++	memcpy(r->gpr, s.gpr, sizeof s.gpr);
++	for (int i = 0; i < 32; i++)
++		memcpy(&r->fpr[i], &s.fpr[i], 8);
++	r->cr.set(s.cr);
++	r->xer.set(s.xer);
++	r->fpscr = s.fpscr;
++	r->lr = s.lr;
++	r->ctr = s.ctr;
++	r->pc = s.pc;
++}
++
++// Whether a form's whole effect is in the registers and guest memory
++bool chk_form_ok(uint32 op)
++{
++	const int po = op >> 26, xo = (op >> 1) & 0x3ff, spr = ((op >> 16) & 31) | (((op >> 11) & 31) << 5);
++	switch (po) {
++	case 0: case 2: case 3: case 6: case 17: return false;
++	case 19: return xo != 50 && xo != 150 && xo != 18;
++	case 31:
++		switch (xo) {
++		case 146: case 83: case 371: case 20: case 150: case 982: case 4: case 210: case 242: case 306: case 566:
++		case 595: case 659: case 470: case 498: case 854:
++			return false;
++		case 339: case 467: return spr == 1 || spr == 8 || spr == 9;
++		}
++		return true;
++	}
++	return true;
++}
++
++// Before the block's translated code: the interpreter's run, recorded, undone
++bool chk_before(powerpc_cpu *cpu, uint32 pc)
++{
++	block_entry *e = block_find(pc);
++	if (!e)
++		return false;
++	const uint32 *w = src_words + e->src;
++	for (uint32 i = 0; i < e->n; i++)
++		if (!chk_form_ok(w[i])) {
++			chk_skipped++;
++			return false;
++		}
++	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
++	chk_save(regs, chk_s0);
++	const int round = fegetround();		// the host's rounding mode, which an mtfsf in the block changes
++	chk_nlog = 0;
++	chk_overflow = false;
++	vm_store_log_on = true;
++	chk_logging = true;
++	chk_nsteps = 0;
++	for (uint32 i = 0; i < e->n && i < 64; i++) {
++		const uint32 at = regs->pc, op = vm_read_memory_4(at);
++		const instr_info_t *ii = ppc_jit_access::decode(cpu, op);
++		ppc_jit_access::run(cpu, ii, op);
++		chk_save(regs, chk_step[chk_nsteps]);
++		chk_step_log[chk_nsteps++] = chk_nlog;
++		if (regs->pc != at + 4)		// a branch taken; one not taken goes on, as translated code does
++			break;
++	}
++	vm_store_log_on = watch_apname;
++	chk_logging = false;
++	chk_save(regs, chk_si);
++	for (unsigned i = 0; i < chk_nlog; i++)
++		memcpy(chk_log[i].neu, chk_log[i].m, chk_log[i].n);
++	for (unsigned i = chk_nlog; i-- > 0; )
++		memcpy(chk_log[i].m, chk_log[i].old, chk_log[i].n);
++	chk_load(regs, chk_s0);
++	fesetround(round);
++	if (chk_overflow) {
++		chk_skipped++;
++		return false;
++	}
++	chk_blocks++;
++	return true;
++}
++
++// After it: the two results compared
++void chk_after(powerpc_cpu *cpu, uint32 pc)
++{
++	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
++	chk_state sj;
++	chk_save(regs, sj);
++	// Translated code may leave early (a handler that asks to, an interrupt):
++	// the interpreter's state at the same PC is the one to compare with
++	unsigned nlog = chk_nlog;
++	if (sj.pc != chk_si.pc)
++		for (unsigned i = 0; i < chk_nsteps; i++)
++			if (chk_step[i].pc == sj.pc) {
++				chk_si = chk_step[i];
++				nlog = chk_step_log[i];
++				break;
++			}
++	char line[2048];
++	size_t k = 0;
++	#define CHK_ADD(...) do { if (k < sizeof line) k += snprintf(line + k, sizeof line - k, __VA_ARGS__); } while (0)
++	for (int i = 0; i < 32; i++)
++		if (sj.gpr[i] != chk_si.gpr[i])
++			CHK_ADD(" r%d %08x/%08x(was %08x)", i, chk_si.gpr[i], sj.gpr[i], chk_s0.gpr[i]);
++	for (int i = 0; i < 32; i++)
++		if (sj.fpr[i] != chk_si.fpr[i])
++			CHK_ADD(" f%d %016llx/%016llx", i, (unsigned long long)chk_si.fpr[i], (unsigned long long)sj.fpr[i]);
++	if (sj.cr != chk_si.cr) CHK_ADD(" cr %08x/%08x(was %08x)", chk_si.cr, sj.cr, chk_s0.cr);
++	if (sj.xer != chk_si.xer) CHK_ADD(" xer %08x/%08x(was %08x)", chk_si.xer, sj.xer, chk_s0.xer);
++	if (sj.fpscr != chk_si.fpscr) CHK_ADD(" fpscr %08x/%08x", chk_si.fpscr, sj.fpscr);
++	if (sj.lr != chk_si.lr) CHK_ADD(" lr %08x/%08x", chk_si.lr, sj.lr);
++	if (sj.ctr != chk_si.ctr) CHK_ADD(" ctr %08x/%08x", chk_si.ctr, sj.ctr);
++	if (sj.pc != chk_si.pc) CHK_ADD(" pc %08x/%08x", chk_si.pc, sj.pc);
++	for (unsigned i = 0; i < nlog; i++)
++		if (memcmp(chk_log[i].m, chk_log[i].neu, chk_log[i].n)) {
++			uint32 a = 0, b = 0;
++			memcpy(&a, chk_log[i].neu, chk_log[i].n < 4 ? chk_log[i].n : 4);
++			memcpy(&b, chk_log[i].m, chk_log[i].n < 4 ? chk_log[i].n : 4);
++			CHK_ADD(" mem %08x/%u %08x/%08x", chk_log[i].addr, chk_log[i].n, a, b);
++		}
++	if (k == 0)
++		return;
++	CHK_ADD(" at pc %08x", sj.pc);
++	#undef CHK_ADD
++	chk_diffs++;
++	for (unsigned i = 0; i < chk_nreported; i++)
++		if (chk_reported[i] == pc)
++			return;
++	if (chk_nreported < 256)
++		chk_reported[chk_nreported++] = pc;
++	if (chk_reports >= 64)
++		return;
++	chk_reports++;
++	fprintf(stderr, "ppc-jit: CHECK %08x (interp/jit):%s\n", pc, line);
++	block_entry *e = block_find(pc);
++	if (e) {
++		fprintf(stderr, "ppc-jit: CHECK %08x source:", pc);
++		for (uint32 i = 0; i < e->n; i++)
++			fprintf(stderr, " %08x", src_words[e->src + i]);
++		fprintf(stderr, "\nppc-jit: CHECK %08x before: cr %08x xer %08x lr %08x ctr %08x gpr", pc, chk_s0.cr, chk_s0.xer, chk_s0.lr, chk_s0.ctr);
++		for (int i = 0; i < 32; i++)
++			fprintf(stderr, " %08x", chk_s0.gpr[i]);
++		fprintf(stderr, "\n");
++	}
++}
++
++} // namespace
++
++void vm_store_log(vm_addr_t addr, uint8 *m, unsigned n)
++{
++	if (!chk_logging) {
++		if (!watch_apname)
++			return;
++		if (addr < 0x930 && addr + n > 0x910) {
++			apname_dirty = true;
++			return;
++		}
++		if (!apname_dirty)
++			return;
++		apname_dirty = false;
++		static char last[33];
++		static unsigned printed;
++		char name[33];
++		const unsigned len = vm_read_memory_1(0x910) < 32 ? vm_read_memory_1(0x910) : 31;
++		for (unsigned i = 0; i < len; i++) { const char c = vm_read_memory_1(0x911 + i); name[i] = c >= 32 && c < 127 ? c : '?'; }
++		name[len] = 0;
++		if (strcmp(name, last) == 0 || printed >= 200000)
++			return;
++		static unsigned chains;
++		extern void ProbeChains(const char *);
++		if (chains < 400 && (strcmp(last, "Installer Engine") == 0 || strcmp(name, "Installer Engine") == 0)) {
++			chains++;
++			char why[80];
++			snprintf(why, sizeof why, "\"%s\" -> \"%s\"", last, name);
++			ProbeChains(why);
++		}
++		strcpy(last, name);
++		printed++;
++		struct timespec ts;
++		clock_gettime(CLOCK_MONOTONIC, &ts);
++		fprintf(stderr, "PROBE SWITCH %llu us Ticks %u \"%s\"\n", (unsigned long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, vm_read_memory_4(0x16a), name);
++		return;
++	}
++	if (chk_nlog >= CHK_STORES || n > 32) {
++		chk_overflow = true;
++		return;
++	}
++	chk_store &s = chk_log[chk_nlog++];
++	s.m = m;
++	s.addr = addr;
++	s.n = n;
++	memcpy(s.old, m, n);
++}
++
+ #ifndef JIT_PPC_OWN_MEMORY
+ void *jit_ppc_host_alloc_code(size_t size)
+ {
+@@ -3146,8 +3784,9 @@ void jit_ppc_host_poll(void)
  	const uint64 now = poll_now();
  	if (now < poll_next)
  		return;
@@ -3037,7 +3430,7 @@ index e5af091..b88e4d1 100644
  #endif
  }
  #endif
-@@ -3157,14 +3555,16 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+@@ -3157,14 +3796,16 @@ int ppc_jit_arm64_report(char *buf, size_t size)
  	return snprintf(buf, size,
  		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
  		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
@@ -3056,7 +3449,7 @@ index e5af091..b88e4d1 100644
  }
  
  bool ppc_jit_arm64_init(void)
-@@ -3193,6 +3593,17 @@ bool ppc_jit_arm64_init(void)
+@@ -3193,6 +3834,17 @@ bool ppc_jit_arm64_init(void)
  	if (sw.lut_bits > 16)
  		sw.lut_bits = 16;
  	sw.stats = env_ulong("PPC_JIT_STATS", 0);
@@ -3074,7 +3467,7 @@ index e5af091..b88e4d1 100644
  	sw.forms = env_ulong("PPC_JIT_FORMS", sw.stats != 0) != 0;
  	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
  	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
-@@ -3209,7 +3620,7 @@ bool ppc_jit_arm64_init(void)
+@@ -3209,12 +3861,19 @@ bool ppc_jit_arm64_init(void)
  			sw.decline[sw.n_decline++] = opcd | (xo << 16);
  			d = *end ? end + 1 : end;
  		}
@@ -3083,11 +3476,24 @@ index e5af091..b88e4d1 100644
  	if (sw.code_size < 256 * 1024)
  		sw.code_size = 256 * 1024;
  	if (const char *d = getenv("PPC_JIT_DUMP"))
-@@ -3346,6 +3757,14 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+ 		sw.dump = fopen(d, "w");
+ 	sw.paranoid = env_ulong("PPC_JIT_PARANOID", 0) != 0;
++	if (const char *c = getenv("PPC_JIT_CHECK")) {	// PROBE+JIT: lockstep checking
++		char *q;
++		chk_lo = strtoul(c, &q, 16);
++		chk_hi = *q == '-' ? strtoul(q + 1, NULL, 16) : 0xffffffff;
++		chk_on = true;
++		fprintf(stderr, "ppc-jit: CHECK blocks in [%08x, %08x) run twice and compared\n", chk_lo, chk_hi);
++	}
+ 	sw.poison = 0;
+ 	if (const char *p = getenv("PPC_JIT_POISON")) {
+ 		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
+@@ -3346,6 +4005,15 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  		if (flush_pending)
  			flush_all(cpu);
  		const uint32 pc = regs->pc;
-+		if (probe_nk2 && cpu->probe_jit_hooked(pc)) {
++		static const bool interp_ranges = getenv("PROBE_JIT_INTERP") != NULL;	// PROBE+JIT: its ranges on SheepShaver's route too (bisection)
++		if ((probe_nk2 || interp_ranges) && cpu->probe_jit_hooked(pc)) {
 +			// PROBE+JIT: PCs where the interpreter's loop runs a probe hook at a
 +			// block's start are never translated, so nothing translated reaches
 +			// them: the interpreter runs that block here, hook first
@@ -3098,7 +3504,7 @@ index e5af091..b88e4d1 100644
  		block_entry *e = block_find(pc);
  		uint32 *code;
  		if (e) {
-@@ -3355,15 +3774,47 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3355,15 +4023,62 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  			code = compile_block(cpu, pc);
  		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
  			// Its exit branches straight here from now on
@@ -3109,9 +3515,24 @@ index e5af091..b88e4d1 100644
  			stats.links++;
 +			if (xl.on) { xl.link_ns += xl_cpu() - lt; xl.links++; }
  		}
++		{ extern void ProbeTrapAt(uint32, const uint32 *); static const bool traps = getenv("PROBE_TRAPS") != NULL; if (traps) ProbeTrapAt(pc, regs->gpr); }	// PROBE_TRAPS (with PPC_JIT_LUT=0)
++		const bool chk = chk_on && pc - chk_lo < chk_hi - chk_lo && chk_before(cpu, pc);	// PROBE+JIT: PPC_JIT_CHECK
  		site_generation = flush_generation;
  		site = (uint32 *)(uintptr)jit_enter(code);
  		stats.entries++;
++		if (chk) {
++			chk_after(cpu, pc);
++			if ((chk_blocks & 0xfffff) == 0)
++				fprintf(stderr, "ppc-jit: CHECK %lu blocks checked, %lu skipped, %lu with differences\n", chk_blocks, chk_skipped, chk_diffs);
++		}
++		}
++		{	// PROBE+JIT: PPC_JIT_SPIN=n, a busy wait of n host iterations at every return to the loop (is the stall a matter of speed?)
++			static const unsigned long spin = getenv("PPC_JIT_SPIN") ? strtoul(getenv("PPC_JIT_SPIN"), NULL, 0) : 0;
++			static uint32 spin_lo = 0, spin_hi = 0xffffffff;	// PPC_JIT_SPIN_RANGE=lo-hi (hex): only blocks starting there
++			static bool spin_parsed;
++			if (!spin_parsed) { spin_parsed = true; if (const char *r = getenv("PPC_JIT_SPIN_RANGE")) { char *q; spin_lo = strtoul(r, &q, 16); if (*q == '-') spin_hi = strtoul(q + 1, NULL, 16); } }
++			if (pc - spin_lo < spin_hi - spin_lo)
++				for (volatile unsigned long q = 0; q < spin; q++) { }
 +		}
  		jit_ppc_host_poll();
 +		if (probe_jit_polled && probe_nk2) {
@@ -3147,7 +3568,6 @@ index e5af091..b88e4d1 100644
  			// As a port's tick does: its flag, then the trigger
  			test_count[0] = 0;
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
-index c96a214..5e0a39f 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 @@ -1,3 +1,7 @@
@@ -3158,7 +3578,7 @@ index c96a214..5e0a39f 100644
  /*
   *  ppc-cpu.cpp - PowerPC CPU definition
   *
-@@ -609,6 +613,276 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
+@@ -609,6 +613,303 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
  }
  #endif
  
@@ -3298,6 +3718,18 @@ index c96a214..5e0a39f 100644
 +	if (on < 0) on = (PROBE_GETENV("PROBE_WATCHDOG") || !PROBE_GETENV("PROBE_QUIET") || PROBE_GETENV("PROBE_AT_PC") || PROBE_GETENV("PROBE_DS3") || PROBE_GETENV("PROBE_A7LOW")) ? 1 : 0;
 +	return on;
 +}
++static uint32 probe_msr_now(void) { extern uint32 probe_msr; return probe_msr; }
++static void probe_trace_pc(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr3)	// PROBE_TRACEPC=a,b,c[:max]: those block starts logged with r3, lr, Ticks
++{
++	static int n = -1; static uint32 pcs[16]; static unsigned left;
++	if (n < 0) { n = 0; left = 400; if (const char *e = PROBE_GETENV("PROBE_TRACEPC")) { const char *c = e; while (*c && n < 16) { pcs[n++] = strtoul(c, (char **)&c, 0); if (*c == ',') c++; else break; } if (*c == ':') left = strtoul(c + 1, 0, 0); } }
++	if (!n || !left) return;
++	static uint32 mt = PROBE_GETENV("PROBE_TRACEPC_MINTICKS") ? atoi(PROBE_GETENV("PROBE_TRACEPC_MINTICKS")) : 0; if (mt && vm_read_memory_4(0x16a) < mt) return;
++	static int armed = -1; if (armed < 0) armed = PROBE_GETENV("PROBE_TRACEPC_ARM") ? 0 : 1;	// PROBE_TRACEPC_ARM: the first PC opens the trace, the last closes it
++	if (!armed && xpc != pcs[0]) return; if (!armed) armed = 1;
++	if (armed == 2) return; if (PROBE_GETENV("PROBE_TRACEPC_ARM") && n > 1 && xpc == pcs[n - 1]) armed = 2;
++	for (int i = 0; i < n; i++) if (pcs[i] == xpc) { left--; fprintf(stderr, "TRACEPC %08x r3=%08x lr=%08x r1=%08x Ticks=%u chain", xpc, xr3, xlr, xr1, vm_read_memory_4(0x16a)); uint32 sp = xr1; for (int k = 0; k < 12 && sp > 0x1000 && sp < 0x10000000; k++) { fprintf(stderr, " %08x", vm_read_memory_4(sp + 8)); sp = vm_read_memory_4(sp); } fprintf(stderr, " probe_msr %08x", probe_msr_now()); if (const char *m = PROBE_GETENV("PROBE_TRACEPC_MEM")) { const uint32 o = strtoul(m, 0, 16), p = vm_read_memory_4(xr1 + o); fprintf(stderr, " [r1+%x]=%08x [+d0]=%08x", o, p, p ? vm_read_memory_4(p + 0xd0) : 0); } fprintf(stderr, "\n"); return; }
++}
 +static void probe_watchdog(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr24)	// PROBE: wall-clock cap from inside execute()
 +{
 +	{ static int quiet = -1; if (quiet < 0) quiet = PROBE_GETENV("PROBE_QUIET") != 0 && !PROBE_GETENV("PROBE_WATCHDOG"); if (quiet) return; }	// PROBE: no cap for interactive runs
@@ -3305,7 +3737,15 @@ index c96a214..5e0a39f 100644
 +	++visits;
 +	{ static time_t t0; static unsigned limit; static std::map<uint32, unsigned> hot;	// PROBE watchdog: works from inside execute()
 +	  if (!t0) { t0 = time(0); limit = PROBE_GETENV("PROBE_WATCHDOG") ? atoi(PROBE_GETENV("PROBE_WATCHDOG")) : 75; fprintf(stderr, "PROBE watchdog armed: %u s\n", limit); }
-+	  if ((visits & 63) == 0) hot[xpc]++;
++	  static std::map<std::vector<uint32>, unsigned> chains;	// PROBE_WD_DUMP: the back chains seen by the sampler
++	  if ((visits & 63) == 0) { hot[xpc]++;
++		if (PROBE_GETENV("PROBE_WD_DUMP")) { std::vector<uint32> c; c.push_back(xpc); c.push_back(xlr); uint32 sp = xr1;
++		  for (int k = 0; k < 10 && sp > 0x1000 && sp < 0x10000000; k++) { c.push_back(vm_read_memory_4(sp + 8)); sp = vm_read_memory_4(sp); }
++		  chains[c]++; } }
++	  if ((visits & 0xfff) == 0 && (unsigned)(time(0) - t0) > limit && PROBE_GETENV("PROBE_WD_DUMP")) {
++		std::vector<std::pair<unsigned, const std::vector<uint32> *>> cv; for (auto &h : chains) cv.push_back(std::make_pair(h.second, &h.first));
++		std::sort(cv.begin(), cv.end(), [](const std::pair<unsigned, const std::vector<uint32> *> &a, const std::pair<unsigned, const std::vector<uint32> *> &b) { return a.first > b.first; });
++		for (size_t i = 0; i < cv.size() && i < 30; i++) { fprintf(stderr, "  HOTCHAIN x%u:", cv[i].first); for (uint32 v : *cv[i].second) fprintf(stderr, " %08x", v); fprintf(stderr, "\n"); } }
 +	  if ((visits & 0xfff) == 0 && (unsigned)(time(0) - t0) > limit) {
 +		extern uint32 probe_msr, probe_spr[1024], probe_ring[128][8]; extern unsigned probe_ring_pos; extern uint64 probe_tb_now();
 +		fprintf(stderr, "PROBE WATCHDOG after %u s: pc=%08x lr=%08x r1=%08x r24=%08x msr=%08x srr0=%08x srr1=%08x dec=%08x tb=%llx\n", limit, xpc, xlr, xr1, xr24, probe_msr, probe_spr[26], probe_spr[27], probe_spr[22], (unsigned long long)probe_tb_now());
@@ -3313,6 +3753,13 @@ index c96a214..5e0a39f 100644
 +		std::sort(v.rbegin(), v.rend()); for (size_t i = 0; i < v.size() && i < 24; i++) fprintf(stderr, "  hot %08x x%u\n", v[i].second, v[i].first);
 +		for (size_t i = 0; i < v.size() && i < 3; i++) { const uint32 h = v[i].second & ~3u; fprintf(stderr, "  HOTCODE %08x:", h - 0x40); for (uint32 q = h - 0x40; q < h + 0x40; q += 4) fprintf(stderr, " %08x", vm_read_memory_4(q)); fprintf(stderr, "\n"); }
 +		for (unsigned i = 0; i < 128; i++) { uint32 *e = probe_ring[(probe_ring_pos + i) & 127]; fprintf(stderr, "  RING %08x r24=%08x r29=%08x lr=%08x r1=%08x r3=%08x ctr=%08x\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6]); }
++		{ uint32 sp = xr1; fprintf(stderr, "  CHAIN");	// PROBE_WD_DUMP: the back chain's saved LRs, then ROM and RAM to files
++		  for (int k = 0; k < 40 && sp > 0x1000 && sp < 0x10000000; k++) { fprintf(stderr, " %08x:%08x", sp, vm_read_memory_4(sp + 8)); sp = vm_read_memory_4(sp); }
++		  fprintf(stderr, "\n"); }
++		if (const char *dd = PROBE_GETENV("PROBE_WD_DUMP")) { char p[512]; extern uint32 probe_nk2_ram;
++		  snprintf(p, sizeof p, "%s-rom.bin", dd); if (FILE *f = fopen(p, "wb")) { for (uint32 q = 0; q < 0x590000; q += 0x1000) fwrite(vm_do_get_real_address(0x20000000 + q), 1, 0x1000, f); fclose(f); }
++		  snprintf(p, sizeof p, "%s-ram.bin", dd); if (FILE *f = fopen(p, "wb")) { for (uint32 q = 0; q < probe_nk2_ram; q += 0x1000) fwrite(vm_do_get_real_address(q), 1, 0x1000, f); fclose(f); }
++		  fprintf(stderr, "  DUMPED %s-rom.bin %s-ram.bin\n", dd, dd); }
 +		fflush(stderr); _exit(9);
 +	  } }
 +}
@@ -3435,11 +3882,11 @@ index c96a214..5e0a39f 100644
  void powerpc_cpu::execute(uint32 entry)
  {
  	bool invalidated_cache = false;
-@@ -739,6 +1013,124 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -739,6 +1040,125 @@ void powerpc_cpu::execute(uint32 entry)
  			// Execute all cached blocks
  		  pdi_execute:
  			for (;;) {
-+				if (probe_block_hooks()) { probe_watchdog(pc(), lr(), gpr(1), gpr(24)); probe_at_pc(pc(), gpr(1), gpr(2), gpr(3)); probe_gpr3 = gpr(3); probe_gpr4 = gpr(4); probe_gpr5 = gpr(5); probe_gpr7 = gpr(7); probe_gpr8 = gpr(8); probe_big_rec(pc(), lr(), gpr(1), gpr(24)); probe_ds3_check(pc(), lr(), gpr(1), gpr(24), "block", gpr(31)); }
++				if (probe_block_hooks()) { probe_watchdog(pc(), lr(), gpr(1), gpr(24)); probe_trace_pc(pc(), lr(), gpr(1), gpr(3)); probe_at_pc(pc(), gpr(1), gpr(2), gpr(3)); probe_gpr3 = gpr(3); probe_gpr4 = gpr(4); probe_gpr5 = gpr(5); probe_gpr7 = gpr(7); probe_gpr8 = gpr(8); probe_big_rec(pc(), lr(), gpr(1), gpr(24)); probe_ds3_check(pc(), lr(), gpr(1), gpr(24), "block", gpr(31)); }
 +				{ static int dsr = -1; static uint32 (*big)[4]; static unsigned bp; static int done;	// HYBRID: big block ring, dumped when DSErrCode becomes 3
 +				  if (dsr < 0) dsr = 0;	// replaced by probe_ds3_check
 +				  if (dsr && !done) { uint32 *e = big[bp++ & 16383]; e[0] = pc(); e[1] = lr(); e[2] = gpr(1); e[3] = gpr(24);
@@ -3516,7 +3963,7 @@ index c96a214..5e0a39f 100644
 +				  e[0] = pc(); e[1] = gpr(24); e[2] = gpr(29); e[3] = lr(); e[4] = gpr(1); e[5] = gpr(3); e[6] = ctr(); e[7] = gpr(27); }
 +				{ extern uint32 probe_nring[256][6], probe_nk2_rombase, probe_emu_off; extern unsigned probe_nring_pos;	// PROBE: last native blocks (outside the 68k emulator and the kernel)
 +				  const uint32 o = pc() - probe_nk2_rombase; if (o - probe_emu_off >= 0x20000 && o - 0x310000 >= 0x50000) { uint32 *e = probe_nring[probe_nring_pos++ & 255]; e[0] = pc(); e[1] = lr(); e[2] = gpr(1); e[3] = gpr(3); e[4] = gpr(4); e[5] = gpr(24); } }
-+				{ extern uint32 probe_tramp, probe_tramp_nk, probe_msr; if (probe_tramp == 1 && pc() == probe_tramp_nk) {	// PROBE: the Trampoline's jump into the NanoKernel
++				{ extern uint32 probe_tramp, probe_tramp_nk, probe_msr; if ((probe_tramp == 1 || probe_tramp == 2) && pc() == probe_tramp_nk) {	// PROBE: the Trampoline's jump into the NanoKernel (2: after 1.7.1's rfi into the ROM's boot code)
 +					fprintf(stderr, "PROBE TRAMP NanoKernel entry at %08x, msr %08x:", pc(), probe_msr);
 +					for (int i = 0; i < 32; i++) fprintf(stderr, " r%d=%08x", i, gpr(i)); fprintf(stderr, " lr=%08x\n", lr());
 +					extern void probe_tramp_dump(powerpc_cpu *); if (PROBE_GETENV("PROBE_TRAMP_NKSTOP")) { probe_tramp_dump(this); exit(5); } } }
@@ -3557,10 +4004,11 @@ index c96a214..5e0a39f 100644
 +						else show = other++ < 3000;
 +						if (show && probe_trace68k++ < 60000) fprintf(stderr, "T68 %08x %04x %04x a7=%08x d0=%08x d1=%08x a0=%08x a1=%08x\n", last, vm_read_memory_2(last & ~1), vm_read_memory_2((last & ~1) + 2), gpr(1), gpr(8), gpr(9), gpr(16), gpr(17)); } } }
 +				{ extern uint64 probe_insns; probe_insns += bi->size; }	// PROBE: guest speed
++				{ extern void ProbeTrapAt(uint32, const uint32 *); static const bool traps = getenv("PROBE_TRAPS") != NULL; if (traps) ProbeTrapAt(pc(), regs().gpr); }	// PROBE_TRAPS
  				const int r = bi->size % 4;
  				di = bi->di + r;
  				int n = (bi->size + 3) / 4;
-@@ -755,7 +1147,7 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -755,7 +1175,7 @@ void powerpc_cpu::execute(uint32 entry)
  #if PPC_CHECK_TICKS
  				if (++check_ticks_counter >= ppc_check_ticks_quantum) {
  					check_ticks_counter = 0;
@@ -3569,15 +4017,15 @@ index c96a214..5e0a39f 100644
  				}
  #endif
  
-@@ -782,6 +1174,7 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -782,6 +1202,7 @@ void powerpc_cpu::execute(uint32 entry)
  #endif
    do_interpret:
  	for (;;) {
-+		if (probe_block_hooks()) { probe_watchdog(pc(), lr(), gpr(1), gpr(24)); probe_at_pc(pc(), gpr(1), gpr(2), gpr(3)); probe_gpr3 = gpr(3); probe_gpr4 = gpr(4); probe_gpr5 = gpr(5); probe_gpr7 = gpr(7); probe_gpr8 = gpr(8); probe_big_rec(pc(), lr(), gpr(1), gpr(24)); probe_ds3_check(pc(), lr(), gpr(1), gpr(24), "interp", gpr(31)); }
++		if (probe_block_hooks()) { probe_watchdog(pc(), lr(), gpr(1), gpr(24)); probe_trace_pc(pc(), lr(), gpr(1), gpr(3)); probe_at_pc(pc(), gpr(1), gpr(2), gpr(3)); probe_gpr3 = gpr(3); probe_gpr4 = gpr(4); probe_gpr5 = gpr(5); probe_gpr7 = gpr(7); probe_gpr8 = gpr(8); probe_big_rec(pc(), lr(), gpr(1), gpr(24)); probe_ds3_check(pc(), lr(), gpr(1), gpr(24), "interp", gpr(31)); }
  		uint32 opcode = vm_read_memory_4(pc());
  		const instr_info_t *ii = decode(opcode);
  #if PPC_EXECUTE_DUMP_STATE
-@@ -797,7 +1190,7 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -797,7 +1218,7 @@ void powerpc_cpu::execute(uint32 entry)
  #else
  		assert(ii->execute.ptr() != 0);
  #endif
@@ -3586,7 +4034,7 @@ index c96a214..5e0a39f 100644
  #if PPC_EXECUTE_DUMP_STATE
  		if (dump_state)
  			dump_registers();
-@@ -805,7 +1198,7 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -805,7 +1226,7 @@ void powerpc_cpu::execute(uint32 entry)
  #if PPC_CHECK_TICKS
  		if (++check_ticks_counter >= ppc_check_ticks_quantum) {
  			check_ticks_counter = 0;
@@ -3596,7 +4044,6 @@ index c96a214..5e0a39f 100644
  #endif
  		if (!spcflags().empty() && !check_spcflags())
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
-index f4a03eb..c0697be 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 @@ -428,6 +428,13 @@ private:
@@ -3614,7 +4061,6 @@ index f4a03eb..c0697be 100644
  	template< class RA, class RB, class RC, class CA, class OE, class Rc >
  	void execute_addition(uint32 opcode);
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
-index e16e5ed..c123fad 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 @@ -513,12 +513,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
@@ -3642,7 +4088,6 @@ index e16e5ed..c123fad 100644
  	{ "slw",
  	  EXECUTE_SHIFT(shll, RA, RS, RB, andi<0x3f>, CA_BIT_0, RC_BIT_G),
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
-index 61aef37..f9dbbe0 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
 @@ -1,3 +1,7 @@
@@ -3653,19 +4098,20 @@ index 61aef37..f9dbbe0 100644
  /*
   *  ppc-execute.cpp - PowerPC semantics
   *
-@@ -54,8 +58,144 @@
+@@ -54,8 +58,152 @@
   *	Illegal & NOP instructions
   **/
  
 +// PROBE: NanoKernel 2 supervisor state kpx does not model
 +extern uint32 probe_nk2, probe_nk2_rombase;
-+uint32 probe_ring[128][8]; unsigned probe_ring_pos, probe_aend_win; uint32 probe_sc_r0, probe_sc_pc; bool probe_sc_pending;
++uint32 probe_ring[128][8]; unsigned probe_ring_pos, probe_aend_win; uint32 probe_sc_r0, probe_sc_pc, probe_sc_in3; bool probe_sc_pending;
 +uint32 probe_msr = 0xf072;		// what kpx always reported; the NK2 loader sets 0x1040 (translation off)
 +uint32 probe_sr[16];
 +extern bool probe_irq_acked; extern uint64 probe_irq_acked_at; uint64 probe_tb_now();
 +uint32 probe_putchar_insn, probe_putchar_pc, probe_nk2_pte, probe_pih_common; unsigned probe_l2p_count, probe_pih_count;
 +extern uint32 probe_spr[1024];
 +static char probe_line[256]; static int probe_line_len;
++uint32 probe_last_exc[3];
 +unsigned probe_exc_count[0x30], probe_rfi_count, probe_mtmsr_count, probe_trace68k, probe_ktrace;
 +unsigned long long probe_pow_count;	// PROBE+JIT (PROBE_COUNT_INSNS builds)
 +
@@ -3681,8 +4127,10 @@ index 61aef37..f9dbbe0 100644
 +		if (sel < 64 ? seen[ent][sel]++ < 3 : (tot % 20000) == 1) fprintf(stderr, "PROBE KTT entry %u r3=%08x r4=%08x r5=%08x lr=%08x r24=%08x ticks=%u (#%u)\n", ent, sel, gpr(4), gpr(5), lr(), gpr(24), vm_read_memory_4(0x16a), tot);
 +	}
 +	{ static uint32 lo = 1, hi; static int n; if (lo == 1) { const char *e = PROBE_GETENV("PROBE_KT_SRR0"); lo = e ? strtoul(e, 0, 16) : 0; hi = e && strchr(e, ':') ? strtoul(strchr(e, ':') + 1, 0, 16) : 0; }	// PROBE: kernel trail after an exception from [lo, hi)
-+	  if (lo && srr0 - lo < hi - lo && n < 3) { n++; probe_ktrace = 1; fprintf(stderr, "KT start: exc %x from %08x msr %08x sprg3 %08x lr %08x\n", vector, srr0, probe_msr, probe_spr[275], lr()); } }
++	  static uint32 kvec = PROBE_GETENV("PROBE_KT_VEC") ? strtoul(PROBE_GETENV("PROBE_KT_VEC"), 0, 16) : 0; static int kmax = PROBE_GETENV("PROBE_KT_N") ? atoi(PROBE_GETENV("PROBE_KT_N")) : 3;
++	  if (lo && srr0 - lo < hi - lo && n < kmax && (!kvec || kvec == vector) && vm_read_memory_4(0x16a) >= (uint32)(PROBE_GETENV("PROBE_KT_MINTICKS") ? atoi(PROBE_GETENV("PROBE_KT_MINTICKS")) : 0)) { n++; probe_ktrace = 1; fprintf(stderr, "KT start: exc %x from %08x msr %08x sprg3 %08x lr %08x\n", vector, srr0, probe_msr, probe_spr[275], lr()); } }
 +	if (vector == 0x500) { extern void probe_ds3_ext(void); probe_ds3_ext(); }
++	{ extern uint32 probe_last_exc[3]; probe_last_exc[0] = vector; probe_last_exc[1] = srr0; probe_last_exc[2] = lr(); }
 +	probe_spr[26] = srr0;
 +	probe_spr[27] = (probe_msr & ~0x783f0000) | srr1_bits;
 +	if (!(probe_msr & 0x40)) { static int once; if (!once++) fprintf(stderr, "PROBE exception %x with MSR[IP]=0 (msr %08x): vectoring to the ROM anyway\n", vector, probe_msr); }
@@ -3746,11 +4194,14 @@ index 61aef37..f9dbbe0 100644
 +			for (int i = 0; i < 32; i++) fprintf(stderr, " r%d=%08x", i, gpr(i)); fprintf(stderr, "\n");
 +			probe_of_summary(); if (PROBE_GETENV("PROBE_TRAMP_STOP")) { extern void probe_tramp_dump(powerpc_cpu *); probe_tramp_dump(this); exit(4); } } }
 +		if (probe_rfi_count < 30) fprintf(stderr, "PROBE rfi #%u at %08x -> %08x msr %08x (r1=%08x r3=%08x lr=%08x sprg0=%08x)\n", probe_rfi_count, pc(), probe_spr[26], probe_spr[27], gpr(1), gpr(3), lr(), probe_spr[272]);
-+		if (probe_sc_pending && (probe_spr[26] == probe_sc_pc + 4)) { probe_sc_pending = false; static unsigned n; if (PROBE_GETENV("PROBE_SC") && n++ < 100000) fprintf(stderr, "SC %3u from %08x -> r3=%08x r4=%08x r5=%08x\n", probe_sc_r0, probe_sc_pc, gpr(3), gpr(4), gpr(5)); }
++		if (probe_sc_pending && (probe_spr[26] == probe_sc_pc + 4)) { probe_sc_pending = false; static unsigned n; if (PROBE_GETENV("PROBE_SC")) { static uint32 mt = PROBE_GETENV("PROBE_SC_MINTICKS") ? atoi(PROBE_GETENV("PROBE_SC_MINTICKS")) : 0; if (vm_read_memory_4(0x16a) >= mt && n++ < 100000) fprintf(stderr, "SC %3u (r3 %08x) from %08x -> r3=%08x r4=%08x r5=%08x Ticks %u\n", probe_sc_r0, probe_sc_in3, probe_sc_pc, gpr(3), gpr(4), gpr(5), vm_read_memory_4(0x16a)); } }
 +		pc() = probe_spr[26] & ~3; probe_msr = probe_spr[27] & ~0x783f0000; probe_rfi_count++;
 +		{ extern unsigned probe_aend_win; if (probe_aend_win) { probe_aend_win--; fprintf(stderr, "AW rfi -> %08x msr %08x r24=%08x r1=%08x r3=%08x\n", pc(), probe_msr, gpr(24), gpr(1), gpr(3));
 +			if ((pc() & 0xfffff) == 0x6e1a0) { const uint32 edp710 = vm_read_memory_4(gpr(31) + 0x710); fprintf(stderr, "AW resume: r31=%08x [r31+710]=%08x byte=%02x r5=%08x [r5+3c]=%08x sprg0=%08x [sprg0-10]=%08x [68fff710]=%08x\n",
 +				gpr(31), edp710, vm_read_memory_1(edp710), gpr(5), vm_read_memory_4(gpr(5) + 0x3c), probe_spr[272], vm_read_memory_4(probe_spr[272] - 0x10), vm_read_memory_4(0x68fff710)); } } }
++		{ static int on = -1; static uint32 mt; static unsigned n; if (on < 0) { on = PROBE_GETENV("PROBE_RFI_EMU") != 0; mt = on ? atoi(PROBE_GETENV("PROBE_RFI_EMU")) : 0; }	// PROBE_RFI_EMU=<ticks>: rfi into the emulator (0x2046xxxx) from an exception, with that exception
++		  extern uint32 probe_last_exc[3]; if (on && (pc() >> 16) == 0x2046 && vm_read_memory_4(0x16a) >= mt && n < 600 && probe_last_exc[0] != 0x700) { n++;
++			fprintf(stderr, "RFIEMU -> %08x cr=%08x after exc %x from %08x (lr %08x) Ticks %u\n", pc(), cr().get(), probe_last_exc[0], probe_last_exc[1], probe_last_exc[2], vm_read_memory_4(0x16a)); } }
 +		if (probe_msr & 0x8000) probe_check_dec();	// an asserted interrupt is taken as soon as EE is on
 +		if (probe_ktrace) { fprintf(stderr, "KT rfi -> %08x\n", pc()); if (!PROBE_GETENV("PROBE_KTRACE_ON")) probe_ktrace = 0; }
 +		if (probe_rfi_count == 3 && !probe_trace68k) probe_trace68k = 1;
@@ -3764,7 +4215,9 @@ index 61aef37..f9dbbe0 100644
 +			if (sel < 64 ? seen[sel]++ < 3 : (tot % 5000) == 1) fprintf(stderr, "PROBE FE0A r3=%08x r4=%08x r5=%08x lr=%08x r24=%08x ticks=%u (#%u)\n", sel, gpr(4), gpr(5), lr(), gpr(24), vm_read_memory_4(0x16a), tot);
 +		}
 +		if (((to & 16) && a < b) || ((to & 8) && a > b) || ((to & 4) && a == b) || ((to & 2) && (uint32)a < (uint32)b) || ((to & 1) && (uint32)a > (uint32)b))
-+			probe_exception(0x700, pc(), 0x00020000);
++		{	{ static int tl = -1; static uint32 mt; static unsigned nn; if (tl < 0) { tl = PROBE_GETENV("PROBE_TW") != 0; mt = PROBE_GETENV("PROBE_SC_MINTICKS") ? atoi(PROBE_GETENV("PROBE_SC_MINTICKS")) : 0; }	// PROBE_TW: the trapping twi/tw (kernel calls) with r0, r3, Ticks
++			  if (tl && vm_read_memory_4(0x16a) >= mt && nn++ < 100000) fprintf(stderr, "TW %08x at %08x r0=%08x r3=%08x r4=%08x lr=%08x Ticks %u\n", opcode, pc(), gpr(0), gpr(3), gpr(4), lr(), vm_read_memory_4(0x16a)); }
++			probe_exception(0x700, pc(), 0x00020000); }
 +		else
 +			pc() += 4;
 +		return true;
@@ -3798,19 +4251,19 @@ index 61aef37..f9dbbe0 100644
  	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
  
  #if PPC_FLIGHT_RECORDER
-@@ -1098,6 +1238,11 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
+@@ -1098,6 +1246,11 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
  void powerpc_cpu::execute_syscall(uint32 opcode)
  {
  #ifdef SHEEPSHAVER
 +	if (probe_nk2) {	// PROBE
-+		extern uint32 probe_sc_r0, probe_sc_pc; extern bool probe_sc_pending;
-+		probe_sc_r0 = gpr(0); probe_sc_pc = pc(); probe_sc_pending = true;
++		extern uint32 probe_sc_r0, probe_sc_pc, probe_sc_in3; extern bool probe_sc_pending;
++		probe_sc_r0 = gpr(0); probe_sc_pc = pc(); probe_sc_in3 = gpr(3); probe_sc_pending = true;
 +		probe_exception(0xc00, pc() + 4, 0); return;
 +	}
  	execute_illegal(opcode);
  #else
  	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
-@@ -1267,28 +1412,38 @@ void powerpc_cpu::execute_mffs(uint32 opcode)
+@@ -1267,28 +1420,38 @@ void powerpc_cpu::execute_mffs(uint32 opcode)
  
  void powerpc_cpu::execute_mfmsr(uint32 opcode)
  {
@@ -3852,7 +4305,7 @@ index 61aef37..f9dbbe0 100644
  #else
  	default: execute_illegal(opcode);
  #endif
-@@ -1302,6 +1457,10 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+@@ -1302,6 +1465,10 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
  {
  	const uint32 spr = SPR::get(this, opcode);
  	const uint32 s = operand_RS::get(this, opcode);
@@ -3863,7 +4316,7 @@ index 61aef37..f9dbbe0 100644
  
  	switch (spr) {
  	case powerpc_registers::SPR_XER:	xer().set(s);	break;
-@@ -1310,6 +1469,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+@@ -1310,6 +1477,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
  	case powerpc_registers::SPR_VRSAVE:	vrsave() = s;	break;
  #ifndef SHEEPSHAVER
  	default: execute_illegal(opcode);
@@ -3872,7 +4325,7 @@ index 61aef37..f9dbbe0 100644
  #endif
  	}
  
-@@ -1339,6 +1500,37 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
+@@ -1339,6 +1508,37 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
  	return res.ll;
  }
  
@@ -3911,10 +4364,9 @@ index 61aef37..f9dbbe0 100644
  {
  	uint64 ticks;
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-index fc28779..a62f7cc 100755
 --- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
-@@ -235,17 +235,36 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+@@ -235,17 +235,37 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
  {
  	uintptr a = vm_wrap_address(addr);
  #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK) || defined(VM_PORT_PLACES_GUEST)
@@ -3923,7 +4375,8 @@ index fc28779..a62f7cc 100755
 +	// PROBE (NanoKernel 2 loader): Mac OS RAM is logical = physical from 0 (Bank0 at 0), backed by the block's RAM
 +	extern uint32 probe_nk2_ram, probe_nk2_rambase, probe_nk2_rombase;
 +	if ((uint32)a < probe_nk2_ram) return (uint8 *)(VMBaseDiff + probe_nk2_rambase + a);
-+	{ extern uint32 probe_tramp_watch; extern void probe_tramp_stray(uint32); if (probe_tramp_watch) probe_tramp_stray(a); }	// PROBE: Trampoline chip access
++	{ extern uint32 probe_tramp_watch; extern uint32 probe_tramp_stray(uint32);	// PROBE: Trampoline chip access, or an OF mapping
++	  if (probe_tramp_watch) { const uint32 p = probe_tramp_stray(a); if (p != (uint32)a) return vm_do_get_real_address(p); } }
  #ifndef MEM_BULK
  	if (a < 0x3000) return &gZeroPage[a];
  #endif
@@ -3954,8 +4407,18 @@ index fc28779..a62f7cc 100755
  #endif
  	return (uint8 *)(VMBaseDiff + a);
  }
-@@ -286,37 +305,56 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
+@@ -284,40 +304,74 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
+ 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
+ 	return vm_do_read_memory_4_reversed(m);
  }
++#if PPC_ENABLE_JIT_ARM64
++// PROBE+JIT: PPC_JIT_CHECK logs the interpreter's stores while it checks a block, to undo them
++extern bool vm_store_log_on;
++extern void vm_store_log(vm_addr_t addr, uint8 *m, unsigned n);
++#define VM_STORE_LOG(a, m, n) do { if (__builtin_expect(vm_store_log_on, 0)) vm_store_log((a), (uint8 *)(m), (n)); } while (0)
++#else
++#define VM_STORE_LOG(a, m, n) do { } while (0)
++#endif
  static inline void vm_write_memory_1(vm_addr_t addr, uint32 value)
  {
 +	{ extern uint32 probe_snd; extern void probe_snd_write(uint32, uint32, int, bool); if (probe_snd && ((uint32)(addr - 0xf3014000) < 0x100 || (uint32)(addr - 0xf3008800) < 0x200)) { probe_snd_write(addr, value, 1, false); return; } }	// HYBRID: sound registers
@@ -3963,6 +4426,7 @@ index fc28779..a62f7cc 100755
 +	{ extern uint32 probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); if ((uint32)(addr - probe_watch_addr) < 4) probe_watch_hit(addr, value, 1); }	// PROBE: byte stores into the watched word
 +	{ extern uint32 probe_heathrow, probe_heathrow_base; extern void probe_heathrow_write(uint32, uint32, int); if (probe_heathrow && (uint32)(addr - probe_heathrow_base - 0x10) < 0x20) { probe_heathrow_write(addr, value, 1); return; } }
  	uint8 * const m = vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 1);
  	vm_do_write_memory_1(m, value);
 +	{ extern uint32 probe_watch_val; extern void probe_watch_hit(uint32, uint32, int);	// PROBE: a byte store that completes the watched value
 +	  if ((value & 0xff) == (probe_watch_val & 0xff)) { const uint8 *q = vm_do_get_real_address(addr - 3);
@@ -3974,6 +4438,7 @@ index fc28779..a62f7cc 100755
 +	{ extern uint32 probe_heathrow, probe_heathrow_base; extern void probe_heathrow_write(uint32, uint32, int); if (probe_heathrow && (uint32)(addr - probe_heathrow_base - 0x10) < 0x20) { probe_heathrow_write(addr, value, 2); return; } }
 +	{ extern uint32 probe_watch_val, probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); if ((value & 0xffff) == (probe_watch_val >> 16) || (value & 0xffff) == (probe_watch_val & 0xffff) || (uint32)(addr - probe_watch_addr + 1) < 5) probe_watch_hit(addr, value, 2); }
  	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 2);
  	vm_do_write_memory_2(m, value);
  }
  static inline void vm_write_memory_4(vm_addr_t addr, uint32 value)
@@ -3982,6 +4447,7 @@ index fc28779..a62f7cc 100755
 +	{ extern uint32 probe_heathrow, probe_heathrow_base; extern void probe_heathrow_write(uint32, uint32, int); if (probe_heathrow && (uint32)(addr - probe_heathrow_base - 0x10) < 0x20) { probe_heathrow_write(addr, value, 4); return; } }
 +	{ extern uint32 probe_watch_val, probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); if (value == probe_watch_val || (uint32)(addr - probe_watch_addr) < 4) probe_watch_hit(addr, value, 4); }	// PROBE: writer of a value or an address
  	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 4);
  	vm_do_write_memory_4(m, value);
  }
  static inline void vm_write_memory_8(vm_addr_t addr, uint64 value)
@@ -3989,6 +4455,7 @@ index fc28779..a62f7cc 100755
 +	{ extern uint32 probe_watch_val, probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); for (int sh = 0; sh <= 32; sh += 8) if ((uint32)(value >> sh) == probe_watch_val) probe_watch_hit(addr, (uint32)(value >> sh), 8);
 +	  if ((uint32)(probe_watch_addr - addr + 3) < 11) probe_watch_hit(addr, (uint32)(value >> (8 * (4 - ((probe_watch_addr - addr) & 7) > 0 ? 0 : 0))), 80 + (int)(probe_watch_addr - addr)); }	// PROBE: 8-byte stores (stfd) over the watched word
  	uint64 * const m = (uint64 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 8);
  	vm_do_write_memory_8(m, value);
  }
  #define vm_write_memory_1_reversed vm_write_memory_1
@@ -3996,6 +4463,7 @@ index fc28779..a62f7cc 100755
  {
 +	{ extern uint32 probe_snd; extern void probe_snd_write(uint32, uint32, int, bool); if (probe_snd && ((uint32)(addr - 0xf3014000) < 0x100 || (uint32)(addr - 0xf3008800) < 0x200)) { probe_snd_write(addr, value, 2, true); return; } }	// HYBRID: sound registers
  	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 2);
  	vm_do_write_memory_2_reversed(m, value);
  }
  static inline void vm_write_memory_4_reversed(vm_addr_t addr, uint32 value)
@@ -4003,20 +4471,26 @@ index fc28779..a62f7cc 100755
 +	{ extern uint32 probe_snd; extern void probe_snd_write(uint32, uint32, int, bool); if (probe_snd && ((uint32)(addr - 0xf3014000) < 0x100 || (uint32)(addr - 0xf3008800) < 0x200)) { probe_snd_write(addr, value, 4, true); return; } }	// HYBRID: sound registers
 +	{ extern uint32 probe_heathrow, probe_heathrow_base; extern void probe_heathrow_write(uint32, uint32, int); if (probe_heathrow && (uint32)(addr - probe_heathrow_base - 0x10) < 0x20) { probe_heathrow_write(addr, __builtin_bswap32(value), 4); return; } }	// PROBE: stwbrx to the interrupt controller (TNT_PIH's clear)
  	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 4);
  	vm_do_write_memory_4_reversed(m, value);
  }
  static inline void *vm_memset(vm_addr_t addr, int c, size_t n)
  {
 +	{ extern uint32 probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); if ((uint32)(probe_watch_addr + 3 - addr) < n + 3) probe_watch_hit(addr, (uint32)n, 90); }	// PROBE: dcbz/memset over the watched word
  	uint8 * const m = (uint8 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, n);
  	return memset(m, c, n);
  }
-@@ -327,11 +365,13 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
+ #ifdef __cplusplus
+@@ -327,11 +381,15 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
  }
  static inline void *vm_memcpy(vm_addr_t dest, const void *src, size_t n)
  {
+-	return memcpy(vm_do_get_real_address(dest), src, n);
 +	{ extern uint32 probe_watch_addr; extern void probe_watch_hit(uint32, uint32, int); if ((uint32)(probe_watch_addr + 3 - dest) < n + 3) probe_watch_hit(dest, (uint32)n, 91); }
- 	return memcpy(vm_do_get_real_address(dest), src, n);
++	uint8 * const m = vm_do_get_real_address(dest);
++	VM_STORE_LOG(dest, m, n);
++	return memcpy(m, src, n);
  }
  #endif
  static inline void *vm_memcpy(vm_addr_t dest, vm_addr_t src, size_t n)
@@ -4026,7 +4500,6 @@ index fc28779..a62f7cc 100755
  }
  #endif
 diff --git a/SheepShaver/src/name_registry.cpp b/SheepShaver/src/name_registry.cpp
-index 89819d6..d0a5cb8 100644
 --- a/SheepShaver/src/name_registry.cpp
 +++ b/SheepShaver/src/name_registry.cpp
 @@ -27,6 +27,7 @@
@@ -4262,7 +4735,6 @@ index 89819d6..d0a5cb8 100644
  	ExecuteNative(NATIVE_PATCH_NAME_REGISTRY);
  }
 diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
-index 5706c27..d1fa4ba 100644
 --- a/SheepShaver/src/rom_patches.cpp
 +++ b/SheepShaver/src/rom_patches.cpp
 @@ -25,6 +25,7 @@
@@ -4511,7 +4983,7 @@ index 5706c27..d1fa4ba 100644
 +	}
  	// Copy 68k emulator to 2MB boundary
 -	memcpy(ROMBaseHost + ROM_SIZE, ROMBaseHost + (ROM_SIZE - 0x100000), 0x100000);
-+	memcpy(ROMBaseHost + ROM_SIZE, ROMBaseHost + (ROM_SIZE - 0x100000), 0x100000); probe_patch_done = true;
++	{ extern void probe_emu_swi_patch(void); probe_emu_swi_patch(); } memcpy(ROMBaseHost + ROM_SIZE, ROMBaseHost + (ROM_SIZE - 0x100000), 0x100000); probe_patch_done = true;	// PROBE: NK 2.11's emulator, see probe_emu_swi_patch (at the end: the by-name patch list counts lines)
  	return true;
  }
  
@@ -5383,7 +5855,7 @@ index 5706c27..d1fa4ba 100644
  		D(bug("via_int3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
  		*wp++ = htons(M68K_JMP);
-@@ -2481,3 +2715,299 @@ void InstallDrivers(void)
+@@ -2481,3 +2715,353 @@ void InstallDrivers(void)
  	WriteMacInt32(dce + dCtlDriver, ROMBase + sony_offset + 0x600);
  	WriteMacInt16(dce + dCtlFlags, 0x4e00);
  }
@@ -5645,13 +6117,19 @@ index 5706c27..d1fa4ba 100644
 +			}
 +		if (getenv("PROBE_HEATHROW") && pih) {	// kind 0x0a unmodified, except where it reads the level table (physical 0x3f60, the Trampoline's page)
 +			extern uint32 probe_graft_lut;
-+			for (uint32 a = pih; a < pih + 0x100; a += 4)
-+				if (ntohl(*(uint32 *)(ROMBaseHost + a)) == 0x3f200000 && ntohl(*(uint32 *)(ROMBaseHost + a + 4)) == 0x63393f60 && probe_graft_lut) {
++			// lis rX,0; ori rX,rX,0x3f60 with any rX: r25 in NK 2.21 and 2.27, r5 in NK 2.11 (9.0.4's ROM)
++			bool found = false;
++			for (uint32 a = pih; a < pih + 0x100; a += 4) {
++				const uint32 w0 = ntohl(*(uint32 *)(ROMBaseHost + a)), w1 = ntohl(*(uint32 *)(ROMBaseHost + a + 4)), rx = (w0 >> 21) & 31;
++				if ((w0 & 0xfc1fffff) == 0x3c000000 && w1 == (0x60003f60 | rx << 21 | rx << 16) && probe_graft_lut) {
 +					const uint32 t = probe_graft_lut + 0x20;
-+					*(uint32 *)(ROMBaseHost + a) = htonl(0x3f200000 | (t >> 16));
-+					*(uint32 *)(ROMBaseHost + a + 4) = htonl(0x63390000 | (t & 0xffff));
-+					fprintf(stderr, "PROBE HEATHROW: PIH kind %u at ROM+0x%x unmodified except its level table: 3f60 -> %08x\n", kind, pih, t);
++					*(uint32 *)(ROMBaseHost + a) = htonl(w0 | (t >> 16));
++					*(uint32 *)(ROMBaseHost + a + 4) = htonl((w1 & 0xffff0000) | (t & 0xffff));
++					fprintf(stderr, "PROBE HEATHROW: PIH kind %u at ROM+0x%x unmodified except its level table (r%u): 3f60 -> %08x\n", kind, pih, rx, t);
++					found = true;
 +				}
++			}
++			if (!found) fprintf(stderr, "PROBE HEATHROW: PIH kind %u at ROM+0x%x: no level table load found, 68k levels read from physical 0x3f60\n", kind, pih);
 +		} else
 +		if (pih && common && ntohl(*(uint32 *)(ROMBaseHost + pih + 0x3c)) == 0x7ee000a6) {	// mfmsr r23
 +			extern uint32 probe_pih_common;
@@ -5683,8 +6161,55 @@ index 5706c27..d1fa4ba 100644
 +	probe_msr = 0x00001040;					// ME | IP, translation off
 +	fprintf(stderr, "PROBE NK2 entry: CI %08x PI %08x SI %08x HW %08x RTAS %08x, page map %u PMDTs\n", probe_nk2_gpr[3], pi, si, hw, probe_nk2_rtas_stub, n);
 +}
++
++
++// PROBE NK2 (ROMs with NanoKernel 2.11, 9.0.4's): the emulator's entry for an interrupt taken while blue runs native
++// code (cr2eq: a primary interrupt handler posted PostIntMask, ConfigInfo+0x90) does not look at a software interrupt.
++// NK posts one (the Time Manager's, from an MP timer's notification) as PostIntMask & ClearIntMask = cr2lt only and
++// records its event in the ECB ([EmulatorData+0x1d0]); the emulator takes it at the next 68k instruction, with the 68k
++// mask at 0, and its MPCall clears the word. Until then NK posts no other. Native code that waits for Ticks therefore
++// waits forever: the CD's USBServicesLib gives a USB hub 600 ticks by TickCount, at CFM initialisation. 9.1's emulator
++// (NK 2.21) tests cr2lt there too (`cror cr7eq,cr7eq,cr2lt`); 9.0.4's sets cr2lt itself, so here the test is the ECB
++// word, with the mask at 0 and outside a native interrupt (cr7so). The stub sits in the emulator's free tail.
++// PROBE_NO_EMU_SWI keeps the ROM as it is.
++void probe_emu_swi_patch(void)
++{
++	extern uint32 probe_nk2;
++	if (!probe_nk2 || getenv("PROBE_NO_EMU_SWI")) return;
++	static const uint32 stub[] = {
++		0x4fcaf902,	// crandc cr7eq,cr2eq,cr7so	(the original)
++		0x90c1fef8,	// stw r6,-264(r1)		r6, r7 are live after this point; r1 is the native stack
++		0x90e1fef4,	// stw r7,-268(r1)		(below its red zone, where the native-interrupt entry builds its frame)
++		0x807f01d0,	// lwz r3,464(r31)		ECB+0xd0: the software interrupt's event (r3 is reloaded after: free)
++		0x7c630034,	// cntlzw r3,r3
++		0x5463e7bc,	// rlwinm r3,r3,28,30,30	2 when none
++		0x68630002,	// xori r3,r3,2			2 (the cr7eq bit) when one is pending
++		0x7cc00026,	// mfcr r6
++		0x54c70fbc,	// rlwinm r7,r6,1,30,30		2 inside a native interrupt (cr7so)
++		0x7c633878,	// andc r3,r3,r7
++		0x5727077e,	// clrlwi r7,r25,29		68k interrupt mask
++		0x7ce70034,	// cntlzw r7,r7
++		0x54e7e7bc,	// rlwinm r7,r7,28,30,30	2 when 0
++		0x7c633838,	// and r3,r3,r7
++		0x7cc61b78,	// or r6,r6,r3
++		0x7cc01120,	// mtcrf 0x01,r6		cr7eq
++		0x80c1fef8,	// lwz r6,-264(r1)
++		0x80e1fef4,	// lwz r7,-268(r1)
++	};
++	const uint32 st = 0x37ff00, n = sizeof(stub) / 4;
++	for (uint32 i = 0; i <= n; i++) if (*(uint32 *)(ROMBaseHost + st + 4 * i)) return;	// not free: another emulator
++	for (uint32 a = 0x360000; a < st; a += 4) {
++		const uint32 *w = (const uint32 *)(ROMBaseHost + a);
++		// cmpwi cr4,r6,0; crandc cr7eq,cr2eq,cr7so; lwz r24,60(r5); crorc cr7eq,cr7eq,cr4eq (9.1's has its cror before the lwz)
++		if (ntohl(w[0]) != 0x2e060000 || ntohl(w[1]) != 0x4fcaf902 || ntohl(w[2]) != 0x8305003c || ntohl(w[3]) != 0x4fde9342) continue;
++		for (uint32 i = 0; i < n; i++) *(uint32 *)(ROMBaseHost + st + 4 * i) = htonl(stub[i]);
++		*(uint32 *)(ROMBaseHost + st + 4 * n) = htonl(0x48000000 | ((a + 8 - (st + 4 * n)) & 0x03fffffc));	// b back
++		*(uint32 *)(ROMBaseHost + a + 4) = htonl(0x48000000 | ((st - (a + 4)) & 0x03fffffc));		// b stub
++		fprintf(stderr, "PROBE NK2: emulator ROM+0x%x: a pending software interrupt now interrupts native code (stub at ROM+0x%x)\n", a + 4, st);
++		return;
++	}
++}
 diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
-index 344b1ba..5736823 100644
 --- a/SheepShaver/src/rsrc_patches.cpp
 +++ b/SheepShaver/src/rsrc_patches.cpp
 @@ -1,3 +1,4 @@
@@ -5692,7 +6217,7 @@ index 344b1ba..5736823 100644
  /*
   *  rsrc_patches.cpp - Resource patches
   *
-@@ -110,7 +111,37 @@ static uint32 find_rsrc_data(const uint8 *rsrc, uint32 max, const uint8 *search,
+@@ -110,7 +111,41 @@ static uint32 find_rsrc_data(const uint8 *rsrc, uint32 max, const uint8 *search,
  // 680x0 code pattern matching helper
  #define PM(N, V) (p[N] == htons(V))
  
@@ -5712,6 +6237,10 @@ index 344b1ba..5736823 100644
 +{
 +	{ static int from = -2; if (from == -2) from = getenv("PROBE_RSRCLOG") ? atoi(getenv("PROBE_RSRCLOG")) : -1;	// PROBE: every resource loaded from Ticks N on
 +	  if (from >= 0 && ReadMacInt32(0x16a) >= (uint32)from) fprintf(stderr, "PROBE RSRC %c%c%c%c %d size %u at Ticks %u\n", (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, id, size, ReadMacInt32(0x16a)); }
++	{ static const char *pat = getenv("PROBE_RSRCFIND");	// PROBE: which loaded resource holds these bytes (hex)
++	  if (pat) { uint8 b[64]; unsigned n = 0; for (const char *q = pat; q[0] && q[1] && n < 64; q += 2) { char h[3] = { q[0], q[1], 0 }; b[n++] = (uint8)strtoul(h, 0, 16); }
++		const uint8 *d = (const uint8 *)p; for (uint32 i = 0; n && i + n <= size; i++) if (memcmp(d + i, b, n) == 0)
++		fprintf(stderr, "PROBE RSRCFIND %c%c%c%c %d size %u offset %06x at %08x (Ticks %u)\n", (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, id, size, i, Host2MacAddr((uint8 *)d + i), ReadMacInt32(0x16a)); } }
 +	static std::vector<uint8> before; const uint32 bytes = size;	// size is in bytes
 +	before.assign((uint8 *)p, (uint8 *)p + bytes);
 +	CheckLoad_body(type, id, p, size);
@@ -5730,7 +6259,7 @@ index 344b1ba..5736823 100644
  {
  	uint16 *p16;
  	uint32 base;
-@@ -127,24 +158,24 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -127,24 +162,24 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x51c9) && PM(2,0x2e49)) {
  				// Set boot stack pointer (7.5.2, 7.5.3, 7.5.5, 7.6, 7.6.1, 8.0, 8.1, 8.5, 8.6, 9.0)
  				p[2] = htons(M68K_EMUL_OP_FIX_BOOTSTACK);
@@ -5760,7 +6289,7 @@ index 344b1ba..5736823 100644
  			} else if (PM(0,0x0c39) && PM(1,0x0001) && PM(2,0xf800) && PM(3,0x0008) && PM(4,0x6f00)) {
  				// Don't read from 0xf8000008 (8.5 with Zanzibar ROM, 8.6, 9.0)
  				p[0] = htons(M68K_NOP);
-@@ -152,7 +183,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -152,7 +187,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6000);	// bra
@@ -5769,7 +6298,7 @@ index 344b1ba..5736823 100644
  			} else if (PM(0,0x2f3c) && PM(1,0x6b72) && PM(2,0x6e6c) && PM(3,0x4267) && PM(4,0xa9a0) && PM(5,0x265f) && PM(6,0x200b) && PM(7,0x6700)) {
  				// Don't replace nanokernel ("krnl" resource) (8.6, 9.0)
  				p[0] = htons(M68K_NOP);
-@@ -161,19 +192,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -161,19 +196,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(M68K_NOP);
  				p[7] = htons(0x6000);	// bra
@@ -5792,7 +6321,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -187,7 +218,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -187,7 +222,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		if (base) {
  			p16 = (uint16 *)((uintptr)p + base + 6);
  			*p16 = htons(M68K_EMUL_OP_NTRB_17_PATCH2);
@@ -5801,7 +6330,7 @@ index 344b1ba..5736823 100644
  		}
  
  	} else if (type == FOURCC('p','t','c','h') && id == 156) {
-@@ -198,7 +229,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -198,7 +233,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				// Don't call FE0A opcode (9.0)
  				p[0] = htons(0x7000);		// moveq #0,d0
  				p[1] = htons(M68K_RTS);
@@ -5810,7 +6339,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -221,19 +252,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -221,19 +256,19 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[9] = htons(M68K_NOP);
  				p[10] = htons(M68K_NOP);
  				p[11] = htons(M68K_NOP);
@@ -5833,7 +6362,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -246,7 +277,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -246,7 +281,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x6700) && PM(13,0x7013) && PM(14,0xfe0a)) {
  				// Don't call FE0A in Shutdown Manager (7.6.1, 8.0, 8.1, 8.5)
  				p[0] = htons(0x6000);
@@ -5842,7 +6371,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -259,33 +290,33 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -259,33 +294,33 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x6600) && PM(1,0x001a) && PM(2,0x2278) && PM(3,0x0134)) {
  				// We don't have SonyVars (7.5.2)
  				p[0] = htons(0x6000);
@@ -5882,7 +6411,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -298,41 +329,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -298,41 +333,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				// Don't write to GC interrupt mask (7.6, 7.6.1, 8.0, 8.1 with Zanzibar ROM)
  				p[0] = htons(M68K_NOP);
  				p[1] = htons(M68K_NOP);
@@ -5932,7 +6461,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -346,15 +377,15 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -346,15 +381,15 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5951,7 +6480,7 @@ index 344b1ba..5736823 100644
  			} else if (PM(0,0x6c00) && PM(1,0x016a) && PM(2,0x2278) && PM(3,0x0134)) {
  				// We don't have SonyVars (8.6)
  				p[-4] = htons(0x21fc);  // move.l $40810000,($0000)
-@@ -362,7 +393,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -362,7 +397,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[-2] = htons(0x0000);
  				p[-1] = htons(0x0000);
  				p[0] = htons(0x6000);
@@ -5960,7 +6489,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -376,7 +407,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -376,7 +411,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5969,7 +6498,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -390,7 +421,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -390,7 +425,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(M68K_NOP);
  				p[3] = htons(M68K_NOP);
  				p[4] = htons(0x6026);
@@ -5978,7 +6507,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -405,41 +436,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -405,41 +440,41 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[2] = htons(0x7200);
  				WriteMacInt32(0x1d8, 0x2c00);
  				WriteMacInt32(0x1dc, 0x2c00);
@@ -6028,7 +6557,7 @@ index 344b1ba..5736823 100644
  			}
  			p++;
  		}
-@@ -448,7 +479,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -448,7 +483,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		p[0] = htons(M68K_JMP_A0);
  		p[1] = htons(0x7000);		// moveq #0,d0
  		p[2] = htons(M68K_RTS);
@@ -6037,7 +6566,7 @@ index 344b1ba..5736823 100644
  #endif
  
  	} else if (type == FOURCC('n','s','r','d') && id == 1) {
-@@ -457,22 +488,22 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -457,22 +492,22 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			// Don't overwrite our serial drivers (7.5.3 Revision 2.2)
  			p[(0x378 + 0x460) >> 1] = htons(0x4e80);		// blr
  			p[(0x37a + 0x460) >> 1] = htons(0x0020);
@@ -6064,7 +6593,7 @@ index 344b1ba..5736823 100644
  		}
  
  	} else if (type == FOURCC('c','i','t','t') && id == 45) {
-@@ -482,7 +513,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -482,7 +517,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x203c) && PM(1,0x0100) && PM(2,0x0000) && PM(3,0xc0ae) && PM(4,0xfffc)) {
  				// Don't replace SCSI Manager (8.1, 8.5, 8.6, 9.0)
  				p[5] = htons((ntohs(p[5]) & 0xff) | 0x6000);		// beq
@@ -6073,7 +6602,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -493,6 +524,42 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -493,6 +528,42 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		uint32 thing = Host2MacAddr((uint8 *)p);
  		uint32 c_type = ReadMacInt32(thing);
  		uint32 sub_type = ReadMacInt32(thing + 4);
@@ -6116,7 +6645,7 @@ index 344b1ba..5736823 100644
  		if (c_type == FOURCC('s','d','e','v') && sub_type == FOURCC('s','i','n','g')) {
  			WriteMacInt32(thing + 4, FOURCC('a','w','g','c'));
  			D(bug("thng %d, type %c%c%c%c (%08x), sub type %c%c%c%c (%08x), data %p\n", id, c_type >> 24, (c_type >> 16) & 0xff, (c_type >> 8) & 0xff, c_type & 0xff, c_type, sub_type >> 24, (sub_type >> 16) & 0xff, (sub_type >> 8) & 0xff, sub_type & 0xff, sub_type, p));
-@@ -521,7 +588,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -521,7 +592,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  		D(bug("DRVR -16501/-16500 found\n"));
  		// Install sound input driver
  		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
@@ -6125,7 +6654,7 @@ index 344b1ba..5736823 100644
  	} else if (type == FOURCC('I','N','I','T') && id == 1 && size == (2416 >> 1)) {
  		D(bug("INIT 1 (size 2416) found\n"));
  		size >>= 1;
-@@ -529,7 +596,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -529,7 +600,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			if (PM(0,0x247c) && PM(1,0xf301) && PM(2,0x9000)) {
  				// Prevent "MacOS Licensing Extension" from accessing hardware (7.6)
  				p[22] = htons(0x6028);
@@ -6134,7 +6663,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -545,7 +612,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -545,7 +616,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p16 = (uint16 *)((uintptr)p + base);
  			p16[0] = htons(0x7000);	// moveq #0,d0
  			p16[1] = htons(M68K_RTS);
@@ -6143,7 +6672,7 @@ index 344b1ba..5736823 100644
  		}
  
  	} else if (type == FOURCC('N','O','b','j') && id == 100) {
-@@ -559,7 +626,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -559,7 +630,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p[(base + 0x02) >> 1] = htons(0x0000);
  			p[(base + 0x04) >> 1] = htons(0x4e80);		// blr
  			p[(base + 0x06) >> 1] = htons(0x0020);
@@ -6152,7 +6681,7 @@ index 344b1ba..5736823 100644
  		}
  		static const uint8 dat2[] = {0x7c, 0x6c, 0x1b, 0x78, 0x7c, 0x8b, 0x23, 0x78, 0x38, 0xc0, 0x3f, 0xfd};
  		base = find_rsrc_data((uint8 *)p, size, dat2, sizeof(dat2));
-@@ -568,7 +635,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -568,7 +639,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p[(base + 0x02) >> 1] = htons(0x0000);
  			p[(base + 0x04) >> 1] = htons(0x4e80);		// blr
  			p[(base + 0x06) >> 1] = htons(0x0020);
@@ -6161,7 +6690,7 @@ index 344b1ba..5736823 100644
  		}
  
  	} else if (type == FOURCC('C','O','D','E') && id == 27 && size == 25024) {
-@@ -600,7 +667,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -600,7 +671,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  				p[4] = htons(M68K_NOP);
  				p[5] = htons(M68K_NOP);
  				p[6] = htons(0x7000);	// moveq #0,d0
@@ -6170,7 +6699,7 @@ index 344b1ba..5736823 100644
  				break;
  			}
  			p++;
-@@ -629,7 +696,7 @@ void CheckLoad(uint32 type, const char *name, uint8 *p, uint32 size)
+@@ -629,7 +700,7 @@ void CheckLoad(uint32 type, const char *name, uint8 *p, uint32 size)
  		
  		// Don't access ROM85 as it it was a pointer to a ROM version number (8.0, 8.1)
  		static const uint8 dat[] = {0x3a, 0x2e, 0x00, 0x0a, 0x55, 0x4f, 0x3e, 0xb8, 0x02, 0x8e, 0x30, 0x1f, 0x48, 0xc0, 0x24, 0x40, 0x20, 0x40};
@@ -6180,7 +6709,6 @@ index 344b1ba..5736823 100644
  			p16 = (uint16 *)(p + base + 4);
  			*p16++ = htons(0x303c);		// move.l	#ROM85,%d0
 diff --git a/SheepShaver/src/video.cpp b/SheepShaver/src/video.cpp
-index 8727ecf..a449493 100644
 --- a/SheepShaver/src/video.cpp
 +++ b/SheepShaver/src/video.cpp
 @@ -100,6 +100,10 @@ typedef void (*nqdmisc_ptr)(uint32, void *);
