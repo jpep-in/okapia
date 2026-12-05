@@ -43,6 +43,30 @@ static SDL_AudioStream  *s_pStream;
 static CSoundBaseDevice  s_Device;
 static unsigned          s_nQueueFrames = RATE / 10;
 
+// PROBE (OKAPIA_SND_STARVE): every request of the device the stream could not
+// fully serve while a sound was playing, which is a hole the listener hears.
+static volatile Uint64 s_nLastPutNs, s_nFirstPutNs;
+static volatile unsigned s_nStarves;
+// A short request followed by more sound within 150 ms is a hole inside a sound; one that is not is a sound's end.
+static volatile Uint64 s_nPendingStarveNs; static volatile unsigned s_nHoles;
+static void SDLCALL StarveProbe (void *pUser, SDL_AudioStream *pStream, int nAdditional, int nTotal)
+{
+    (void) pUser; (void) pStream;
+    static Uint64 s_nLastCbNs;
+    const Uint64 nNow = SDL_GetTicksNS ();
+    const Uint64 nGapCb = s_nLastCbNs ? nNow - s_nLastCbNs : 0;
+    s_nLastCbNs = nNow;
+    if (nAdditional > 0 && s_nLastPutNs != 0 && nNow - s_nLastPutNs < 60000000ull)
+    {
+        s_nStarves++;
+        if (s_nPendingStarveNs == 0) s_nPendingStarveNs = nNow;
+        fprintf (stderr, "STARVE %u at %.3f s: short %d of %d bytes, %.1f ms since the last put, "
+                 "%.1f ms into the sound, %.1f ms since the last request\n",
+                 s_nStarves, nNow / 1e9, nAdditional, nTotal, (nNow - s_nLastPutNs) / 1e6,
+                 (nNow - s_nFirstPutNs) / 1e6, nGapCb / 1e6);
+    }
+}
+
 // The stream, once for the life of the process, as the board's device is.
 static bool OpenStream (void)
 {
@@ -62,6 +86,10 @@ static bool OpenStream (void)
         HostLog (FROM, HostLogWarning, "No audio output: %s", SDL_GetError ());
         return false;
     }
+    if (getenv ("OKAPIA_SND_STARVE"))
+        SDL_SetAudioStreamGetCallback (s_pStream, StarveProbe, 0);
+    if (getenv ("OKAPIA_SND_MUTE"))
+        SDL_SetAudioStreamGain (s_pStream, 0.0f);
     SDL_ResumeAudioStreamDevice (s_pStream);
     HostLog (FROM, HostLogNotice, "Sound: the host's default output (%s), %u Hz",
              SDL_GetCurrentAudioDriver (), RATE);
@@ -84,6 +112,26 @@ int CSoundBaseDevice::Write (const void *pBuffer, size_t nCount)
     if (s_pStream == 0 || !SDL_PutAudioStreamData (s_pStream, pBuffer, (int) nCount))
     {
         return -1;
+    }
+    {   // PROBE (OKAPIA_SND_STARVE)
+        const Uint64 nNow = SDL_GetTicksNS ();
+        if (s_nLastPutNs == 0 || nNow - s_nLastPutNs > 200000000ull)
+        {
+            s_nFirstPutNs = nNow;
+            if (getenv ("OKAPIA_SND_STARVE"))
+                fprintf (stderr, "SOUND START at %.3f s, %d bytes queued\n", nNow / 1e9,
+                         SDL_GetAudioStreamQueued (s_pStream));
+        }
+        if (s_nPendingStarveNs != 0)
+        {
+            if (nNow - s_nPendingStarveNs < 150000000ull)
+            {
+                s_nHoles++;
+                fprintf (stderr, "HOLE %u at %.3f s: sound resumed %.1f ms after the device went short\n", s_nHoles, nNow / 1e9, (nNow - s_nPendingStarveNs) / 1e6);
+            }
+            s_nPendingStarveNs = 0;
+        }
+        s_nLastPutNs = nNow;
     }
     return (int) nCount;
 }

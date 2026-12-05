@@ -466,6 +466,23 @@ static int Advance (int nDelta, int *pCarry, unsigned nElapsedUsec, int nTrackin
 }
 #endif
 
+#ifdef SHEEPSHAVER
+// PROBE: the pointer put at X,Y on the Mac's screen (the desktop host's --mac-at), to aim a scripted click
+void InputProbeMouseAt (int nX, int nY)
+{
+    s_nMouseX = nX;
+    s_nMouseY = nY;
+    s_nPostedX = nX;
+    s_nPostedY = nY;
+    __atomic_store_n (&s_bPostedMove, 1, __ATOMIC_RELEASE);
+}
+#ifdef OKAPIA_HOSTED
+// The engine's partial link keeps only OkapiaRunPowerPC global: the host reaches this through a pointer
+extern void (*g_pProbeMouseAt) (int, int);
+static struct TProbeMouseAtHook { TProbeMouseAtHook () { g_pProbeMouseAt = InputProbeMouseAt; } } s_ProbeMouseAtHook;
+#endif
+#endif
+
 static void MouseStatusHandler (unsigned nButtons, int nDeltaX,
                                 int nDeltaY, int nWheelMove)
 {

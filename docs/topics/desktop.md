@@ -250,6 +250,7 @@ build/desktop/okapia --headless --work-dir /tmp/card --option --click 593,82,150
 | `--seconds N` | end the run after N seconds |
 | `--quiet` | only warnings and errors on the terminal |
 | `--sound-file FILE` | the sound into FILE, raw 44.1 kHz 16-bit stereo (SDL's `disk` driver), instead of the speakers |
+| `--mac-at X,Y,MS` | the PowerPC Macintosh's pointer put at X,Y of its screen at MS (SheepShaver's absolute mode), to aim a scripted click |
 | `--welcome` | the welcome page first, on the folder named if there is one |
 | `--release PATH` | the release a card is prepared with (a folder, its manifest, a board's zip) instead of GitHub's latest |
 | `--as-release YY.MM.N` | this app pretends to be that release, so a newer one (`--release`) is announced |
@@ -259,6 +260,12 @@ build/desktop/okapia --headless --work-dir /tmp/card --option --click 593,82,150
 | `--resize W,H,MS` | the welcome window W×H points at MS, as the mouse would (headless: the output is then as tall as the page needs) |
 
 Exit codes: 0 the run ended as asked, 1 an error, 3 Shut Down, 4 quit while the Macintosh ran.
+
+For sound tests, three environment variables: `OKAPIA_HEADLESS_AUDIO=coreaudio` gives a headless run the real
+device instead of SDL's `dummy` one (which pulls whatever is queued, so it never starves); `OKAPIA_SND_MUTE=1` sets
+the stream's gain to 0, so nobody hears it; `OKAPIA_SND_STARVE=1` logs each device request the stream could not
+fill while a sound plays (`STARVE`), and a `HOLE` when more sound followed within 150 ms. The probe cannot see
+silence the emulator itself wrote into the stream: `--sound-file` is for content, this for the device's holes.
 
 ### Against upstream Basilisk II on a Mac
 

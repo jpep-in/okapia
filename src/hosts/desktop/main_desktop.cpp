@@ -99,6 +99,7 @@ struct TStep
     bool      bDone;
 };
 
+void (*g_pProbeMouseAt) (int, int);	// PROBE: --mac-at, set by the PowerPC engine (input_okapia.cpp)
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
 static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
@@ -272,6 +273,7 @@ void DesktopScriptStep (void)
         case StepMacMove:
             HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d%s", p->nX, p->nY, p->Text[0] == 'F' ? " (fast)" : "");
             if (p->Text[0] == 'F') { s_nFastX += p->nX; s_nFastY += p->nY; break; }
+            if (p->Text[0] == 'A') { if (g_pProbeMouseAt) g_pProbeMouseAt (p->nX, p->nY); break; }	// PROBE: --mac-at
             s_nGlideX += p->nX;
             s_nGlideY += p->nY;
             break;
@@ -909,6 +911,17 @@ int main (int argc, char **argv)
             p->Text[0] = 'F';
             i++;
         }
+        else if (strcmp (a, "--mac-at") == 0 && v)	// PROBE: the Mac's pointer put at X,Y (SheepShaver's absolute mode)
+        {
+            int x, y;
+            unsigned long long nMs;
+            if (sscanf (v, "%d,%d,%llu", &x, &y, &nMs) != 3) { Usage (); return 1; }
+            TStep *p = NewStep (StepMacMove, nMs);
+            p->nX = x;
+            p->nY = y;
+            p->Text[0] = 'A';
+            i++;
+        }
         else if (strcmp (a, "--mac-button") == 0 && v)
         {
             int b;
@@ -936,7 +949,8 @@ int main (int argc, char **argv)
     {
         SDL_SetHint ("OKAPIA_HEADLESS", "1");
         SDL_SetHint (SDL_HINT_VIDEO_DRIVER, "dummy");
-        SDL_SetHint (SDL_HINT_AUDIO_DRIVER, pSoundFile != 0 ? "disk" : "dummy");
+        SDL_SetHint (SDL_HINT_AUDIO_DRIVER, pSoundFile != 0 ? "disk"
+                     : getenv ("OKAPIA_HEADLESS_AUDIO") ? getenv ("OKAPIA_HEADLESS_AUDIO") : "dummy");
         // No GPU behind the offscreen driver: the software renderer draws.
         SDL_SetHint (SDL_HINT_RENDER_DRIVER, "software");
     }
