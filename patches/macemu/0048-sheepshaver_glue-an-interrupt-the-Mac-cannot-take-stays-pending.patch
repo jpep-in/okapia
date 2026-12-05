@@ -1,0 +1,63 @@
+sheepshaver_glue: an interrupt the Mac cannot take yet stays pending
+
+TriggerInterrupt() is an edge: it asks the processor to call
+HandleInterrupt() once. HandleInterrupt() returns without doing
+anything in three cases (a nested interrupt, XLM_IRQ_NEST > 0; native
+code on the nanokernel's own stack; an EMUL_OP under a raised 68k
+interrupt mask), while the source stays set in InterruptFlags. Nothing
+asks again until the next source fires, which then merges with it: two
+VBLs make one Tick.
+
+Mac OS 8.6 at idle counted 41 Ticks a second, and a 3.5 s pause lasted
+4.66 s. Basilisk II's 68k core keeps a pending request and looks again
+when the mask falls (MakeFromSR); this does the same, as a level would:
+in each of the three paths, the interrupt is triggered again while any
+flag is pending. OP_IRQ clears each flag before acting on it, so asking
+again never counts a source twice. 8.6 idle: 61 Ticks a second.
+
+diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+--- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
++++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+@@ -1158,9 +1158,18 @@ void HandleInterrupt(powerpc_registers *r)
+ 		seen++;
+ 		if ((int)(k++ % 10) < drop) { if ((++dropped & 255) == 0) fprintf(stderr, "PROBE IRQDROP %u of %u matching (flags now %x)\n", dropped, seen, f); return; } } }
+ 
++	// An interrupt the Mac cannot take now stays asserted until it can, as a VIA's level does. TriggerInterrupt()
++	// is one edge, and an edge that met a nested interrupt, the nanokernel on its own stack or an EMUL_OP under a
++	// raised 68k mask was dropped while its source stayed set in InterruptFlags: the next one merged with it, and
++	// two VBLs made one Tick (Mac OS 8.6 idle: 41 Ticks a second; a 3.5 s pause lasted 4.66 s). Basilisk II's 68k
++	// core keeps a pending request and looks again when the mask falls (MakeFromSR); this does the same. OP_IRQ
++	// clears each flag before acting on it, so asking again can never count a source twice.
++	#define KEEP_PENDING() do { if (InterruptFlags != 0) ppc_cpu->trigger_interrupt(); } while (0)
++
+ 	// Do nothing if interrupts are disabled
+ 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0) {
+ 		IRQ_STAT(0);
++		KEEP_PENDING();
+ 		return;
+ 	}
+ 	{
+@@ -1199,7 +1208,8 @@ void HandleInterrupt(powerpc_registers *r)
+ 				ppc_cpu->interrupt(ROMBase + 0x312b1c);
+ 			else
+ 				ppc_cpu->interrupt(ROMBase + 0x312a3c);
+-		}
++		} else
++			KEEP_PENDING();		// the nanokernel on its own stack
+ 		break;
+ #endif
+     
+@@ -1239,10 +1249,12 @@ void HandleInterrupt(powerpc_registers *r)
+ #if EMUL_TIME_STATS
+ 			interrupt_time += (clock() - interrupt_start);
+ #endif
+-		}
++		} else
++			KEEP_PENDING();		// an EMUL_OP under a raised 68k mask
+ 		break;
+ #endif
+ 	}
++	#undef KEEP_PENDING
+ }
+ 
+ void sheepshaver_cpu::call_execute_native_op(powerpc_cpu * cpu, uint32 selector) {

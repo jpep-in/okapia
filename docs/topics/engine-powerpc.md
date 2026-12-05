@@ -363,6 +363,12 @@ setting from `SPVolCtl` — see [Input](input.md).
   The code differs by release: 68k `'scod'` -16465 with the last-switch Ticks at A5-$4A8 (8.5, 8.6) or A5-$57E
   (9.0.4), then native PowerPC loaded by the Code Fragment Manager from the System's data fork (9.1) or the ROM file
   (9.2.2), which no resource load shows: that one is found in RAM at the first idle.
+- **An interrupt SheepShaver cannot take yet was lost.** `TriggerInterrupt()` is an edge; `HandleInterrupt()` returned
+  without a trace under a nested interrupt (`XLM_IRQ_NEST`), with native code on the nanokernel's stack, or in an
+  EMUL_OP under a raised 68k mask, while the source stayed in `InterruptFlags` and merged with the next one. Mac OS 8.6
+  at idle counted 41 Ticks a second; a 3.5 s pause lasted 4.66 s. `patches/macemu/0048` asks again in those three
+  paths while a flag is pending, as Basilisk II's 68k core does when the mask falls (`MakeFromSR`): 61 Ticks a second.
+  Measure Ticks with the `perfreport true` preference, never with a stopwatch on a loaded host.
 - **The NanoKernel 2 route's sound DMA moved at the VBL only** (9.0 to 9.2.2 on their own ROM, emulated Burgundy and
   DBDMA in `probe_of.cpp`, research patch 0034). `probe_snd_poll()` let one call in 64 through, a filter written for a
   call per instruction; it is called from the interrupt check, about 1 kHz, so the DMA ran in bursts of 12 to 17 ms.
