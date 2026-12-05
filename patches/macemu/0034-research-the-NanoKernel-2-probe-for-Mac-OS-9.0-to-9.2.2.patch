@@ -67,7 +67,7 @@ without them):
 - Boot device, 2026-12-04: PROBE_BOOTDEV_DISK and _CD answer on the
   NanoKernel 2 route only. On SheepShaver's they made every disk say it
   is SCSI (bus 0, ID 4) to anything asking, a disk-driver updater too.
-- Mac OS 9.0 and 9.0.4 on their own ROMs, 2026-12-04: the Heathrow
+- Mac OS 9.0 on ROM files 3.0 and 3.7, 2026-12-04: the Heathrow
   graft finds the PIH's level-table load through any register (r25 in
   NanoKernel 2.21 and 2.27, r5 in 2.11 and 2.13); without it 9.0 starts
   with its 68k levels read from physical 0x3f60 and no sound after the
@@ -6117,7 +6117,7 @@ diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
 +			}
 +		if (getenv("PROBE_HEATHROW") && pih) {	// kind 0x0a unmodified, except where it reads the level table (physical 0x3f60, the Trampoline's page)
 +			extern uint32 probe_graft_lut;
-+			// lis rX,0; ori rX,rX,0x3f60 with any rX: r25 in NK 2.21 and 2.27, r5 in NK 2.11 (9.0.4's ROM)
++			// lis rX,0; ori rX,rX,0x3f60 with any rX: r25 in NK 2.21 and 2.27, r5 in NK 2.11 (ROM 3.0, 9.0's)
 +			bool found = false;
 +			for (uint32 a = pih; a < pih + 0x100; a += 4) {
 +				const uint32 w0 = ntohl(*(uint32 *)(ROMBaseHost + a)), w1 = ntohl(*(uint32 *)(ROMBaseHost + a + 4)), rx = (w0 >> 21) & 31;
@@ -6163,13 +6163,13 @@ diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
 +}
 +
 +
-+// PROBE NK2 (ROMs with NanoKernel 2.11, 9.0.4's): the emulator's entry for an interrupt taken while blue runs native
++// PROBE NK2 (ROMs with NanoKernel 2.11, such as 3.0, 9.0's): the emulator's entry for an interrupt taken while blue runs native
 +// code (cr2eq: a primary interrupt handler posted PostIntMask, ConfigInfo+0x90) does not look at a software interrupt.
 +// NK posts one (the Time Manager's, from an MP timer's notification) as PostIntMask & ClearIntMask = cr2lt only and
 +// records its event in the ECB ([EmulatorData+0x1d0]); the emulator takes it at the next 68k instruction, with the 68k
 +// mask at 0, and its MPCall clears the word. Until then NK posts no other. Native code that waits for Ticks therefore
 +// waits forever: the CD's USBServicesLib gives a USB hub 600 ticks by TickCount, at CFM initialisation. 9.1's emulator
-+// (NK 2.21) tests cr2lt there too (`cror cr7eq,cr7eq,cr2lt`); 9.0.4's sets cr2lt itself, so here the test is the ECB
++// (NK 2.21) tests cr2lt there too (`cror cr7eq,cr7eq,cr2lt`); 2.11's sets cr2lt itself, so here the test is the ECB
 +// word, with the mask at 0 and outside a native interrupt (cr7so). The stub sits in the emulator's free tail.
 +// PROBE_NO_EMU_SWI keeps the ROM as it is.
 +void probe_emu_swi_patch(void)

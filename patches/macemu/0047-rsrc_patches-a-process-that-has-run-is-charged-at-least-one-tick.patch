@@ -24,9 +24,9 @@ only this code matches. Only d0 is used, as in the original, whose
 paths left d0 and the flags in different states already.
 
 The Process Manager's code is not the same everywhere:
-- 8.5, 8.6 and 9.0.4: 68k, 'scod' -16465, patched as CheckLoad loads it.
+- 8.5, 8.6 and 9.0: 68k, 'scod' -16465, patched as CheckLoad loads it.
   The A5 global that holds Ticks at the last switch moves between
-  releases (-$4A8 in 8.5 and 8.6, -$57E in 9.0.4): the search takes any
+  releases (-$4A8 in 8.5 and 8.6, -$57E in 9.0): the search takes any
   offset, provided it is the same at its three uses.
 - 9.1 to 9.2.2: native PowerPC in a PEF container, the System file's
   data fork (9.1) or the "Mac OS ROM" file (9.2.2), loaded by the Code
@@ -74,13 +74,13 @@ diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
  			PROBE_RSRC_APPLIED(1);
  		}
  
-+		// A process that has run is charged at least one tick (8.5, 8.6, 9.0.4). On a switch the
++		// A process that has run is charged at least one tick (8.5, 8.6, 9.0). On a switch the
 +		// Process Manager adds the whole Ticks since the last switch to the outgoing process's
 +		// processActiveTime, so a process whose every slice ends before the next tick keeps 0
 +		// for ever, and Mac OS Install waits for its Installer Engine's to become non-zero
 +		// before sending it work. A fast CPU and a disk that answers at once make that happen.
 +		// The A5 global that holds Ticks at the last switch moves between releases (-$4a8 in
-+		// 8.5 and 8.6, -$57e in 9.0.4): the search takes any offset, the same at its three uses.
++		// 8.5 and 8.6, -$57e in 9.0): the search takes any offset, the same at its three uses.
 +		static const uint8 charge[] = {
 +			0x20, 0x2d, 0x00, 0x00,		// move.l last(a5),d0	; Ticks at the last switch
 +			0xb0, 0xb8, 0x01, 0x6a,		// cmp.l Ticks,d0

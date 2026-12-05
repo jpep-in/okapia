@@ -361,7 +361,7 @@ setting from `SPVolCtl` — see [Input](input.md).
   charges such a slice one tick, once (2026-12-04: 4/4 opened, the control stalled 1 in 2). A loaded host slows the
   translator and hides the race: judge a fix and its control in the same run, side by side.
   The code differs by release: 68k `'scod'` -16465 with the last-switch Ticks at A5-$4A8 (8.5, 8.6) or A5-$57E
-  (9.0.4), then native PowerPC loaded by the Code Fragment Manager from the System's data fork (9.1) or the ROM file
+  (9.0), then native PowerPC loaded by the Code Fragment Manager from the System's data fork (9.1) or the ROM file
   (9.2.2), which no resource load shows: that one is found in RAM at the first idle.
 - **An interrupt SheepShaver cannot take yet was lost.** `TriggerInterrupt()` is an edge; `HandleInterrupt()` returned
   without a trace under a nested interrupt (`XLM_IRQ_NEST`), with native code on the nanokernel's stack, or in an
