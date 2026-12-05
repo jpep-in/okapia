@@ -23,6 +23,9 @@
 > 2026-12-03: 9.2.2's freeze at its first sound and 9.1's short holes fixed; an AltiVec interpreter bug that tore 9.2.2's
 > menus at 32 bits per pixel fixed (patch 0045); the G4 said to run at 1 GHz; a Restart back to the boot menu; any Mac
 > RAM size up to 256 MB.
+> 2026-12-04 and 05: **9.0 and the 9.0.4 CD at the Finder on their own ROM files** (NanoKernels 2.13 and 2.11); sound
+> whole on 8.5 to 9.2.2; the installers' activeTime race fixed from 8.5 to 9.2.2, JIT included; an interrupt
+> SheepShaver cannot take yet stays pending; the probe's work folded into one patch on branch `system9`.
 
 ## Where it stands
 
@@ -62,9 +65,12 @@ needs an MMU", does not hold:
   1 GHz, a Restart goes back to the boot menu, and Mac RAM can be anything up to 256 MB
   ([since](#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03)). The route needs a desktop host: the Trampoline
   stage runs in a child process, which Circle cannot start.
+- **Since 2026-12-04, 9.0 and 9.0.4 too**, each on its own ROM file, after two fixes for their older kernels; the
+  installers of 8.5 to 9.2.2 run to the end, JIT included, and sound has no hole left
+  ([9.0 and 9.0.4](#90-and-904-on-their-own-rom-files-sound-whole-the-installers-probe-2026-12-04-to-05)).
 
-Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21); 9.0 and 9.0.4
-are not recorded yet.
+Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21), and every
+System from 8.5 to 9.2.2 since 2026-12-04: 8.5 and 8.6 on SheepShaver's route, 9.0 to 9.2.2 on the probe's.
 
 ## The New World ROM files, one by one
 
@@ -722,6 +728,8 @@ at each start. Root cause not chased.
 - **9.1's short holes: no lead in the host's queue.** The model handed the host frames just in time, and SDL pulls
   1024-frame buffers: the first pull after a start found less than one and played silence for the rest. Each sound
   now starts with up to 30 ms of silence queued (`PROBE_SND_LEAD_MS`): 9 alerts out of 9 whole, no hole.
+  Superseded on 2026-12-05: the lead is 90 ms, and the holes that remained had another cause
+  ([sound whole](#90-and-904-on-their-own-rom-files-sound-whole-the-installers-probe-2026-12-04-to-05)).
 - **9.2.2's menus torn at 32 bits per pixel: kpx's AltiVec.** 9.2.2's anti-aliased text blender is AltiVec code, and
   kpx's vector routines wrote vD element by element while still reading a source that vD may name (`vmrghb v17,v0,v17`):
   the text colour came out black, and white text on a highlight was blended toward black. Each affected routine now
@@ -735,6 +743,47 @@ at each start. Root cause not chased.
   plus the kernel's area is above. The kernel bank is now `[0x68fb0000, 0x69400000)`, so the kernel data stay at
   0x68ffe000. With 256 MB the Trampoline puts the device tree at 0x0ab00000, not 0x05600000: the stage finds it through
   ConfigInfo's page map. About This Computer shows 256 MB.
+
+## 9.0 and 9.0.4 on their own ROM files, sound whole, the installers (probe, 2026-12-04 to 05)
+
+- **9.0 and 9.0.4 run NanoKernels 2.13 and 2.11**, older than any the route had met (2.21 to 2.28). Two assumptions
+  written for 2.21 failed on them:
+  - **The PIH's level table.** The Heathrow graft found the primary interrupt handler's load of its 68k level table
+    (`lis rX,0; ori rX,rX,0x3f60`) through r25, which 2.21 and 2.27 use; 2.11 and 2.13 use r5. Without the graft 9.0
+    read its levels from physical `0x3f60` and played nothing after the chime. The search now takes any register.
+  - **A software interrupt taken from native code.** The 9.0.4 CD's USBServicesLib waits 600 Ticks for a hub, in a
+    `TickCount` loop of native code. The Time Manager's software interrupt arrives as `cr2lt` plus a word in the
+    emulator's ECB; 2.11's emulator, entered for an interrupt while blue runs native code, tests `cr2eq` only, so Ticks
+    stopped for good. 2.21's emulator adds `cror cr7eq,cr7eq,cr2lt`: Apple's own fix. A stub in the emulator's free
+    tail tests the ECB word (`PROBE_NO_EMU_SWI` keeps the ROM as it is). The patch is defined at the end of
+    `rom_patches.cpp` and called on an existing line, because the by-name patch list keys its sites by `__LINE__`:
+    moving a line above it gave SysError 25 on 9.0.4.
+- **Result.** The 9.0.4 CD reaches its Finder in about 12 s and its installer runs; 9.0 boots from its disk on its own
+  file. 8.5, 8.6, 9.1 and 9.2.2 are unchanged: neither fix matches their files.
+- **The CD as a startup device.** StartLib matches the boot path against the CD only if the CD driver answers its
+  DriverGestalt (`nmrg`, `dvrf`, `ofpt`), which it does with `PROBE_BOOTDEV_CD` set. Without it 9.1 and 9.2.2 waited
+  about 20 s on a question-mark floppy; with it they reach the Finder in 7.5 s.
+- **The installers' activeTime race** (macemu 0047). The Process Manager charges whole Ticks at each switch, and Mac OS
+  Install waits until its engine's `processActiveTime` is above 0. On a fast machine a switch charges 0, and the
+  installer waits forever at ColorSync's "Customized Installation…", which the JIT made reproducible. 8.5, 8.6 and 9.0.4
+  carry the accounting in 68k (`scod` −16465, the A5 global at −$4A8, −$57E on 9.0.4): the patch masks that offset.
+  From 9.1 on it is native PowerPC, run in place from RAM (9.1's System file, 9.2.2's ROM file), with no resource to
+  patch: at the first idle of each start the same 12 words are found in RAM and rewritten into "charge the Ticks since
+  the switch, and at least 1". With it, 9.1's installer runs to the end, and 9.2.2's runs until the volume is full.
+- **Sound whole** (2026-12-05). On CoreAudio the probe's output had 16 to 34 holes a run at a 30 ms lead, and
+  synchronous sounds lost 22 ms every other buffer; 9.0 came out in pieces. The DBDMA model was serviced from a filter
+  that let one call in 64 through, written for a call per instruction; the interrupt check calls it about 1000 times a
+  second, so the DMA advanced only at the 60 Hz VBL, in bursts of 12 to 17 ms. That overran 9.0's 24 ms ring past both
+  half-ring interrupts, which coalesced, and the DMA met an unflipped STOP. Without the filter, 9.0, 9.1 and 9.2.2 play
+  test tones with no gap and boot as fast. The lead is now 90 ms (holes in a 75 s test: about 40 with none, 1 or 2 at
+  30, none at 90), and the interrupt acknowledgement stays. `PROBE_SND_TRACE` prints the DMA's timeline.
+- **Interrupts SheepShaver cannot take yet** (macemu 0048). `TriggerInterrupt()` is an edge: `HandleInterrupt()` does
+  nothing while an interrupt is nested, and nothing offered it again, so a tick merged into the next: Ticks ran about
+  15 % slow on 8.6 under load. The three paths that drop it now keep it pending: 61 Ticks a second, against 41 before.
+- **8.5 and 8.6 on their own New World file.** On SheepShaver's route a volume's own file (8.5 on 1.1.2, 8.6 on 1.4)
+  starts under the iMac identity it was made for, its sound whole without a lead.
+- **9.0 on the TNT file** boots too, with 9.0's own native output component handed to SheepShaver's sifter
+  (`PROBE_AWGC_SHEEP`), and plays the tones whole: a fallback, not the route.
 
 ## The MMU question
 
@@ -831,6 +880,10 @@ native NanoKernel 2 has to present, beyond the kernel calls listed above.
 
 ## For 9.0.x on the current engine
 
+Since 2026-12-04 9.0 and 9.0.4 start on their own files through the probe's route
+([above](#90-and-904-on-their-own-rom-files-sound-whole-the-installers-probe-2026-12-04-to-05)); what follows is about
+SheepShaver's route.
+
 Blue's bring-up of 9.0 names three causes of a slow or failing startup that are independent of the NanoKernel version
 (`bring-up.md:119-155`):
 
@@ -918,8 +971,8 @@ already in the tree, reads it. The probe does this since 2026-12-02, HFS+ includ
 | Systems | Route |
 |---|---|
 | 7.5.2 to 8.0 | TNT file, NanoKernel 1 (the only route) |
-| 8.1 to 9.0.4 | TNT or New World 1.x, NanoKernel 1 (works today) |
-| 8.6 to 9.0.4 | possibly the System's version 2 file: to test |
+| 8.1 to 8.6 | TNT or New World 1.x, NanoKernel 1 (8.5 on 1.1.2, 8.6 on 1.4, the volume's own) |
+| 9.0 to 9.0.4 | the System's version 2 file (2.13, 2.11), the probe's route; TNT still works |
 | 9.1 to 9.2.2 | the System's version 2 file, the probe's route |
 
 ## Routes
@@ -947,7 +1000,7 @@ None is decided for the engine. The probe follows the second, the user's method 
    behind a fake Open Firmware (about 700 lines with the tree) and grafted at their own logical addresses; interrupts
    go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. **9.1 reaches the
    Finder** this way, and **9.2.2** on its own file since 2026-12-02, with the route reading each volume's file and
-   adapting to its kernel. Still to do: the 8.6 and 9.0 generation (needs those volumes), the `sc −3` above for 9.2.1,
+   adapting to its kernel. 9.0 and 9.0.4 on their own files since 2026-12-04. Still to do: the `sc −3` above for 9.2.1,
    translations other than identity, the Pi (the Trampoline stage needs a process; its products could be prepared on
    the desktop).
    - **Variant, Old World:** the same kernel taken from the System's `krnl` 0 and cold-started on the 9500's ROM, which
@@ -1024,7 +1077,7 @@ None is decided for the engine. The probe follows the second, the user's method 
 - Who installs trap `$AA6B` on an Old World Mac before MPLibrary is prepared.
 - Why kpx crashes when the emulator runs in place at ROM `+0x360000` rather than from the copy (a corrupt decoded-block
   entry): a kpx bug, reproduced in the probe's document.
-- Whether a version 2 file (6.1, 8.8, 10.2.1) starts 8.6 to 9.0.4, so that one route covers 8.6 to 9.2.2.
+- Whether a later version 2 file (6.1, 8.8, 10.2.1) starts 9.0 and 9.0.4, which start on their own (2.13, 2.11).
 - Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
 - Which trap is unimplemented when 9.1 starts on a newer ROM file (6.7.1 and later); it matters only for pairs a real
   Mac never meets.
