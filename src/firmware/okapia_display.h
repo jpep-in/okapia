@@ -21,7 +21,9 @@ struct TDisplaySettings
     // and the output is the window, the preferred size the screen's.
     bool bWindowed;
     int nFrameSkip;
-    bool bModesChanged, bStartChanged, bRefreshChanged;
+    // The depth the Macintosh starts in, 8, 16 or 32 (VideoStartBits).
+    unsigned nStartBits;
+    bool bModesChanged, bStartChanged, bRefreshChanged, bDepthChanged;
 
     // A desktop's window size (HostWindowDescribe), false on a board. Modes as
     // THostWindowMode: 0 sized, 1 fill the screen, 2 full screen.

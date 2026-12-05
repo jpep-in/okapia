@@ -396,6 +396,11 @@ void VideoScreenReadPrefs (void)
     s_bReport    = PerfReportWanted ();
 }
 
+unsigned VideoScreenStartBits (void)
+{
+    return VideoStartBits ((int) PrefsFindInt32 ("screendepth"));
+}
+
 /*
  *  One vertical blank
  */

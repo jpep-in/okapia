@@ -47,6 +47,12 @@ The firmware/EDID/`config.txt` advice below applies to the **Pi host**.
 - **Scaling**: the Mac's screen is scaled by the largest integer that fits and centred — 1280×720 fills a 2560×1440
   monitor at ×2. An integer factor keeps the picture sharp; a slow pointer then moves in steps of that factor.
   A 1920×1200 output fills at ×1 with a 1920×1200 Mac screen, or at ×2 with `screen win/960/600` for larger text.
+- **Starting depth**: `screendepth 8|16|32`, the **Colors** menu beside Refresh; 16 (thousands) by default. Both drivers
+  open in it at the starting size, or in the next depth down that fits there (`VideoStartBits()`,
+  `video_sizes_okapia.cpp`; the two `VideoInit()`s). A Mac OS that saved a depth of its own (8.6 to 9.2.2 keep it in
+  their Display Preferences) switches to it as it starts; a new card or a forgotten PRAM no longer leaves it in 256
+  colours. The 68k engine stays at 256 below the 32-bit clean ROMs (`ROM_VERSION_32`): a Mac II ROM under System 6
+  has no 32-Bit QuickDraw to draw a direct depth.
 - **Refresh** is in the Mac display group. `frameskip 0` (dynamic, the default) holds the compositor to about an eighth of wall time.
 
 ## How it works
@@ -186,6 +192,9 @@ be challenged again against the translator ([Decisions](../project/decisions.md#
 - **QEMU accepts modes a Pi refuses** (`raspi3b` takes 8 bpp with a palette that a Pi 5 refuses) and has no EDID;
   its "monitor" is `-global bcm2835-fb.xres=/yres=`. It validates the mailbox path, not the negotiation.
 - **Pi 5**: the resolution cannot be set by the application nor by `config.txt`. Print what the firmware returned.
+- **A driver opened in 256 colours kept Mac OS 8 and 9 there.** They switch only to a depth they saved; a card whose
+  PRAM had none (new, or `PROBE_XPRAM_NOVIDEO`) started in 256 colours every time, until the Monitors control panel
+  was visited. Checked headless on 8.5, 8.6, 9.0, 9.1 and 9.2.2 (Finder in 16 bits) and on 7.0.1 and 8.1 (68k).
 - **Sizes that fill the display at ×2 or ×3** were once added automatically, including 912×492 and 853×480.
   One crashed a Pi through an unaligned write. The custom editor checks width alignment and the compositor's
   output writes remain alignment-safe.

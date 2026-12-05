@@ -16,6 +16,7 @@
 #include "okapia_network.h"
 #include "okapia_newvolume.h"
 #include "okapia_screen.h"
+#include "okapia_display.h"
 #include "okapia_settings.h"
 #include "okapia_strings.h"
 
@@ -97,6 +98,20 @@ int main (int argc, char **argv)
     InfoRepaint (&s);
     nAt = StrAppend (Path, sizeof Path, 0, pStem);
     StrAppend (Path, sizeof Path, nAt, "-info.ppm");
+    if (!WritePPM (Path, px, w, h)) return 1;
+    printf ("%s\n", Path);
+
+    // The Mac's screen on a 1920x1200 monitor, starting in thousands.
+    static TDisplaySettings Display = {};
+    Display.Output = Display.Preferred = {1920, 1200};
+    Display.Start = {1280, 800};
+    StrAppend (Display.Monitor, sizeof Display.Monitor, 0, "DELL U2412M");
+    Display.nStartBits = 16;
+    DisplayDraw (&s, &Display);
+    Settle (&s, DisplayWidgets);
+    DisplayRepaint (&s);
+    nAt = StrAppend (Path, sizeof Path, 0, pStem);
+    StrAppend (Path, sizeof Path, nAt, "-display.ppm");
     if (!WritePPM (Path, px, w, h)) return 1;
     printf ("%s\n", Path);
 

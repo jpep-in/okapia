@@ -11,13 +11,23 @@
 #include "okapia_strings.h"
 
 static TPage s_Page;
-static TWidget s_Widgets[24];
+static TWidget s_Widgets[28];
 static TListItem s_Rows[VIDEO_SCREEN_SIZES_MAX + 1];
 static TVideoScreenSize s_Sizes[VIDEO_SCREEN_SIZES_MAX];
 static char s_Names[VIDEO_SCREEN_SIZES_MAX][56];
 static char s_Output[20], s_Preferred[64];
 static TListColumn s_Columns[2];
-static TWidget *s_pList, *s_pRefresh, *s_pStatus;
+static TWidget *s_pList, *s_pRefresh, *s_pDepth, *s_pStatus;
+
+// The depths a Macintosh starts in, as its Monitors control panel names them.
+// Fewer than 256 colours is no way to start Mac OS 8 or 9, and somebody who
+// wants it there has the control panel.
+static const struct { unsigned nBits; TStringId Text; } StartDepths[] =
+{
+    { 8, StrDisplayDepth256 }, { 16, StrDisplayDepthThousands }, { 32, StrDisplayDepthMillions }
+};
+static const unsigned DEPTH_COUNT = sizeof StartDepths / sizeof StartDepths[0];
+static TListItem s_DepthItems[DEPTH_COUNT];
 
 static const struct { int nSkip; const char *pRate; } RefreshRates[] =
 {
@@ -326,6 +336,26 @@ static void DrawRefresh (const TDisplaySettings *pDisplay)
     s_pRefresh->pItems = s_RefreshItems;
     s_pRefresh->nItems = REFRESH_COUNT;
     s_pRefresh->nChoice = nChoice;
+
+    int nDepth = 1;
+    for (unsigned i = 0; i < DEPTH_COUNT; i++)
+    {
+        s_DepthItems[i] = {};
+        s_DepthItems[i].pText = Str (StartDepths[i].Text);
+        if (StartDepths[i].nBits == pDisplay->nStartBits)
+            nDepth = (int) i;
+    }
+    const char *pDepth = Str (StrDisplayDepth);
+    Label = RowNext (&Row, GfxTextWidth (Theme.pBodyFont, pDepth), StateNormal);
+    Label.nY += (int) (Band.nHeight - Theme.M.nLineHeight) / 2;
+    Label.nHeight = Theme.M.nLineHeight;
+    PageAdd (&s_Page, WidgetLabel, Label, pDepth, StateNormal);
+    s_pDepth = PageAdd (&s_Page, WidgetPopup, RowNext (&Row, 102 * s_Page.nScale16 / 16,
+                         StateFocused), nullptr, StateNormal);
+    s_pDepth->pItems = s_DepthItems;
+    s_pDepth->nItems = DEPTH_COUNT;
+    s_pDepth->nChoice = nDepth;
+
     TRect Status = RowRest (&Row, StateNormal);
     Status.nY += (int) (Band.nHeight - Theme.M.nLineHeight) / 2;
     Status.nHeight = Theme.M.nLineHeight;
@@ -437,6 +467,16 @@ TDisplayAction DisplayOperate (TDisplaySettings *pDisplay, int nIndex, unsigned 
         {
             pDisplay->nFrameSkip = RefreshRates[nChoice].nSkip;
             pDisplay->bRefreshChanged = true;
+        }
+        return DisplayNothing;
+    }
+    if (pWidget == s_pDepth)
+    {
+        const int nChoice = s_pDepth->nChoice;
+        if (nChoice >= 0 && (unsigned) nChoice < DEPTH_COUNT)
+        {
+            pDisplay->nStartBits = StartDepths[nChoice].nBits;
+            pDisplay->bDepthChanged = true;
         }
         return DisplayNothing;
     }

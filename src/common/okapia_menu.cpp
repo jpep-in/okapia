@@ -1395,6 +1395,7 @@ static void LoadDisplay (TSurface *pOutput)
     s_Display.Start = VideoStartSize (PrefsFindString ("screen"), s_Display.Output);
     VideoPrefsRead (&s_Display.Modes);
     s_Display.nFrameSkip = PrefsFindInt32 ("frameskip");
+    s_Display.nStartBits = VideoStartBits ((int) PrefsFindInt32 ("screendepth"));
 }
 
 /*
@@ -1915,6 +1916,8 @@ static void SaveAll (void)
         VideoPrefsWrite (s_Display.Modes);
     if (s_Display.bRefreshChanged)
         PrefsReplaceInt32 ("frameskip", s_Display.nFrameSkip);
+    if (s_Display.bDepthChanged)
+        PrefsReplaceInt32 ("screendepth", (int32) s_Display.nStartBits);
     if (s_Display.bStartChanged)
     {
         char Screen[32];

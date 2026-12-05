@@ -69,6 +69,7 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `macmode` | — | repeatable `<slot> <width>x<height>`, such as `0 960x600`. Slots 0–5 have persistent driver IDs. Keep a slot assigned to the same size because Mac OS saves its choice by ID |
 | `machidemode` | — | repeatable `<width>x<height>`, such as `1280x720`. Removes that size from Monitors on both engines. The 640×480 recovery mode is kept when it fits |
 | `frameskip` | `0` | `0` = dynamic (default), `1` = every VBL, `2` = 30 Hz, `4` = 15 Hz, `6` = 10 Hz. The Mac draws its own cursor, so a low rate reads as a laggy mouse — see [Display](topics/display.md) |
+| `screendepth` | `16` | The depth the Mac starts in: `8` = 256 colours, `16` = thousands, `32` = millions; the next depth down when the starting size does not fit at it. See [Display](topics/display.md) |
 
 ## Sound
 

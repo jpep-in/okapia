@@ -127,4 +127,9 @@ bool VideoScreenVBL (void);
 // Read the frameskip preference. 0 is Dynamic, and it is the default.
 void VideoScreenReadPrefs (void);
 
+// The depth, in bits, the Macintosh starts in: the "screendepth" preference as
+// VideoStartBits() reads it. Both drivers open in it at the start size, or in
+// the next depth down that the size fits at.
+unsigned VideoScreenStartBits (void);
+
 #endif

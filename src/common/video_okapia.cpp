@@ -26,6 +26,7 @@
 
 #include "cpu_emulation.h"
 #include "main.h"
+#include "rom_patches.h"
 #include "user_strings.h"
 #include "video.h"
 #include "video_defs.h"
@@ -205,30 +206,45 @@ bool VideoInit (bool classic)
         }
     }
 
-    // 256 colours at the size the preferences ask for, or 640x480 — the mode
-    // every Macintosh of this era starts in. A size the display cannot show
-    // falls back rather than failing.
-    const video_mode *pDefault = &modes.front ();
+    // The size the preferences ask for at the depth they ask for — thousands
+    // unless they say otherwise — or the next depth down that the size fits
+    // at; then 640x480 the same way, the size every Macintosh of this era
+    // starts in. Opened in 256 colours, Mac OS 8 and 9 stayed there until the
+    // Monitors control panel was visited, and a PRAM that says nothing (a new
+    // card, PROBE_XPRAM_NOVIDEO) said nothing every time.
+    // Not below the 32-bit clean ROMs: 32-Bit QuickDraw is in those and in
+    // System 7, and a Mac II ROM under System 6 has neither, so a direct
+    // depth there is a screen nobody can draw.
+    const unsigned nWantBits = ROMVersion == ROM_VERSION_32 ? VideoScreenStartBits () : 8;
+    const video_mode *pDefault = nullptr;
     bool bRequested = false;
-    for (const video_mode &Mode : modes)
+    for (unsigned nPass = 0; nPass < 2 && pDefault == nullptr; nPass++)
     {
-        if (Mode.depth != VDEPTH_8BIT)
-            continue;
-        if (Mode.x == nWantW && Mode.y == nWantH)
+        const unsigned w = nPass == 0 ? nWantW : 640;
+        const unsigned h = nPass == 0 ? nWantH : 480;
+        for (unsigned nBits = nWantBits; nBits >= 8 && pDefault == nullptr; nBits /= 2)
         {
-            pDefault = &Mode;
-            bRequested = true;
-            break;
+            for (const video_mode &Mode : modes)
+            {
+                if (Mode.x == w && Mode.y == h && DepthBits (Mode.depth) == nBits)
+                {
+                    pDefault = &Mode;
+                    bRequested = nPass == 0;
+                    break;
+                }
+            }
         }
-        if (Mode.resolution_id == 0x81)
-            pDefault = &Mode;
     }
+    if (pDefault == nullptr)
+        pDefault = &modes.front ();
     if (!bRequested)
     {
         CLogger::Get ()->Write (FROM, LogWarning,
                                 "screen asks for %ux%u, which this display cannot "
                                 "offer; using a fallback mode", nWantW, nWantH);
     }
+    CLogger::Get ()->Write (FROM, LogNotice, "Starting in %ux%u, %u bits (%u asked for)",
+                            pDefault->x, pDefault->y, DepthBits (pDefault->depth), nWantBits);
 
     s_pMonitor = new Circle_monitor_desc (modes, pDefault->depth, pDefault->resolution_id);
     VideoMonitors.push_back (s_pMonitor);

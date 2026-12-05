@@ -1018,17 +1018,34 @@ int main (void)
         Display.Output = {1920, 1200};
         Display.Preferred = {1920, 1200};
         Display.Start = {640, 480};
+        Display.nStartBits = 16;
         DisplayDraw (&s_Surface, &Display);
         TWidget *pW;
         const unsigned n = DisplayWidgets (&pW);
-        int nList = -1, nRefresh = -1;
+        int nList = -1, nRefresh = -1, nDepth = -1;
         for (unsigned i = 0; i < n; i++)
         {
             if (pW[i].Type == WidgetList)
                 nList = (int) i;
             if (pW[i].Type == WidgetPopup)
-                nRefresh = (int) i;
+                (nRefresh < 0 ? nRefresh : nDepth) = (int) i;
         }
+        Expect (nDepth >= 0 && pW[nDepth].nChoice == 1
+                && pW[nDepth].pItems[1].pText == Str (StrDisplayDepthThousands),
+                "the start depth sits beside the refresh, on thousands");
+        if (nDepth >= 0)
+        {
+            const unsigned Bits[] = {8, 16, 32};
+            for (unsigned i = 0; i < 3; i++)
+            {
+                pW[nDepth].nChoice = (int) i;
+                DisplayOperate (&Display, nDepth, 0);
+                Expect (Display.bDepthChanged && Display.nStartBits == Bits[i],
+                        "the depth popup stores the start depth in bits");
+            }
+        }
+        Expect (VideoStartBits (0) == 16 && VideoStartBits (8) == 8 && VideoStartBits (24) == 32
+                && VideoStartBits (15) == 16, "a depth the preferences do not name starts in thousands");
 
         Expect (nList >= 0 && nRefresh >= 0, "the mode list and refresh menu are on the display page");
         if (nList >= 0 && nRefresh >= 0)

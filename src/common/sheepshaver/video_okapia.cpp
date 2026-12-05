@@ -218,29 +218,33 @@ bool VideoInit (void)
         return false;
     }
 
-    // Open in 640x480 in 256 colours, whatever position that ended up at in the
-    // table: it is the mode every Macintosh of this era can be started in, and
-    // the driver opens on cur_mode. Opening on VModes[0] instead meant opening
-    // in black and white, because the depths are listed smallest first — the
-    // Mac corrected itself a few seconds later from its PRAM, but a screen that
-    // starts wrong and fixes itself is a screen somebody will report.
+    // The size the preferences ask for at the depth they ask for — thousands
+    // unless they say otherwise — or the next depth down that the size fits
+    // at; then 640x480 the same way. Whatever position that ended up at in the
+    // table: the driver opens on cur_mode. Opening on VModes[0] instead meant
+    // opening in black and white, because the depths are listed smallest first
+    // — the Mac corrected itself a few seconds later from its PRAM, but a
+    // screen that starts wrong and fixes itself is a screen somebody will
+    // report. Opened in 256 colours, Mac OS 8 and 9 stayed there until the
+    // Monitors control panel was visited.
+    const unsigned nWantBits = VideoScreenStartBits ();
     unsigned nDefault = 0;
     unsigned nPassFound = 2;
-    for (unsigned nPass = 0; nPass < 2; nPass++)
+    for (unsigned nPass = 0; nPass < 2 && nPassFound == 2; nPass++)
     {
-        // The size the preferences ask for first, 640x480 if the display
-        // cannot offer it.
         const unsigned w = nPass == 0 ? nWantW : 640;
         const unsigned h = nPass == 0 ? nWantH : 480;
-        for (unsigned i = 0; i < s_nModes; i++)
+        for (unsigned nBits = nWantBits; nBits >= 8 && nPassFound == 2; nBits /= 2)
         {
-            if (VModes[i].viXsize == w && VModes[i].viYsize == h
-                && VModes[i].viAppleMode == APPLE_8_BIT)
+            for (unsigned i = 0; i < s_nModes; i++)
             {
-                nDefault = i;
-                nPassFound = nPass;
-                nPass = 2;
-                break;
+                if (VModes[i].viXsize == w && VModes[i].viYsize == h
+                    && VModes[i].viAppleMode == DepthModeForPixelDepth (nBits))
+                {
+                    nDefault = i;
+                    nPassFound = nPass;
+                    break;
+                }
             }
         }
     }
@@ -250,6 +254,9 @@ bool VideoInit (void)
                                 "screen asks for %ux%u, which this display cannot "
                                 "offer; using a fallback mode", nWantW, nWantH);
     }
+    CLogger::Get ()->Write (FROM, LogNotice, "Starting in %ux%u, %u bits (%u asked for)",
+                            (unsigned) VModes[nDefault].viXsize, (unsigned) VModes[nDefault].viYsize,
+                            DepthBitsOf (VModes[nDefault].viAppleMode), nWantBits);
 
     if (!SwitchTo (nDefault))
     {

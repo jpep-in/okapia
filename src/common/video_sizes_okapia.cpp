@@ -180,3 +180,13 @@ TVideoSize VideoStartSize (const char *pScreen, TVideoSize Output)
         return {w == 0 ? Output.nWidth : (unsigned) w, h == 0 ? Output.nHeight : (unsigned) h};
     return {640, 480};
 }
+
+unsigned VideoStartBits (int nPref)
+{
+    switch (nPref)
+    {
+    case 8:             return 8;
+    case 24: case 32:   return 32;
+    default:            return 16;
+    }
+}

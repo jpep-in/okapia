@@ -44,6 +44,10 @@ display_add	+ New resolution…	+ Nouvelle résolution…
 display_new_title	New resolution	Nouvelle résolution
 display_size_hint	Enter the Mac resolution in pixels.	Indiquez la résolution du Mac en pixels.
 display_ready	Will appear in the Monitors control panel.	Sera proposé dans le Tableau de Bord Moniteur
+display_depth	Colors	Couleurs
+display_depth_256	256	256
+display_depth_thousands	Thousands	Milliers
+display_depth_millions	Millions	Millions
 display_mode_hint	Applies at the next Mac start.	Au prochain démarrage du Mac.
 display_bad_size	Use a width divisible by 8 and a size that fits the output.	Largeur multiple de 8 et mode adapté à la sortie.
 display_duplicate	This resolution is already listed.	Cette résolution figure déjà dans la liste.

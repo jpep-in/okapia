@@ -67,6 +67,10 @@ bool VideoModeHidden (const TVideoScreenConfig &Config, TVideoSize Size);
 bool VideoModeSetHidden (TVideoScreenConfig *pConfig, TVideoSize Size, bool bHidden);
 unsigned VideoScreenBufferBytes (TVideoSize Output);
 TVideoSize VideoStartSize (const char *pScreen, TVideoSize Output);
+// The depth the Macintosh starts in, in bits, from the "screendepth"
+// preference: 8, 16 or 32, and 16 — thousands — for anything else. A driver
+// that cannot offer it at the start size takes the next depth down.
+unsigned VideoStartBits (int nPref);
 
 // pStandardIds names the fixed sizes, one each in the same order; pExtraIds
 // names the extras in the order they turn out to be needed, so a fixed size

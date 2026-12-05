@@ -121,6 +121,7 @@ prefs_desc platform_prefs_items[] = {
 	// both engines' lists, as cpuppc: the PowerPC engine copies it onto
 	// SheepShaver's own "jit", which the card's 68k "jit" would otherwise set.
 	{"jitppc", TYPE_BOOLEAN, false, "translate the PowerPC Macintosh's code (experimental; builds with OKAPIA_JIT_PPC=1)"},
+	{"screendepth", TYPE_INT32, false, "the depth the Mac starts in: 8, 16 or 32 bits"},
 	{"perfreport", TYPE_BOOLEAN, false, "print engine, video, input and clock counters every 5 s"},
 	{"serial", TYPE_BOOLEAN, false, "send the log's lines to the serial port as well as to the card"},
 	{"macmode", TYPE_STRING, true, "custom Macintosh mode: slot WIDTHxHEIGHT"},
@@ -221,6 +222,11 @@ void AddPlatformPrefsDefaults(void)
 	// laggy mouse. 0 is Dynamic, which holds the compositor to a fraction of
 	// wall time instead of to a fixed rate.
 	PrefsReplaceInt32("frameskip", 0);
+
+	// Thousands of colours. A Macintosh opens its screen in what its PRAM
+	// remembers, and a new card remembers nothing: Mac OS 8 and 9 then stayed
+	// in 256 colours until somebody visited the Monitors control panel.
+	PrefsReplaceInt32("screendepth", 16);
 
 	// 5 = Mac IIci, which System 7.x before 7.5 requires: an enabler checks the
 	// machine it runs on, and announcing a Quadra 900 (14) stops System 7.1 on
@@ -577,6 +583,10 @@ void SavePrefs(void)
 		"# on, the Mac remembers what its Monitors control panel chose and\n"
 		"# switches to it as it starts. The display's own size is offered too.\n"
 		"# screen win/1280/720\n"
+		"#\n"
+		"# The depth it starts in: 8 for 256 colours, 16 for thousands, 32 for\n"
+		"# millions. A size too large for that depth takes the next one down.\n"
+		"# screendepth 16\n"
 		"#\n"
 		"# What your pointing device reports per inch. Left alone, a Macintosh\n"
 		"# assumes 200 — the resolution of an ADB mouse, which it cannot learn\n"
