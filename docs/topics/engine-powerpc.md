@@ -265,6 +265,11 @@ setting from `SPVolCtl` — see [Input](input.md).
       its 1.1.2 (2026-12-03)
 - [x] The same from an HFS+ volume: a Mac OS 8.5 install yields its 1.1.2 and the engine takes it (desktop host,
       2026-12-03)
+- [x] The retail CDs of 8.5, 8.6, 9.0, 9.1 and 9.2.2 install onto a blank volume, scripted and headless, JIT on; each
+      installer puts its CD's ROM file (9.2.2's update: 8.7), and each installed disk starts on it to the Setup
+      Assistant. A matrix of 46 ROM files against 12 volumes: every volume starts on its own file, and Mac OS refuses
+      most foreign pairs itself; kernel 2.05 (1.7.1, 1.8.1) starts nothing (desktop host, 2026-12-06,
+      [matrix](../notes/research/macos9-nanokernel2.md#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06))
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
 - [ ] Mac OS 9.1 to 9.2.2: the NanoKernel 2 interface, serviced natively as Classic and Blue do, or Apple's own run
       without an MMU as a probe did up to 9.1's `boot` 3 ([study](../notes/research/macos9-nanokernel2.md#routes));

@@ -68,6 +68,10 @@ needs an MMU", does not hold:
 - **Since 2026-12-04, 9.0 too**, from its CD (ROM file 3.0) and from a disk carrying 3.7, after two fixes for their older kernels; the
   installers of 8.5 to 9.2.2 run to the end, JIT included, and sound has no hole left
   ([9.0](#mac-os-90-on-rom-files-30-and-37-sound-whole-the-installers-probe-2026-12-04-to-05)).
+- **Since 2026-12-06** the retail CDs of 8.5, 8.6, 9.0, 9.1 and 9.2.2 install onto a blank disk, each puts its own ROM
+  file there (9.2.2's update puts 8.7), and each installed disk starts on it. Across 46 ROM files and 12 volumes, the
+  pairs that fail are pairs a real Mac does not meet, or kernel 2.05's files, which start nothing
+  ([matrix](#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06)).
 
 Okapia itself has recorded Mac OS 8.6 at the Finder ([Desktop](../../topics/desktop.md), 2026-11-21), and 8.5, 8.6,
 9.0, 9.1 and 9.2.2 since 2026-12-04: 8.5 and 8.6 on SheepShaver's route, 9.0 to 9.2.2 on the probe's. No 9.0.4 System has
@@ -700,7 +704,8 @@ this route: kept, or its bytes restored. A match outside its window is refused. 
 site must write nowhere: SheepShaver derives addresses from what a search returned, and an empty result once sent its
 writes at random.
 
-**The matrix** (each volume with its own file and with others forced, 60 s headless runs):
+**The matrix** (each volume with its own file and with others forced, 60 s headless runs; superseded by the
+[matrix of 2026-12-05](#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06)):
 
 | volume | ROM files that reach the Finder | the others |
 |---|---|---|
@@ -730,7 +735,7 @@ at each start. Root cause not chased.
   1024-frame buffers: the first pull after a start found less than one and played silence for the rest. Each sound
   now starts with up to 30 ms of silence queued (`PROBE_SND_LEAD_MS`): 9 alerts out of 9 whole, no hole.
   Superseded on 2026-12-05: the lead is 90 ms, and the holes that remained had another cause
-  ([sound whole](#90-and-904-on-their-own-rom-files-sound-whole-the-installers-probe-2026-12-04-to-05)).
+  ([sound whole](#mac-os-90-on-rom-files-30-and-37-sound-whole-the-installers-probe-2026-12-04-to-05)).
 - **9.2.2's menus torn at 32 bits per pixel: kpx's AltiVec.** 9.2.2's anti-aliased text blender is AltiVec code, and
   kpx's vector routines wrote vD element by element while still reading a source that vD may name (`vmrghb v17,v0,v17`):
   the text colour came out black, and white text on a highlight was blended toward black. Each affected routine now
@@ -785,6 +790,64 @@ at each start. Root cause not chased.
   starts under the iMac identity it was made for, its sound whole without a lead.
 - **9.0 on the TNT file** boots too, with 9.0's own native output component handed to SheepShaver's sifter
   (`PROBE_AWGC_SHEEP`), and plays the tones whole: a fallback, not the route.
+
+## The ROM and System matrix, the retail installers (probe, 2026-12-05 to 06)
+
+The question before merging: does the route meet a System with a ROM file it was never tried on, and fail? 46 files
+(the 44 of MacROMan's New World set, a damaged 1.2.1, the TNT file) against 12 volumes: 552 headless runs of the
+system9 build, JIT on, 100 s each. `PROBE_LIVE_ROM` puts each file through the code a volume's own file goes through
+(hash, kernel search, graft). The verdict comes from the log (route, Finder, Ticks a second) and from the screen read
+by OCR. The 34 failures among the pairs the user's table expects were run again on the interpreter: the same verdict
+each time, so the translator plays no part. Data, screenshots and scripts: `compat-assets/probes-os9/runs/matrix-2026-12-05/`.
+
+| ROM files | 8.1 CD, disk | 8.5 CD, disk | 8.6 CD, disk | 9.0 CD (3.0), disk (3.7) | 9.1 CD, disk | 9.2.2 CD (8.8) | 9.2.2 disk (8.7) |
+|---|---|---|---|---|---|---|---|
+| TNT, 1.1 | Finder | Finder | Finder | Finder | refused | refused | refused |
+| 1.1.2, 1.1.5 | Finder | Finder | Finder | Finder | refused | refused | refused |
+| 1.2 to 1.6 | hang | Finder | Finder | Finder | refused | refused | refused |
+| 1.7.1, 1.8.1 (kernel 2.05) | hang | hang | **hang** | hang | hang | hang | hang |
+| 2.3.1 to 3.1.1 (2.11) | hang | refused | **hang**; 2.3.1 disk: illegal instruction | Finder | refused | refused | refused |
+| 3.5 to 5.5.1 (2.13 to 2.16) | hang | refused | system error, or stops at "Welcome" | Finder | refused | refused | refused |
+| 6.1 (2.21) | hang | refused | hang, system error | unimplemented trap, system error | Finder | Segment Loader | Finder |
+| 6.7.1 to 8.4 | system error | refused | unimplemented trap | unimplemented trap | **unimplemented trap** | **Segment Loader** | Finder |
+| 8.6.1, 8.7 (2.27) | system error | refused | unimplemented trap | unimplemented trap | unimplemented trap | **Segment Loader** | Finder |
+| 8.8 to 10.2.1 (2.27, 2.28) | system error | refused | unimplemented trap | unimplemented trap | unimplemented trap | Finder | Finder |
+| damaged 1.2.1 | not loaded: "Unsupported ROM type", exit 3 | | | | | | |
+
+"Refused" is Mac OS's own answer, as on a real Mac: "This startup disk will not work on this Macintosh model. Use the
+latest Installer to update this disk for this model." Bold: pairs in the user's table that fail.
+
+- **Every volume on its own file reaches the Finder**, and so does every disk a retail installer makes (below).
+- **The ROM file goes with its System** (the user's reading): a file without its System tests the interface between
+  them, not a Mac anyone met. Each installer puts its CD's file, and from the next major version on, that version's
+  file replaces the one a machine shipped with. Under that rule, of the bold failures only 9.1 on 6.7.1 to 7.9.1
+  matches Macs sold with 9.1, and those came with their own restore CDs, not the retail 9.1.
+- **What Okapia, not Mac OS, gets wrong:**
+  - **Kernel 2.05 (files 1.7.1 and 1.8.1) starts no System**: Ticks stay 0, with accesses outside the RAM at
+    `0x3D3D3D4F`. The oldest kernel the route had met was 2.11.
+  - **8.6 on any version 2 file** hangs or stops: 8.6 does not refuse them, as 8.5 does.
+  - **9.1, and 9.0, on 6.7.1 and later**: "unimplemented trap" after "Welcome to Mac OS". The trap is not identified.
+    The five traps the route stubs (`a058`, `a059`, `a05a`, `a093`, `a09f`) are the same on 6.1, so they are not it.
+  - **The 9.2.2 CD on 6.1 to 8.7**: a Segment Loader error after four extension icons, while the 9.2.2 disk, the same
+    System installed, starts on all of them.
+- **The patch sites outside the New World windows are not the cause.** `init-resources` is refused on the pairs
+  that work as much as on those that fail.
+
+**The retail installers, end to end.** Each CD was started with a blank 1 GB HFS volume (`hfs_format`). The installer
+was driven by scripted clicks and Return keys (`--mac-at`, `--mac-button`, `--keys`, the screen checked by OCR at each
+step): recommended installation, license accepted, JIT on. The run was stopped after "The installation process has
+finished". The next start repaired the volume (`hfsrepair`) and reached the Mac OS Setup Assistant.
+
+| CD | Program | "Mac OS ROM" it installs | Installed disk |
+|---|---|---|---|
+| 8.5 | Mac OS Install (Worldwide English) | 1.1.2, the CD's | Finder at 3.8 s, SheepShaver's route |
+| 8.6 ("Internal Edition") | Install Mac OS 8.6 | 1.4, the CD's | Finder at 8.8 s, SheepShaver's route |
+| 9.0 (image named "9.0.4") | Mac OS 9 Install | 3.0, the CD's | Finder at 13.1 s, kernel 2.11 |
+| 9.1 | Mac OS Install | 6.1, the CD's | Finder at 12.1 s, kernel 2.21 |
+| 9.2.2 | Install Mac OS 9.2.1, then Update to Mac OS 9.2.2 | 8.6.1, then **8.7**; the CD itself starts on 8.8 | Finder at 13.8 s, kernel 2.27 |
+
+The copy takes 2 to 3 minutes for each. The workspace's "Mac OS 9.2.2.dsk", which carries 8.7, is such an install. The
+9.0 CD's window holds an alias named "Mac OS 9.0.4 Update Install", the likely source of the image's name.
 
 ## The MMU question
 
@@ -937,18 +1000,22 @@ Recorded 2026-12-01, from the user's questions; partly checked, partly to test.
   `dsOldSystem` below 8.1 with a New World file (`SheepShaver/src/emul_op.cpp:425-432`, `7cc1bbc7`, 2005). Below 8.1
   the TNT file (NanoKernel 1) stays the only route.
 - **Files with a version 2 kernel shipped from Mac OS 8.6 on** (1.7.1, the PCI G4 of 1999). Each file was made for the
-  Systems it shipped with. Whether a later file (6.1, 8.8, 10.2.1) starts an earlier System (8.6, 9.0.4) is not
-  known: to test once 9.1 starts on the probe.
+  Systems it shipped with. A later file mostly does not start an earlier System: 9.2.2 starts on 6.1 to 10.2.1, but
+  8.6, 9.0 and 9.1 stop on later files ([matrix](#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06)).
 - **The kernel is not the limit.** Version 2 keeps version 1's interface for the 68k emulator and the blue task, which
   is how 8.6 to 9.x swapped it in on Old World Macs (`krnl` 0, loaded from `boot` 3:
   `reference/powermac-rom/NanoKernel/NKInit.s:14`). The pairing of ROM file and System is what limits.
 
 **The files on the CDs** (extracted with `hfsx`, matched by checksum against the 44 files):
 
-| CD | "Mac OS ROM" file | NanoKernel |
-|---|---|---|
-| Apple's Mac OS 9.1 | 6.1 | 2.21 |
-| Apple's Mac OS 9.2.2 | **8.8** | **2.27** |
+| CD | "Mac OS ROM" file | NanoKernel | The file its installer puts on the disk |
+|---|---|---|---|
+| Mac OS 8.1 (French retail) | none | | |
+| Apple's Mac OS 8.5 | 1.1.2 | 1 | 1.1.2 |
+| Apple's Mac OS 8.6 | 1.4 | 1 | 1.4 |
+| Apple's Mac OS 9.0 | 3.0 | 2.11 | 3.0 |
+| Apple's Mac OS 9.1 | 6.1 | 2.21 | 6.1 |
+| Apple's Mac OS 9.2.2 | **8.8** | **2.27** | 8.6.1 (9.2.1), then 8.7 (the 9.2.2 update) |
 
 So Apple's own 9.2.2 needs a 2.27 kernel, not 2.28: 10.2.1 (2.28) came with later machines' CDs, and is the file
 MacOS9Lives and Blue use.
@@ -957,11 +1024,10 @@ MacOS9Lives and Blue use.
 volume's blessed System Folder (the file of type `tbxi`) instead of being supplied by the user, as a New World Mac's
 firmware and Blue do. ROM and System then always match, and no ROM enters the repository: it is read from the user's
 disk like the rest of their System.
-- **Not every System has one.** The installer is expected to put the file only on New World Macs, so a System installed
-  on an Old World Mac, or under SheepShaver with the TNT file, would lack it (to check on our images). The install CD
-  has it, in its own System Folder, which is where the probe's 6.1 came from.
-- **8.1 is uncertain**: the first iMac shipped with its own 8.1; whether the retail 8.1 CD carries the file is not
-  checked. 8.5 and 8.6 probably do.
+- **Not every System has one.** The installer puts the file only on New World Macs: under the route's identities the
+  installers of 8.5 to 9.2.2 put it (2026-12-06), while an 8.6 install under the 9500 identity left none
+  (2026-12-03). The install CD has it, in its own System Folder, which is where the probe's 6.1 came from.
+- **8.1 has none**: the first iMac shipped with its own 8.1, and the French retail 8.1 CD carries no file (2026-12-05).
 - Version 1 files (1.x, 8.1 to 8.6) start on today's engine; version 2 files need the probe's route.
 
 **For Okapia.** The 68k side already chooses its ROM by System (SE, Mac II or Quadra). The PowerPC side would take the
@@ -1078,10 +1144,13 @@ None is decided for the engine. The probe follows the second, the user's method 
 - Who installs trap `$AA6B` on an Old World Mac before MPLibrary is prepared.
 - Why kpx crashes when the emulator runs in place at ROM `+0x360000` rather than from the copy (a corrupt decoded-block
   entry): a kpx bug, reproduced in the probe's document.
-- Whether a later version 2 file (6.1, 8.8, 10.2.1) starts 9.0, which starts on 3.0 and 3.7 (2.11, 2.13); and a 9.0.4 System at all: none has been run.
-- Which installed Systems carry the "Mac OS ROM" file, and whether the retail 8.1 CD does.
-- Which trap is unimplemented when 9.1 starts on a newer ROM file (6.7.1 and later); it matters only for pairs a real
-  Mac never meets.
+- A 9.0.4 System: none has been run.
+- Which trap is unimplemented when 9.1 or 9.0 starts on a newer ROM file (6.7.1 and later); it matters only for pairs
+  a real Mac never meets.
+- Why kernel 2.05 (files 1.7.1 and 1.8.1) starts no System, and why 8.6 stops on every version 2 file.
+- Why the 9.2.2 CD stops at a Segment Loader error on files 6.1 to 8.7 when the same System, installed, starts on them.
+- Whether to replay the Open Firmware boot script's checks (`<COMPATIBLE>`, and the Adler-32 from 6.1 on), which the
+  route skips: a real Mac refuses a file not made for it before Mac OS starts.
 - Why 9.2.2 stops when it opens the screen in the mode it saved in PRAM.
 - Where SheepShaver's patch sites sit in the 8.6 and 9.0 generation's files (2.5.1, 3.8), measured against volumes of
   that generation.
