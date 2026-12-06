@@ -793,45 +793,32 @@ at each start. Root cause not chased.
 
 ## The ROM and System matrix, the retail installers (probe, 2026-12-05 to 06)
 
-The question before merging: does the route meet a System with a ROM file it was never tried on, and fail? 46 files
-(the 44 of MacROMan's New World set, a damaged 1.2.1, the TNT file) against 12 volumes: 552 headless runs of the
-system9 build, JIT on, 100 s each. `PROBE_LIVE_ROM` puts each file through the code a volume's own file goes through
-(hash, kernel search, graft). The verdict comes from the log (route, Finder, Ticks a second) and from the screen read
-by OCR. The 34 failures among the pairs the user's table expects were run again on the interpreter: the same verdict
-each time, so the translator plays no part. Data, screenshots and scripts: `compat-assets/probes-os9/runs/matrix-2026-12-05/`.
+The question before merging: does the route meet a System with a ROM file it was never tried on, and fail? A ROM file
+goes with its System (the user's reading): each installer puts its CD's file, and from the next major version on, that
+version's file replaces the one a machine shipped with. A file without its System tests the interface between them,
+not a Mac anyone met. So the answer is the installers' table below; the matrix behind it (46 files, the 44 of
+MacROMan's New World set, a damaged 1.2.1 and the TNT file, against 12 volumes: 552 headless runs, JIT on, each file
+forced through the volume's own path with `PROBE_LIVE_ROM`) leaves three conclusions. Cell by cell, with screenshots
+and scripts: `compat-assets/probes-os9/runs/matrix-2026-12-05/`.
 
-| ROM files | 8.1 CD, disk | 8.5 CD, disk | 8.6 CD, disk | 9.0 CD (3.0), disk (3.7) | 9.1 CD, disk | 9.2.2 CD (8.8) | 9.2.2 disk (8.7) |
-|---|---|---|---|---|---|---|---|
-| TNT, 1.1 | Finder | Finder | Finder | Finder | refused | refused | refused |
-| 1.1.2, 1.1.5 | Finder | Finder | Finder | Finder | refused | refused | refused |
-| 1.2 to 1.6 | hang | Finder | Finder | Finder | refused | refused | refused |
-| 1.7.1, 1.8.1 (kernel 2.05) | hang | hang | **hang** | hang | hang | hang | hang |
-| 2.3.1 to 3.1.1 (2.11) | hang | refused | **hang**; 2.3.1 disk: illegal instruction | Finder | refused | refused | refused |
-| 3.5 to 5.5.1 (2.13 to 2.16) | hang | refused | system error, or stops at "Welcome" | Finder | refused | refused | refused |
-| 6.1 (2.21) | hang | refused | hang, system error | unimplemented trap, system error | Finder | Segment Loader | Finder |
-| 6.7.1 to 8.4 | system error | refused | unimplemented trap | unimplemented trap | **unimplemented trap** | **Segment Loader** | Finder |
-| 8.6.1, 8.7 (2.27) | system error | refused | unimplemented trap | unimplemented trap | unimplemented trap | **Segment Loader** | Finder |
-| 8.8 to 10.2.1 (2.27, 2.28) | system error | refused | unimplemented trap | unimplemented trap | unimplemented trap | Finder | Finder |
-| damaged 1.2.1 | not loaded: "Unsupported ROM type", exit 3 | | | | | | |
-
-"Refused" is Mac OS's own answer, as on a real Mac: "This startup disk will not work on this Macintosh model. Use the
-latest Installer to update this disk for this model." Bold: pairs in the user's table that fail.
-
-- **Every volume on its own file reaches the Finder**, and so does every disk a retail installer makes (below).
-- **The ROM file goes with its System** (the user's reading): a file without its System tests the interface between
-  them, not a Mac anyone met. Each installer puts its CD's file, and from the next major version on, that version's
-  file replaces the one a machine shipped with. Under that rule, of the bold failures only 9.1 on 6.7.1 to 7.9.1
-  matches Macs sold with 9.1, and those came with their own restore CDs, not the retail 9.1.
-- **What Okapia, not Mac OS, gets wrong:**
+- **Every volume starts on its own file**, and every disk a retail installer makes starts on the file it was given.
+- **Mac OS refuses most foreign pairs itself**, as on a real Mac: "This startup disk will not work on this Macintosh
+  model. Use the latest Installer to update this disk for this model." 8.5 refuses every version 2 file, 9.1 and 9.2.2
+  every version 1 file and every file older than their own generation. A damaged file is not loaded ("Unsupported ROM
+  type").
+- **Where Okapia, not Mac OS, fails**, all on pairs no installer makes; the 34 such failures among the pairs the user
+  listed give the same verdict on the interpreter, so the translator plays no part:
   - **Kernel 2.05 (files 1.7.1 and 1.8.1) starts no System**: Ticks stay 0, with accesses outside the RAM at
     `0x3D3D3D4F`. The oldest kernel the route had met was 2.11.
-  - **8.6 on any version 2 file** hangs or stops: 8.6 does not refuse them, as 8.5 does.
-  - **9.1, and 9.0, on 6.7.1 and later**: "unimplemented trap" after "Welcome to Mac OS". The trap is not identified.
-    The five traps the route stubs (`a058`, `a059`, `a05a`, `a093`, `a09f`) are the same on 6.1, so they are not it.
-  - **The 9.2.2 CD on 6.1 to 8.7**: a Segment Loader error after four extension icons, while the 9.2.2 disk, the same
-    System installed, starts on all of them.
-- **The patch sites outside the New World windows are not the cause.** `init-resources` is refused on the pairs
-  that work as much as on those that fail.
+  - **8.6 on any version 2 file** hangs or stops instead of refusing it.
+  - **9.1, and 9.0, on 6.7.1 and later**: "unimplemented trap" after "Welcome to Mac OS". Not the five traps the route
+    stubs, which are the same on 6.1. Only 9.1 on 6.7.1 to 7.9.1 matches Macs sold with 9.1, and those came with their
+    own restore CDs, not the retail one.
+  - **The 9.2.2 CD on 6.1 to 8.7**: a Segment Loader error, while the same System installed starts on 6.1 to 10.2.1.
+
+  A user meets these only when a volume has no file and `romppc` names a version 2 one. Replaying the Open Firmware
+  boot script's checks would turn them into the refusal a real Mac gives ([open questions](#open-questions)). The
+  patch sites outside the New World windows are not the cause: `init-resources` is refused on working pairs too.
 
 **The retail installers, end to end.** Each CD was started with a blank 1 GB HFS volume (`hfs_format`). The installer
 was driven by scripted clicks and Return keys (`--mac-at`, `--mac-button`, `--keys`, the screen checked by OCR at each
