@@ -539,6 +539,42 @@ Against the M4 of 2026-11-27 (269 s and 414 s) these are another host and anothe
 with nothing but runs on this M3 with this binary. The checks of the first full run of the fixed interpreter (the
 M4's binary, `63dec63c…`) equal those of the run before the fixes, all 96.
 
+### OkapiaBench 2 on the PowerPC Systems 8.1 to 9.2.2, the M3 (2026-12-06)
+
+Does the System change the PowerPC engine's speed? Desktop Okapia of branch `system9` headless on the Apple M3, the
+translator on (`jitppc true`), 256 MB, 1280×800 at 16 bits (9.2.2 restores 32 from its PRAM), each System on the ROM
+file it starts on; 8.1 to 8.6 on SheepShaver's route, 9.0 to 9.2.2 on the NanoKernel 2 route. Freshly installed retail
+disks (8.1: the workspace's volume), each warmed by one run that ended in Shut Down, so that no run starts with Disk
+First Aid. OkapiaBench built with `-DSHUTDOWN` (sha256 `ed5ceac2…`), three runs per System, each on a fresh clone;
+time of each test as the mean of three, each family as the geometric mean of its tests' ratios to 8.6 (above 1 is
+slower). Median spread between runs 1.5 to 2.5 %.
+
+| Family | 8.1 | 8.5 | 8.6 | 9.0 | 9.1 | 9.2.2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Processor (`cpu_`) | 1.07 | 1.02 | 1.00 | 1.03 | 1.01 | 1.01 |
+| Toolbox (`tb_`) | 1.32 | 0.90 | 1.00 | 0.97 | 1.36 | 1.47 |
+| QuickDraw (`qd_`) | 1.41 | 0.83 | 1.00 | 1.09 | 1.15 | 1.55 |
+| Color QuickDraw (`cqd_`) | 1.91 | 1.07 | 1.00 | 0.98 | 1.12 | 1.05 |
+| Double (`fp_`) | 1.01 | 1.06 | 1.00 | 1.04 | 1.04 | 1.02 |
+| Real work (`app_`) | 1.00 | 1.03 | 1.00 | 1.02 | 1.04 | 1.01 |
+| Embench | 1.01 | 0.99 | 1.00 | 1.00 | 0.98 | 1.01 |
+| CoreMark, iterations/s | 19,117 | 19,316 | 19,258 | 19,173 | 19,579 | 19,305 |
+
+**Readings.**
+- **The processor does not care which System runs**: the processor, double, real-work and Embench families within
+  7 % of 8.6, CoreMark within 2 %. What moves is the System's own code.
+- **Text is the big difference**: `qd_text` takes 0.37 s on 8.1, 0.64 s on 8.5, 3.8 s on 8.6, 7.6 s on 9.0, 6.0 s on
+  9.1, 6.8 s on 9.2.2. Font smoothing (Appearance) is the likely cause, not checked.
+- **9.1 and 9.2.2 pay in the Toolbox**: `tb_traps` 2.1 s against 0.7 s on 8.x, `tb_memory` 0.48 s against 0.16 s.
+- **8.1 is the slowest drawer** (Color QuickDraw 1.91), 8.5 the fastest (QuickDraw 0.83).
+
+**The FPU checks were wrong on 9.0 to 9.2.2**, and only there: `fp_matrix`, `fp_whet`, `fp_fft` and `app_raytrace`
+gave a different check from one run to the next, interpreted or translated, while 8.1 to 8.6 gave the same ones.
+The NanoKernel 2 route never raised FP-unavailable, on which the kernel's lazy FPU switch depends ([PowerPC
+engine](../topics/engine-powerpc.md#pitfalls)). With patch 0034's fix, one run each of 8.6, 9.0, 9.1 and 9.2.2: all
+47 checks of the `cpu_`, `fp_`, `emb_` and `app_` tests equal 8.6's, and every family is within 8 % of the times
+above, most within 3 % (they stand).
+
 ## Status
 
 - [x] First QEMU baseline (2026-08-27)
