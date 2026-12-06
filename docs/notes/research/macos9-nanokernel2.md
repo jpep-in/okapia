@@ -228,7 +228,8 @@ but on the first library, **DebugLib, whose init fails with `cfragInitFunctionEr
     `rom ` parcel. Solved by the next section: Apple's own Trampoline prepares them.
 
 **Not done:** video (the screen is a RAM buffer, screenshots are black); translations other than identity (MP areas
-mapped onto free pages); FP and AltiVec unavailable exceptions; run-to-run timing moves the failure point.
+mapped onto free pages); FP and AltiVec unavailable exceptions (FP-unavailable since 2026-12-06, see
+[pitfalls](#pitfalls)); run-to-run timing moves the failure point.
 
 ## Apple's Trampoline behind a fake Open Firmware (probe, 2026-12-01)
 
@@ -1116,6 +1117,13 @@ None is decided for the engine. The probe follows the second, the user's method 
   an extension changed an unrelated low-memory byte.
 - **NanoKernel 1 hid SheepShaver bugs.** The fake SCSI Manager's result and the null video TVECT were latent because no
   code on the usual ROMs took those paths. ROM 6.1's parcels and a driver that never opens take them.
+- **A kernel that switches the FPU lazily needs FP-unavailable.** NanoKernel 2 saves a task's FPRs at a switch only
+  if its MSR[FP] is set (`NKScheduler.s`, `Save_f0_f31`), clears the bit, and restores them in `IntFPUnavail`
+  (`NKInit.s`, vector 0x800). kpx never raised it, so tasks shared FPRs: OkapiaBench's FPU checks changed from run to
+  run on 9.0 to 9.2.2 and not on 8.x, a fault that boots, runs and only shows in results. Fixed in 0034
+  (2026-12-06; [PowerPC engine](../../topics/engine-powerpc.md#pitfalls)). The Trampoline then hung in a loop of 0x800
+  exceptions: it uses the FPU without setting MSR[FP], because Open Firmware starts a client with it set, which the
+  fake one now does.
 
 ## Open questions
 

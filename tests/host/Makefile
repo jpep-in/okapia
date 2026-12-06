@@ -334,7 +334,10 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # holds it to the plain loop on every vector and to testppc's two digests.
 # vectors/altivec.txt (0045) must also give every expected answer, in each build:
 # AltiVec forms whose destination is a source, once wrong in all of them alike,
-# which a comparison between builds cannot see.
+# which a comparison between builds cannot see. On the NanoKernel 2 route (0034,
+# its port side stubbed in probe_stubs.cpp), an FPU instruction met with MSR[FP]
+# clear must raise FP-unavailable mid-block, in each build: Mac OS 9's lazy FPU
+# switch depends on it.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test
 PPC_INT_DIGEST := a9d5c9fb92f6f474
 PPC_FP_DIGEST := 1ad8afdacf860dab
@@ -356,6 +359,9 @@ check-ppc:
 	ppc-jit-test/testppc --spcflags-race 1000000
 	@for b in testppc testppc-nocache testppc-jit; do \
 	   [ -x ppc-jit-test/$$b ] || continue; ppc-jit-test/$$b --restart-rounding 2>/dev/null || exit 1; done
+	@for b in testppc testppc-nocache testppc-jit; do \
+	   [ -x ppc-jit-test/$$b ] || continue; o=$$(ppc-jit-test/$$b --fp-unavailable 2>/dev/null); r=$$?; \
+	   echo "$$o" | grep FP-UNAVAILABLE | sed "s/^/check-ppc: $$b: /"; [ $$r = 0 ] || exit 1; done
 
 .PHONY: check-ppc
 

@@ -385,6 +385,18 @@ setting from `SPVolCtl` — see [Input](input.md).
   route (8.x, any ROM file) plays through its sound component, not this chip, and needs neither. `PROBE_SND_TRACE=<n>`
   prints the DMA's timeline. 9.0's ROM loads its PIH level table through `r5`, not `r25`: a Heathrow graft that
   matched only `r25` booted 9.0 to the Finder with no sound after the chime.
+- **kpx never raised FP-unavailable, and NanoKernel 2 switches the FPU lazily.** At a task switch the kernel saves the
+  outgoing task's FPRs only if its MSR[FP] is set, clears the bit, and restores the incoming task's FPRs in its 0x800
+  handler, at that task's first FPU instruction. Without the exception a task computed with another task's FPRs:
+  OkapiaBench's `fp_matrix`, `fp_whet`, `fp_fft` and `app_raytrace` gave a different check from run to run on 9.0 to
+  9.2.2, interpreted or translated, and stable ones on 8.x (SheepShaver's route has no such kernel). Research patch
+  0034 raises it (2026-12-06): the interpreter runs a decoded block that holds an FPU instruction by single steps
+  while MSR[FP] is clear; the translator ends a block before its first FPU instruction, so that one opens a block and
+  is tested at its entry. Two wrong forms cost dearly: testing a whole translated block slowed everything tenfold
+  (its FPU code past a branch never ran, so MSR[FP] never came on), and a split before every FPU instruction rather
+  than the first made the FPU tests three times slower. Apple's Trampoline uses the FPU without setting MSR[FP]: Open
+  Firmware starts a client with it set, and the probe's fake one must too. `make -C tests/host check-ppc` holds the
+  exception to each build (`testppc --fp-unavailable`).
 
 ## Development notes
 
