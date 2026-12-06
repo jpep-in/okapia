@@ -13,11 +13,17 @@
 
 ## Verdict
 
-- **One PowerPC → AArch64 JIT exists for SheepShaver, and it does not pay**: `macemu-jit`'s. Its only figure is
-  1.889× *slower* than the interpreter, on a loop of five integer instructions and a `bdnz` run outside Mac OS
-  ([result of 2026-08-02](https://github.com/rcarmo/macemu-jit/blob/master/SheepShaver/docs/AARCH64_JIT_BENCHMARK_RESULT_20260802.md)).
-  That is its ordinary speed, not an instrumented mode: the back edge returns to C and the register cache is off in
-  a block that holds a `bc`. It boots the Old World desktop and was never timed on work inside the guest.
+- **Two PowerPC → AArch64 JITs exist for SheepShaver.** This survey found one, and missed the second until
+  2026-12-06:
+  - **`macemu-jit`'s does not pay.** Its only figure is 1.889× *slower* than the interpreter, on a loop of five
+    integer instructions and a `bdnz` run outside Mac OS
+    ([result of 2026-08-02](https://github.com/rcarmo/macemu-jit/blob/master/SheepShaver/docs/AARCH64_JIT_BENCHMARK_RESULT_20260802.md)).
+    That is its ordinary speed, not an instrumented mode: the back edge returns to C and the register cache is off
+    in a block that holds a `bc`. It boots the Old World desktop and was never timed on work inside the guest.
+  - **PocketShaver's pays, on macOS.** It is an AArch64 target for kpx's own dyngen frame, since 2026-07-03, built
+    for Mac Catalyst only ([PocketShaver's translator](#pocketshavers-translator-read-2026-12-06)). ShapeShiftShaver
+    measures it 1.4× (FP) to 4.8× (`BlockMoveData`) faster than its interpreter. It does not change the plan below: its gain comes from chaining and
+    inline memory, and its register model is the one our own profile measured as the cost.
 - **No other one can be grafted**: the PowerPC → AArch64 translators in production serve game consoles (Dolphin's
   for the GameCube and Wii) or a whole machine (QEMU's TCG); they are to be read, not taken.
 - **Route A is read, not built.** `macemu-jit`'s translator uses a guest address as a host address
@@ -65,6 +71,7 @@
 |---|---|---|---|
 | `kpx_cpu` (kanjitalk755 SheepShaver) | PowerPC → host, through dyngen | GPL-2.0-or-later | dyngen for PowerPC, x86 and MIPS hosts only (`SS/Unix/configure.ac:1595-1618`, [PowerPC engine](../../topics/engine-powerpc.md)). Its `PPC_ENABLE_JIT` frame is typed for dyngen (below); `ppc-translate.cpp` (1,618 lines) is a checklist of forms and of a block's shape |
 | [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit) | PowerPC → AArch64, direct emission (`SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/`, 4,637 lines, `ppc-jit.cpp` 4,215 of them) | the tree's `SheepShaver/COPYING` is GPLv2; the JIT files carry no notice (`ppc-jit.cpp:1-8`) | hooked into the decode-cache loop with a cache of its own, not into kpx's JIT frame; guest addresses used as host addresses (`ppc-jit.cpp:49-50`); forward chaining on by default (`:136-143`), backward branches back to C (`:966-970`); register cache refused in any block with a `bc` (`:3909`); `fmul`, the `fmadd` family and single-precision arithmetic declined (`:3466-3479`, `:3525-3566`); boots the Old World desktop; 303 equivalence cases; one timing, 1.889× slower than the interpreter. Last SheepShaver commit seen: 2026-08-03 |
+| [`carbjo/PocketShaver`](https://github.com/carbjo/PocketShaver) | PowerPC → AArch64, an AArch64 target for kpx's dyngen frame (`SheepShaver/src/kpx_cpu/src/cpu/jit/arm64/`, 1,674 lines; the op bodies written by `gen-arm64-ops.py`, 816 of them) | GPL-2.0-or-later in each new file's header (`dyngen-target-exec.h`, `test-jit-lockstep.cpp:10-13`) | read at `b2482f2` (2026-12-02), [below](#pocketshavers-translator-read-2026-12-06). Mac Catalyst only. ShapeShiftShaver 0.1.9 took it, with exact FP and AltiVec float routines in place of its helpers |
 | Dolphin `JitArm64` | Gekko/Broadway (GameCube, Wii) → AArch64 | GPL-2.0-or-later (`COPYING`, `Jit.cpp:2`) | in production for the GameCube and Wii, with fastmem through host faults ([issue 13444](https://bugs.dolphin-emu.org/issues/13444)); tied to its console's processor and memory model. A source of design, not of code: read in Phase 1 |
 | Emu68 (`src/PPC_*.cpp`) | PowerPC → AArch64, bare metal on a Pi (8,256 lines, last changed 2026-11-10) | MPL-2.0 (`LICENSE`) | the same author's design as its 68k translator, on a PowerPC guest: `LRUCache`, `ReturnStack`, pinned `GPR`/`FPR` (`PPC_Translator.cpp:10-16`). The closest in host and constraints; read in Phase 1 |
 | PearPC (`src/cpu/cpu_jitc_aarch64/`) | PowerPC → AArch64 (18,700 lines, 2026-07), beside its x86 ones | GPL-2.0 only for the AArch64 translator (`jitc.h:8-10`), so ideas and never code; GPL-2.0-or-later elsewhere | a translator built for Mac OS workloads, with a flag liveness analysis (`ppc_liveness.h`); read in Phase 1 |
@@ -74,6 +81,70 @@
 | MAME's PowerPC recompiler | 6xx through its UML → backends | — | MAME has an ARM64 backend (`drcbearm64.cpp`); whether its PowerPC cores use it in production was not established |
 | RPCS3's PPU recompiler | the PS3's PowerPC, through LLVM | not checked | on arm64 since 2024 ([blog](https://rpcs3.net/blog/?p=2011)); another PowerPC (the Cell's), and LLVM |
 | Cemu's recompiler | Espresso (Wii U) | not checked | x86-64; an AArch64 backend was envisaged in 2023 ([PR 641](https://www.github.com/cemu-project/Cemu/pull/641)), none found |
+
+### PocketShaver's translator (read 2026-12-06)
+
+- **Source**: `carbjo/PocketShaver` at `b2482f2`, under `SheepShaver/src/kpx_cpu/`. Below, `gen` is
+  `src/cpu/jit/arm64/gen-arm64-ops.py` and `tr` is `src/cpu/ppc/ppc-translate.cpp`.
+- **Shape**: route A, kept whole. It uses kpx's `PPC_ENABLE_JIT` frame, dyngen's op vocabulary (`gen_op_*`) and
+  dyngen's translator. Each op body is an AArch64 emitter, where dyngen would cut it out of compiled code:
+  - `gen` reads the x86-64 declarations (`SS/Unix/dyngen_precompiled`) and writes one header per op set.
+  - An op with no AArch64 body traps at translate time (`kpx_jit_unimplemented_op`).
+  - A default-deny mnemonic whitelist keeps the translator from reaching such an op (`tr:174-237`, `:320`). Every
+    other form is the generic call to the interpreter.
+- **Registers**: `x19` holds the CPU, `x20`–`x22` dyngen's T0–T2, `x23` the guest base, `x24` the vector
+  destination (`dyngen-target-exec.h:38-48`, `gen:75-99`).
+
+| | PocketShaver | Okapia (`0027`) |
+|---|---|---|
+| GPRs | in the CPU structure: every op loads its operands into T0–T2 and stores its result (`gen:117-155`) | 16 pinned (the System profile), the rest from the file |
+| CR | made at every compare: two `csel`, the XER.SO byte, an `orr`, then stored (`gen:285-303`) | the host's flags, one lazy field |
+| Memory | `EA >> 19 >= 0xbff` goes to the helper, else `[x23, EA, UXTW]` and `rev` (`gen:400-416`) | the same base-register access since 2026-11-30, its check run beside it ([below](#where-the-time-goes-after-phase-4-2026-11-29), item 3) |
+| FP arithmetic | a C helper per operation, the interpreter's `execute_fp_arith` with FPRF (`gen:541-569`) | host instructions under the FPCR, FPRF lazy, NaN and infinite results through the handler |
+| `stfs` | always the helper: out of range it denormalises, which `FCVT` does not (`gen:599-601`) | inline: the bits outside exponents 874–896, `FCVT` inside |
+| AltiVec | NEON for element-wise arithmetic, compares, `vsel`, `vperm`, splats, `lvx`/`stvx` (`gen:604-704`) | the interpreter's handlers |
+| Chaining | direct, across pages; invalidation unchains a target's incoming links (`tr:63-75`) | direct |
+| Constant jumps | followed into the block, at most 128 per block (`tr:45-49`) | not followed, so that a block stays one range and invalidation stays exact |
+| SheepShaver opcodes | the block goes on after an `EMUL_OP` or `EXEC_NATIVE` that resumes at pc+4, behind a guard on pc and spcflags; at most 32 per block (`tr:77-91`) | the block ends |
+| Range flush | the whole active list, every time (`block-cache.hpp:125-137`) | `0021`: the bucket walk from the longest block back, the list only when it would alias |
+| Verification | interpreter and JIT in lockstep on synthetic programs (`src/test/test-jit-lockstep.cpp`, 1,537 lines) | jit-test vectors, streams and mutants |
+| Executable memory | `pthread_jit_write_with_callback_np` and a writable shadow (`jit-cache.cpp:81`) | Circle: PXN cleared on one arena |
+
+**Measured by others, not by us.**
+- **PocketShaver's README** gives MacBench 5.0 Processor and Floating-Point scores past 6× a G3/300 on Mac
+  Catalyst, with no interpreter figure beside them.
+- **ShapeShiftShaver** times the same backend on an M4 against a real G4, as time ratios (lower is faster), its 0.1.8
+  interpreter against its 0.1.9 JIT (`docs/roadmap.txt`):
+
+  | | Integer | FPU | Memory | `BlockMoveData` |
+  |---|---|---|---|---|
+  | Interpreter | 1.42 | 0.69 | 1.77 | 3.71 |
+  | JIT | 0.64 | 0.48 | 0.56 | 0.77 |
+
+  The FPU column uses its own exact FP routines, not PocketShaver's helpers.
+- Neither figure compares with OkapiaBench.
+
+**Where its cost is.**
+- **Its register model is our profile's cost.** GPRs in memory and a CR made at every compare fall in the first two
+  rows of the profile after Phase 4, on 7.6.1: the register file other than GPRs at 38 % (the XER.SO load for the CR
+  field 17 % of it alone), the unpinned GPRs at 17 %. Its speed comes from chaining and the inline memory path.
+- **Its range flush walks every block.** ShapeShiftShaver measured that walk at up to 65 % of the time in flush storms
+  on the M4 (0.1.10), and then kept each block within two pages.
+- **A chaining bug.** ShapeShiftShaver also found a conditional branch in a page's last word chained to the next
+  page's code after only that page was rewritten (`test_smc` case 5; SheepShaver's own bug too; fixed in 0.1.12).
+
+**Worth taking (ideas; its code is GPL-2.0-or-later and could be taken too):**
+1. **Blocks that go on through a SheepShaver opcode** resuming at pc+4, behind a guard on pc and spcflags. Measure
+   first how many of our block ends are SheepShaver opcodes.
+2. **AltiVec on NEON**: `powerpc_vr.w[i]` holds guest word i in host order, so element-wise ops need no shuffle; byte
+   and halfword element numbers map with `^3` and `^1`. The float estimates and Java-mode denormals stay exact
+   routines, as ShapeShiftShaver keeps them.
+3. **Cases to replay on ours**: ShapeShiftShaver's `test_smc` (case 5), and ShapeShift Probe's FP and AltiVec cases
+   with a real G4's answers (`tools/probe/results/` in `alollini/ShapeShiftShaver`).
+
+**Not worth taking**: the dyngen frame itself, for the reasons in the verdict (typed for dyngen, a block cache that
+allocates, a loop with no seam). PocketShaver has none of our three constraints: it runs on a desktop thread with a
+heap.
 
 ## What `kpx_cpu` provides
 
