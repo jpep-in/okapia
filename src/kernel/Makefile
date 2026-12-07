@@ -637,8 +637,11 @@ $(SHARED_OBJ):
 # (okapia_menu.cpp) in both engines' windows, and whether the PowerPC engine
 # does, which the log's build line names (hal_circle.cpp). Stated here rather
 # than read from ENGINE_DEFINES, which the shared half only sees by accident.
+# OKAPIA_TICK_MISS_TEST=N writes every Nth fine-tick deadline in the past: the
+# test of its re-arming (hal_circle.cpp, FineTimerArm). okapia-clean first.
 SHARED_DEFINES = $(if $(filter 1,$(OKAPIA_JIT_ARM64)),-DOKAPIA_TRANSLATOR=1) \
-                 $(if $(filter 1,$(OKAPIA_JIT_PPC)),-DOKAPIA_TRANSLATOR_PPC=1)
+                 $(if $(filter 1,$(OKAPIA_JIT_PPC)),-DOKAPIA_TRANSLATOR_PPC=1) \
+                 $(if $(OKAPIA_TICK_MISS_TEST),-DOKAPIA_TICK_MISS_TEST=$(OKAPIA_TICK_MISS_TEST))
 
 $(SHARED_OBJ)/%.o: %.cpp | $(SHARED_OBJ) $(STR_IDS)
 	@printf '  CC    %s (shared)\n' "$(notdir $<)"

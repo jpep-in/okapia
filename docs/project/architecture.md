@@ -165,6 +165,13 @@ Time Manager, cursor blink and application delays all rest on it.
   `RASPPI > 4`. Verified on the Pi 4: `Tick armed: system timer, microsecond deadline`.
 - **A late tick is dropped, never repaid.** Circle re-arms its comparator by one period whatever the latency
   (`timer.cpp:577`); a catch-up of our own turned one delay into sixteen ticks at 0 ms and a 140 ms hole.
+- **Every re-arm of the fine timer is checked** (`FineTimerArm`, `hal_circle.cpp`). The system timer matches on
+  equality (`CLO == C1`), and `CUserTimer::Start` writes `C1 = CLO + delay` (`usertimer.cpp:91`): a write later than
+  the delay puts the deadline behind the counter, and the next match is 2^32 µs away, 71 minutes without a tick.
+  After each `Start`, a deadline at or behind `CLO` with no match latched in `CS` is armed again, counted, and said
+  by the seam (`Fine timer: N deadlines already past when written`). Seen under QEMU with the PowerPC translator:
+  the Mac stopped at "Starting Up", waiting on `Ticks`. `OKAPIA_TICK_MISS_TEST=N` (kernel Makefile) writes every
+  Nth deadline in the past: without the check `Ticks` freezes at the first one; with it 8.6 and 9.1 reach the Finder.
 - **Anything that blocks belongs to the engine's own seam, never to the tick.** The tick runs at IRQ level,
   where waiting on the SD card is forbidden. The seams run between two guest instructions on the emulation
   thread:

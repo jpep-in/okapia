@@ -480,11 +480,24 @@ void BoardLogFlush (void)
     }
 }
 
+// The fine timer's deadlines that had already passed when they were written,
+// and were armed again (FineTimerArm, below): counted in the interrupt, said here
+static volatile unsigned s_nFineMissed;
+
 /*
  *  What the ARM is actually running at. See hal_circle.h.
  */
 void BoardWatchClock (bool bReport)
 {
+    static unsigned s_nFineMissedSaid;
+    const unsigned nFineMissed = s_nFineMissed;
+    if (nFineMissed != s_nFineMissedSaid)
+    {
+        s_nFineMissedSaid = nFineMissed;
+        CLogger::Get ()->Write (FROM, LogWarning, "Fine timer: %u deadlines already past when written, "
+                                "armed again", nFineMissed);
+    }
+
     CBcmPropertyTags Tags;
     TPropertyTagSimple Throttled;
     // 0xFFFF also clears the "has occurred" bits, so bits 16 to 19 mean "since
@@ -541,6 +554,8 @@ void BoardWatchClock (bool bReport)
 #include <circle/usertimer.h>
 #include <circle/interrupt.h>
 #include <circle/timer.h>
+#include <circle/bcm2835.h>
+#include <circle/memio.h>
 
 static CUserTimer          *s_pFineTimer;
 static TBoardTickHandler   *s_pTickHandler;
@@ -551,6 +566,50 @@ static unsigned             s_nNextDue;
 // less, and a deadline already past has to become a fresh one rather than a
 // storm of immediate interrupts.
 static const unsigned MIN_DELAY_USEC = 200;
+
+/*
+ *  The compare register matches on equality, not "at or after"
+ *
+ *  CUserTimer::Start writes C1 = CLO + delay (usertimer.cpp:91), and the system
+ *  timer raises its line only when CLO becomes equal to C1. If more than the
+ *  delay goes by between Start's read of CLO and its write of C1, the deadline
+ *  is already behind the counter and the next match is 2^32 us away: 71
+ *  minutes without a Mac tick. The Macintosh then waits on Ticks forever while
+ *  everything driven by the engine's own loop carries on. Seen under QEMU with
+ *  the PowerPC translator (QEMU pauses its virtual CPU while it retranslates
+ *  code the guest writes): the tick and the video lines stopped at 77 s, the
+ *  seam's went on for 23 minutes. On a board only a long FIQ inside this
+ *  handler could do it; nothing makes that impossible.
+ *
+ *  So every Start is checked. CLO is read before CS: a deadline at or behind
+ *  that CLO either matched, and M1 is latched (the interrupt is pending), or
+ *  was missed, and is armed again from now.
+ */
+static void FineTimerArm (CUserTimer *pTimer, unsigned nDelay)
+{
+    pTimer->Start (nDelay);
+#ifdef OKAPIA_TICK_MISS_TEST
+    // The test of the paragraph above (OKAPIA_TICK_MISS_TEST=N, a build for
+    // the purpose): every Nth deadline written in the past, as a late write does
+    static unsigned s_nArms;
+    if (++s_nArms % (OKAPIA_TICK_MISS_TEST) == 0)
+    {
+        write32 (ARM_SYSTIMER_C1, read32 (ARM_SYSTIMER_CLO) - 1);
+    }
+#endif
+    for (unsigned i = 0; i < 4; i++)
+    {
+        const u32 nClo = read32 (ARM_SYSTIMER_CLO);
+        const u32 nCs  = read32 (ARM_SYSTIMER_CS);
+        const u32 nC1  = read32 (ARM_SYSTIMER_C1);
+        if ((int) (nC1 - nClo) > 0 || (nCs & (1 << 1)) != 0)
+        {
+            return;
+        }
+        s_nFineMissed++;
+        pTimer->Start (MIN_DELAY_USEC);
+    }
+}
 
 static void FineTickHandler (CUserTimer *pTimer, void *pParam)
 {
@@ -568,7 +627,7 @@ static void FineTickHandler (CUserTimer *pTimer, void *pParam)
         s_nNextDue = nNow + s_nPeriodUsec;
         nDelay = (int) s_nPeriodUsec;
     }
-    pTimer->Start ((unsigned) nDelay);
+    FineTimerArm (pTimer, (unsigned) nDelay);
 
     TBoardTickHandler *pHandler = s_pTickHandler;
     if (pHandler != 0)
@@ -608,7 +667,7 @@ bool BoardFineTick (unsigned nPeriodUsec, TBoardTickHandler *pHandler)
         return false;
     }
     s_nNextDue = CTimer::GetClockTicks () + nPeriodUsec;
-    s_pFineTimer->Start (nPeriodUsec);
+    FineTimerArm (s_pFineTimer, nPeriodUsec);
     return true;
 }
 
