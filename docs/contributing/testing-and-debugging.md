@@ -231,8 +231,19 @@ The same build reads, each once at start:
 | `OKAPIA_DIAG_FREEZE_DUMP=PREFIX` | The first time Heathrow raises an interrupt the dispatcher has not yet seen: the ROM and RAM in `PREFIX.rom`, `.ram` |
 | `OKAPIA_DIAG_TRACEPC=a,b[:max]` (`_ARM`, `_MINTICKS`, `_MEM`) | Those block starts logged with r3, lr, Ticks and the back chain (patch 0049) |
 | `OKAPIA_DIAG_WD_DUMP=PREFIX` | When the Trampoline stage's 90 s watchdog fires: the hottest back chains, the ROM and RAM in `PREFIX-rom.bin`, `-ram.bin` |
-| `OKAPIA_DIAG_TRAMP_STOP` | Dump the Trampoline's products at its hand-off and stop there |
+| `OKAPIA_DIAG_TRAMP_STOP` | Dump the Trampoline's products (to the stage's `.part`) at its hand-off and stop there |
 | `OKAPIA_DIAG_JIT_XLATE`, `OKAPIA_DIAG_JIT_PCHIST`, `OKAPIA_DIAG_JIT_COLDHIST` | The PowerPC translator: its translations; the hottest guest and 68k PCs every five seconds; cold accesses by megabyte (patch 0053) |
+
+**The Trampoline stage's state check**, in every build, on both hosts. The stage runs in the engine's own process before
+`InitAll` and puts back what it touched (patch 0054); a start after it must meet the state a start from the cache meets.
+`nk2statehash true` in the preferences logs `NK2 state hash at the first instruction: <hash> (parts …)` (serial and
+log) over Mac RAM, the ROM area, SheepShaver's area, the screen, low memory, the kernel bank, the graft, Heathrow, the
+route's registers and the GPRs, then each part's own hash, to say which differs. Time (`$20C`), which the 1 Hz tick
+sets from the host's clock before the first instruction, is left out. On the desktop `OKAPIA_STATE_DUMP=<file>` writes
+those parts whole and stops at that instruction, for `cmp -l`. The test: start a card with no
+`trampoline-cache/products-*` (the stage runs) and stop it at the hash, then the card that start left (the cache): same
+hash, same dump. Stop at the hash: a run that reaches the Finder writes the PRAM back, and the next start meets
+another.
 
 ### GDB and hardware debugging
 

@@ -110,7 +110,7 @@ restart does to it — and log the free heap per round; a number that does not m
 | Sound device | `BoardSoundClaim()` (`board_sound_circle.cpp`) | a sound device deleted while its DMA runs asserts or crashes |
 | Network interface, receive ring, Wi-Fi scheduler and supplicant | `BoardNetStart()` (`board_net_circle.cpp`) | `CScheduler` and `CBcm4343Device` assert on a second instance, and Circle cannot give a device back |
 | The board's clock: its zone, its source, the clock set on the Macintosh, the question to the time server | `clock_circle.cpp` | two copies would be two clocks, and the second would answer the network's frames for the first |
-| Mac RAM block | `MacRamClaim()` (`mac_ram_circle.cpp`) | a second 256 MB block is not there on a 1 GB board |
+| Mac RAM block, cleared at every claim | `MacRamClaim()` (`mac_ram_circle.cpp`) | a second 256 MB block is not there on a 1 GB board; DRAM keeps the last Macintosh across a Restart's board reset |
 | Executable code arena of the translators | `ExecMemArena()` (`execmem_circle.cpp`) | a second 16 MB claim at every engine switch with both translators on |
 | Periodic timer slots | Circle keeps four, with no way to return one | the fifth start asserts |
 

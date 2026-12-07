@@ -61,37 +61,31 @@ extern void TickStop (void);
 extern void InputInit (void);
 
 
-#ifdef OKAPIA_HOSTED
 /*
- *  The NanoKernel 2 route (Mac OS 9.1 to 9.2.2), desktop only: at each start
+ *  The NanoKernel 2 route (Mac OS 9.1 to 9.2.2), on both hosts: at each start
  *  the startup volume's own "Mac OS ROM" file is taken, and Apple's Trampoline
  *  in it runs behind the fake Open Firmware (open_firmware.cpp), as a New World
- *  Mac's firmware would run it. The Trampoline stage is a child process of this
- *  one: it ends by dumping its products and exiting. Its products are cached in
- *  /trampoline-cache on the card, by the ROM file's hash, the boot device, the
- *  Mac RAM size and the tree's version (OKAPIA_TRAMPOLINE_NOCACHE=1 makes them
- *  again). A ROM with a NanoKernel 1 takes SheepShaver's own route, with no
- *  Trampoline.
+ *  Mac's firmware would run it. One path on both hosts: the Trampoline stage
+ *  runs in this process, before InitAll, on a CPU of its own
+ *  (trampoline_stage_here, sheepshaver_glue.cpp): at its jump into the
+ *  NanoKernel it writes its products and returns, and what it touched is put
+ *  back as a start finds it (OKAPIA_STATE_DUMP on the desktop, nk2statehash on
+ *  either host, check that against a start from the cache). Its products are
+ *  cached in /trampoline-cache on the card, by the ROM file's hash, the boot
+ *  device, the Mac RAM size and the tree's version (OKAPIA_TRAMPOLINE_NOCACHE=1
+ *  makes them again on the desktop). A ROM with a NanoKernel 1 takes
+ *  SheepShaver's own route, with no Trampoline.
  *
- *  The parent and the child speak through the environment: OKAPIA_TRAMPOLINE
- *  (the ROM file the child runs the Trampoline of; set only in the child),
- *  OKAPIA_TRAMPOLINE_DUMP, _BOOTDEV, _RAMSIZE and _ROM for the child, and
- *  OKAPIA_TRAMPOLINE_PRODUCTS for the parent's own start.
- *
- *  The Pi has neither posix_spawn nor an environment: none of this is compiled
- *  there, and the Pi starts on romppc.
+ *  This file tells the engine through the environment, which newlib keeps on
+ *  the Pi too: OKAPIA_TRAMPOLINE_ROM names the ROM copy to load,
+ *  OKAPIA_TRAMPOLINE_PRODUCTS the products nk2_setup grafts.
  */
 #include "hfs_volume_okapia.h"
 #include <limits.h>
-#include <spawn.h>
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
-#include <mach-o/dyld.h>
 #include <string.h>
-extern char **environ;
 
 // The data fork of the blessed folder's file of type 'tbxi' (creator 'chrp'), the "Mac OS ROM", whatever its name:
 // HFS, or HFS+ bare or behind its wrapper, every offset read from the volume checked (hfs_volume_okapia.cpp).
@@ -127,17 +121,13 @@ static int HfsVolumeEntry (const char *pHostPath)
 
 static double NowSeconds (void) { struct timeval t; gettimeofday (&t, 0); return t.tv_sec + t.tv_usec / 1e6; }
 
-static char   s_LiveDev[32], s_LiveRom[1280], s_LiveProducts[1280], s_LiveLog[1280], s_LiveRomCard[256];
+static char   s_LiveDev[32], s_LiveRom[1280], s_LiveProducts[1280];
 static double s_LiveT0;
 
 // The startup volume's own ROM file, copied into the cache; what the Trampoline stage needs, remembered for
-// TrampolineStage (OKAPIA_TRAMPOLINE_ROM names the copy for the start that follows)
+// TrampolineStage (OKAPIA_TRAMPOLINE_ROM names the copy for the ROM load that follows)
 static void VolumeRomLoad (void)
 {
-    if (getenv ("OKAPIA_TRAMPOLINE") != 0)
-    {
-        return;     // the Trampoline stage itself: its parent named the ROM
-    }
     // A restart re-executes this process with its environment: the ROM and the products the last startup volume
     // grafted are still named there, and a volume with no ROM file of its own (8.5 installed here) started on them
     // instead of on romppc.
@@ -147,6 +137,7 @@ static void VolumeRomLoad (void)
         unsetenv ("OKAPIA_TRAMPOLINE_PRODUCTS");
         unsetenv ("OKAPIA_TRAMPOLINE_GRAFTED");
     }
+    s_LiveDev[0] = s_LiveRom[0] = s_LiveProducts[0] = '\0';     // nothing from an earlier start in this process
     const double t0 = NowSeconds ();
 
     // The startup volume: OKAPIA_BOOT=cd|disk, else the CD when bootdriver is the CD driver's, else the first disk
@@ -196,7 +187,7 @@ static void VolumeRomLoad (void)
         snprintf (Dev, sizeof Dev, "disk");
     }
 
-    char Dir[1024], RomCard[256], RomHost[1280], Products[1280], Log[1280];
+    char Dir[1024], RomCard[256], RomHost[1280], Products[1280];
     snprintf (Dir, sizeof Dir, "%s", CardPath ("/trampoline-cache"));
     mkdir (Dir, 0755);
     snprintf (RomCard, sizeof RomCard, "/trampoline-cache/rom-%016llx.rom", h);
@@ -215,18 +206,26 @@ static void VolumeRomLoad (void)
     // node, the HTAB and where the Trampoline puts things follow the Mac RAM size: it is in the name too.
     static const unsigned TRAMPOLINE_TREE_VERSION = 3;     // 2: the cpu node at 1 GHz (2026-12-03); 3: /okapia-console
     const unsigned nRamMB = (unsigned) (RAMSize >> 20);   // as allocated
-    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-%um-t%u.bin", Dir, h, DevFile, nRamMB,
-              TRAMPOLINE_TREE_VERSION);
-    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-%um-t%u.log", Dir, h, DevFile, nRamMB,
+    // "-c1": the compact file (open_firmware.cpp, trampoline_dump), 0x182000 bytes; the sparse "-t3.bin" before it
+    // is not read
+    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-%um-t%u-c1.bin", Dir, h, DevFile, nRamMB,
               TRAMPOLINE_TREE_VERSION);
     struct stat St;
     if (stat (RomHost, &St) != 0 || (unsigned long) St.st_size != nROM)
     {
+        // A copy that is not whole (a full card, a start stopped here) has the wrong size and is written again
         FILE *f = fopen (RomHost, "wb");
-        if (f != 0)
+        bool bOK = f != 0 && fwrite (pROM, 1, nROM, f) == nROM;
+        if (f != 0 && fclose (f) != 0)
         {
-            fwrite (pROM, 1, nROM, f);
-            fclose (f);
+            bOK = false;
+        }
+        if (!bOK)
+        {
+            remove (RomHost);
+            free (pROM);
+            fprintf (stderr, "NK2 volume ROM: cannot copy it to %s\n", RomHost);
+            return;
         }
     }
     free (pROM);
@@ -238,105 +237,139 @@ static void VolumeRomLoad (void)
     snprintf (s_LiveDev, sizeof s_LiveDev, "%s", Dev);
     snprintf (s_LiveRom, sizeof s_LiveRom, "%s", RomHost);
     snprintf (s_LiveProducts, sizeof s_LiveProducts, "%s", Products);
-    snprintf (s_LiveLog, sizeof s_LiveLog, "%s", Log);
-    snprintf (s_LiveRomCard, sizeof s_LiveRomCard, "%s", RomCard);
     s_LiveT0 = t0;
 }
 
 // The Trampoline stage, once the ROM is loaded and known to carry a NanoKernel 2 (a NanoKernel 1 ROM takes SheepShaver's
-// own route, which needs no Trampoline).
-static void TrampolineStage (void)
+// own route, which needs no Trampoline). In this process, before InitAll, on both hosts (sheepshaver_glue.cpp). False
+// when a NanoKernel 2 ROM gets no products: the route cannot start without them.
+static bool TrampolineStage (void)
 {
     extern uint32 nk2_version;
-    if (s_LiveProducts[0] == '\0')
-    {
-        return;
-    }
     if (!nk2_version)
     {
-        fprintf (stderr, "NK2 Trampoline: no NanoKernel 2 in this ROM: SheepShaver's route, no Trampoline\n");
-        return;
+        if (s_LiveProducts[0] != '\0')
+        {
+            fprintf (stderr, "NK2 Trampoline: no NanoKernel 2 in this ROM: SheepShaver's route, no Trampoline\n");
+        }
+        return true;
     }
-    const char *Products = s_LiveProducts, *Log = s_LiveLog;
+    if (s_LiveProducts[0] == '\0')
+    {
+        // romppc, or the rom fallback, named a NanoKernel 2 file: the Trampoline's products are keyed by the startup
+        // volume's own ROM file, and that volume has none
+        fprintf (stderr, "NK2 Trampoline: a NanoKernel 2 ROM that is not the startup volume's own: no products\n");
+        return false;
+    }
+    const char *Products = s_LiveProducts;
+    extern const uint32 trampoline_products_size;     // open_firmware.cpp: the products file's size
     struct stat St;
-    const bool bCached = stat (Products, &St) == 0 && St.st_size >= 0x5780000
+    const bool bCached = stat (Products, &St) == 0 && (uint32) St.st_size == trampoline_products_size
                          && getenv ("OKAPIA_TRAMPOLINE_NOCACHE") == 0;
     if (!bCached)
     {
-        char Exe[PATH_MAX];
-        uint32_t nExe = sizeof Exe;
-        if (_NSGetExecutablePath (Exe, &nExe) != 0)
-        {
-            fprintf (stderr, "NK2 Trampoline: no executable path\n");
-            return;
-        }
-        char Work[512];
-        snprintf (Work, sizeof Work, "%s/okapia-stage-%d", getenv ("TMPDIR") ? getenv ("TMPDIR") : "/tmp", (int) getpid ());
-        char Root[1024];
-        snprintf (Root, sizeof Root, "%s", CardPath ("/"));
-        char *Argv[] = { Exe, (char *) "--headless", (char *) "--seconds", (char *) "60", (char *) "--work-dir", Work, Root, 0 };
-
-        // The child's environment: the protocol, then this process's own without the protocol of an earlier start
-        // and without the boot menu's answer (the child answers it itself)
-        static char E[5][1400];
-        snprintf (E[0], sizeof E[0], "OKAPIA_TRAMPOLINE=%s", s_LiveRom);
-        snprintf (E[1], sizeof E[1], "OKAPIA_TRAMPOLINE_DUMP=%s.part", Products);
-        snprintf (E[2], sizeof E[2], "OKAPIA_TRAMPOLINE_BOOTDEV=%s", s_LiveDev);
-        snprintf (E[3], sizeof E[3], "OKAPIA_TRAMPOLINE_ROM=%s", s_LiveRomCard);
-        snprintf (E[4], sizeof E[4], "OKAPIA_TRAMPOLINE_RAMSIZE=%u", (unsigned) RAMSize);
-        char *Env[512];
-        unsigned n = 0;
-        for (unsigned i = 0; i < sizeof E / sizeof E[0]; i++)
-        {
-            Env[n++] = E[i];
-        }
-        Env[n++] = (char *) "OKAPIA_MENU_ANSWERED=1";
-        static const char *Drop[] = { "OKAPIA_TRAMPOLINE", "OKAPIA_MENU" };
-        for (char **e = environ; *e != 0 && n < 510; e++)
-        {
-            bool bDrop = false;
-            for (unsigned k = 0; k < sizeof Drop / sizeof Drop[0]; k++)
-            {
-                if (strncmp (*e, Drop[k], strlen (Drop[k])) == 0)
-                {
-                    bDrop = true;
-                }
-            }
-            if (!bDrop)
-            {
-                Env[n++] = *e;
-            }
-        }
-        Env[n] = 0;
-
-        posix_spawn_file_actions_t Fa;
-        posix_spawn_file_actions_init (&Fa);
-        posix_spawn_file_actions_addopen (&Fa, 1, Log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        posix_spawn_file_actions_adddup2 (&Fa, 1, 2);
-        pid_t Pid;
-        fprintf (stderr, "NK2 Trampoline: the stage, in a child process (log %s)\n", Log);
-        if (posix_spawn (&Pid, Exe, &Fa, 0, Argv, Env) != 0)
-        {
-            posix_spawn_file_actions_destroy (&Fa);
-            fprintf (stderr, "NK2 Trampoline: spawn failed\n");
-            return;
-        }
-        int Status = 0;
-        waitpid (Pid, &Status, 0);
-        posix_spawn_file_actions_destroy (&Fa);
+        // Written beside, then renamed: a start stopped in the middle leaves a .part the next one writes again, never
+        // a products file that is not whole
+        extern bool trampoline_stage_here (const char *pRom, const char *pProducts, const char *pBootDev);
         char Part[1300];
         snprintf (Part, sizeof Part, "%s.part", Products);
-        if (!(WIFEXITED (Status) && WEXITSTATUS (Status) == 5) || rename (Part, Products) != 0)
+        fprintf (stderr, "NK2 Trampoline: the stage, ROM %s, boot device %s\n", s_LiveRom, s_LiveDev);
+        const double t1 = NowSeconds ();
+        if (!trampoline_stage_here (s_LiveRom, Part, s_LiveDev))
         {
-            fprintf (stderr, "NK2 Trampoline: the stage failed (status %d); see %s\n", Status, Log);
-            return;
+            remove (Part);
+            fprintf (stderr, "NK2 Trampoline: the stage failed: no products, this volume cannot start\n");
+            return false;
         }
+        remove (Products);      // a file of the wrong size (an older format): rename does not replace on FAT
+        if (rename (Part, Products) != 0)
+        {
+            fprintf (stderr, "NK2 Trampoline: cannot name the products %s\n", Products);
+            return false;
+        }
+        fprintf (stderr, "NK2 Trampoline: stage %.2f s, state reset\n", NowSeconds () - t1);
     }
     setenv ("OKAPIA_TRAMPOLINE_PRODUCTS", Products, 1);
     fprintf (stderr, "NK2 Trampoline: products %s (%s), %.2f s\n", Products, bCached ? "cached" : "made now",
              NowSeconds () - s_LiveT0);
+    return true;
 }
+
+// The state the Macintosh's first instruction meets, for a test of the Trampoline stage: a start after a stage in this
+// process and a start from the cache must meet the same one. nk2statehash logs a hash of it on either host (FNV-1a 64
+// over 64-bit words), and each part's own (low 32 bits: which part differs); OKAPIA_STATE_DUMP=<file> on the desktop
+// writes the parts whole and stops. The parts: Mac RAM (to the ROM area), the ROM area, SheepShaver's own area, the
+// screen, low memory, the kernel bank, the graft, Heathrow's registers, the route's segment registers, SPRs and MSR, the
+// GPRs, LR and CTR. Left out of the hash: Time ($20C, in Mac RAM on this route), which the 1 Hz tick, started before
+// this, sets from the host's clock.
+static void Nk2StateCheck (void)
+{
+    extern uint32 nk2_version;
+#ifdef OKAPIA_HOSTED
+    const char *pDump = getenv ("OKAPIA_STATE_DUMP");
+#else
+    const char *pDump = 0;
 #endif
+    if (!nk2_version || (pDump == 0 && !PrefsFindBool ("nk2statehash")))
+    {
+        return;
+    }
+    extern uint32 gGuestLow, gGuestSize, nk2_msr, nk2_sr[16], nk2_spr[1024];
+    extern uint8 gZeroPage[0x3000], gKernelBank[0x450000], gGraft64[0x180000], gHeathrowRegs[0x40];
+    extern bool ppc_sample_regs (uint32 *, uint32 *, uint32 *, uint32 *);
+    extern uint32 MacFrameBufferGuest (void);
+    uint32 Regs[35] = { 0 }, Pc = 0;
+    ppc_sample_regs (Regs, &Pc, &Regs[32], &Regs[33]);
+    Regs[34] = nk2_msr;
+    const uint32 nSheep = ROMBase + 0x500000;       // past the ROM area: the interrupt stack, SheepMem
+    const uint32 nFrame = MacFrameBufferGuest ();   // the screen, last in the block
+    const struct { const void *p; size_t n; } Part[] = {
+        { Mac2HostAddr (gGuestLow), ROMBase - gGuestLow }, { Mac2HostAddr (ROMBase), 0x500000 },
+        { Mac2HostAddr (nSheep), nFrame - nSheep }, { Mac2HostAddr (nFrame), gGuestLow + gGuestSize - nFrame },
+        { gZeroPage, sizeof gZeroPage }, { gKernelBank, sizeof gKernelBank },
+        { gGraft64, sizeof gGraft64 }, { gHeathrowRegs, sizeof gHeathrowRegs }, { nk2_sr, sizeof nk2_sr },
+        { nk2_spr, 1024 * sizeof (uint32) }, { Regs, sizeof Regs },
+    };
+    const unsigned nParts = sizeof Part / sizeof Part[0];
+    unsigned long long h = 1469598103934665603ULL;
+    char Each[nParts * 9 + 1];
+    Each[0] = '\0';
+    for (unsigned k = 0; k < nParts; k++)
+    {
+        const uint8 *b = (const uint8 *) Part[k].p;
+        unsigned long long p = 1469598103934665603ULL;
+        for (size_t i = 0; i + 8 <= Part[k].n; i += 8)
+        {
+            unsigned long long w;
+            memcpy (&w, b + i, 8);
+            if (k == 0 && i == 0x208)
+            {
+                memset ((uint8 *) &w + 4, 0, 4);    // Time, $20C: the host's clock
+            }
+            h = (h ^ w) * 1099511628211ULL;
+            p = (((p ^ w) * 1099511628211ULL) ^ (w >> 32)) * 1099511628211ULL;
+        }
+        snprintf (Each + 9 * k, sizeof Each - 9 * k, "%08x%s", (unsigned) p, k + 1 < nParts ? " " : "");
+    }
+    fprintf (stderr, "NK2 state hash at the first instruction: %016llx (parts %s)\n", h, Each);
+    CLogger::Get ()->Write (FROM, LogNotice, "NK2 state hash at the first instruction: %016llx", h);
+#ifdef OKAPIA_HOSTED
+    if (pDump != 0)
+    {
+        if (FILE *f = fopen (pDump, "wb"))
+        {
+            for (unsigned k = 0; k < sizeof Part / sizeof Part[0]; k++)
+            {
+                fwrite (Part[k].p, 1, Part[k].n, f);
+            }
+            fclose (f);
+        }
+        fprintf (stderr, "State dump: %s (guest block %08x + %08x)\n", pDump, (unsigned) gGuestLow,
+                 (unsigned) gGuestSize);
+        _exit (0);
+    }
+#endif
+}
 
 // A PowerMacintosh wants more than a Quadra before it will start at all.
 static const uint32 MIN_MAC_RAM = 16 * 1024 * 1024;
@@ -405,14 +438,6 @@ bool CKernelPPC::Initialize (void)
     // what the 68k engine does, and "jitppc" speaks for this one
     PrefsReplaceBool ("jit", PrefsFindBool ("jitppc"));
 
-#ifdef OKAPIA_HOSTED
-    // The Trampoline stage runs with the RAM its parent has, whatever the card's file says (the boot menu may have
-    // changed it in memory only): its products depend on it
-    if (const char *pTrampRam = getenv ("OKAPIA_TRAMPOLINE_RAMSIZE"))
-    {
-        PrefsReplaceInt32 ("ramsize", (int32) strtoul (pTrampRam, 0, 0));
-    }
-#endif
     uint32 nRAMSize = (uint32) PrefsFindInt32 ("ramsize");
     if (nRAMSize < MIN_MAC_RAM)
     {
@@ -500,16 +525,12 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     // it (main_okapia.cpp); else the other engine's keyword. A card holds both
     // Macintoshes, and they do not take the same ROM — SheepShaver runs a real
     // PowerMac one where Basilisk replaces the Toolbox.
-#ifdef OKAPIA_HOSTED
-    VolumeRomLoad ();      // the desktop: the startup volume's own ROM file first, at each start
-#endif
+    VolumeRomLoad ();      // the startup volume's own ROM file first, at each start, on both hosts
     const char *pROM = PrefsFindString ("romppc");
-#ifdef OKAPIA_HOSTED
     if (const char *pLive = getenv ("OKAPIA_TRAMPOLINE_ROM"))
     {
         pROM = pLive;       // its copy in the card's /trampoline-cache
     }
-#endif
     bool bROM = false;
     if (pROM != 0 && pROM[0] != '\0' && CardFileExists (pROM))
     {
@@ -535,9 +556,12 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
                                 "a volume installed on a New World Mac (Mac OS 8.5 to 9.0.4)");
         return OkapiaHalt;
     }
-#ifdef OKAPIA_HOSTED
-    TrampolineStage ();      // the Trampoline's products for a NanoKernel 2 ROM, made or cached
-#endif
+    if (!TrampolineStage ())     // the Trampoline's products for a NanoKernel 2 ROM, made or cached
+    {
+        CLogger::Get ()->Write (FROM, LogError, "The Trampoline stage failed: Mac OS 9.1 and later cannot start "
+                                "without its products");
+        return OkapiaHalt;
+    }
 
     // The processor the Macintosh is told it has, before InitAll: PatchROM,
     // the nanokernel's data, Gestalt and the Name Registry all read PVR. The
@@ -601,6 +625,7 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         }
     }
     FlightStart ();
+    Nk2StateCheck ();       // a test: nk2statehash, OKAPIA_STATE_DUMP (desktop)
     emul_ppc (ROMBase + 0x310000);  // does not return until the Macintosh stops
     TickStop ();
     ppc_flight_dump ();     // before the CPU goes; false and nothing when not recording

@@ -118,12 +118,9 @@ static void GatherVolumes (TChooser *pChooser)
     const unsigned nFound = HfsInventory (Found, CHOOSER_MAX);
     CardRom ("rom", pChooser->Rom68k, sizeof pChooser->Rom68k);
     CardRom ("romppc", pChooser->RomPowerPC, sizeof pChooser->RomPowerPC);
-#ifdef OKAPIA_HOSTED
-    // On the desktop, VolumeRomLoad (kernel_ppc.cpp) puts the startup
-    // volume's own ROM before romppc, so the line beside the emulator says
-    // that order too. The Pi takes romppc first.
+    // VolumeRomLoad (kernel_ppc.cpp) puts the startup volume's own ROM before
+    // romppc, on both hosts, so the line beside the emulator says that order too.
     pChooser->bVolumeRomFirst = true;
-#endif
     pChooser->Rom68kName[0] = pChooser->Rom68kVersion[0] = '\0';
     pChooser->RomPowerPCName[0] = pChooser->RomPowerPCVersion[0] = '\0';
     if (pChooser->Rom68k[0] != '\0')

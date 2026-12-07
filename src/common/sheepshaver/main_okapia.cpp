@@ -340,11 +340,13 @@ bool MacROMLoad (const char *pFileName)
  *  always match. Taking that file when the card names no PowerPC ROM gives the
  *  same: a volume installed on a New World Mac starts with nothing supplied.
  *
- *  Only files with NanoKernel 1 (1.1 to 1.6, Mac OS 8.1 on the iMac to 9.0.4),
- *  which SheepShaver has started since its first public sources
+ *  The fallback: VolumeRomLoad (kernel_ppc.cpp) takes the file first, through
+ *  a copy in /trampoline-cache, and this runs only when that copy could not be
+ *  made. Here, only files with NanoKernel 1 (1.1 to 1.6, Mac OS 8.1 on the iMac
+ *  to 9.0.4), which SheepShaver has started since its first public sources
  *  (rom_patches.cpp, ROMTYPE_NEWWORLD): from 1.7.1 the kernel is version 2,
- *  which expects what Apple's Trampoline prepares and which PatchROM refuses.
- *  Such a file is named and left alone, and the caller falls back.
+ *  which needs the Trampoline's products, keyed by that copy. Such a file is
+ *  named and left alone, and the caller falls back.
  *
  *  Read and decoded in memory: nothing is written to the card.
  */
@@ -378,8 +380,8 @@ bool MacROMLoadFromVolume (const char *pVolume)
     if (nKernel2 != 0)
     {
         CLogger::Get ()->Write (FROM, LogWarning,
-                                "%s: \"%s\" carries NanoKernel 2.%02x, which this engine cannot start (Mac OS 9.1 "
-                                "and later need it)", pVolume, Name, nKernel2 & 0xff);
+                                "%s: \"%s\" carries NanoKernel 2.%02x, which needs the Trampoline's products, and "
+                                "they need a copy of it in /trampoline-cache", pVolume, Name, nKernel2 & 0xff);
         return false;
     }
 

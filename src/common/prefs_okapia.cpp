@@ -123,6 +123,7 @@ prefs_desc platform_prefs_items[] = {
 	{"jitppc", TYPE_BOOLEAN, false, "translate the PowerPC Macintosh's code (experimental; builds with OKAPIA_JIT_PPC=1)"},
 	{"screendepth", TYPE_INT32, false, "the depth the Mac starts in: 8, 16 or 32 bits"},
 	{"perfreport", TYPE_BOOLEAN, false, "print engine, video, input and clock counters every 5 s"},
+	{"nk2statehash", TYPE_BOOLEAN, false, "log a hash of the state the PowerPC Macintosh's first instruction meets (a test)"},
 	{"serial", TYPE_BOOLEAN, false, "send the log's lines to the serial port as well as to the card"},
 	{"macmode", TYPE_STRING, true, "custom Macintosh mode: slot WIDTHxHEIGHT"},
 	{"machidemode", TYPE_STRING, true, "hide a Macintosh resolution: WIDTHxHEIGHT"},
@@ -329,6 +330,8 @@ void AddPlatformPrefsDefaults(void)
 	// while it goes out. A benchmark that wants the counters turns it on and
 	// knows what it costs. PerfReportWanted() above.
 	PrefsReplaceBool("perfreport", false);
+	// False: a test of the NanoKernel 2 route's Trampoline stage (kernel_ppc.cpp)
+	PrefsReplaceBool("nk2statehash", false);
 
 	// False, for the same reason and at a larger scale: every line of the log
 	// goes through the same polled port, about 0.7 s of a boot. The log on the

@@ -8,11 +8,12 @@
 
 ## Using it
 
-- **ROM**, set by `romppc`. When the card names none (or names a file that is not there), the startup volume's own
-  "Mac OS ROM" is taken, as a New World Mac's firmware would load it: the file of type `tbxi` in the blessed folder,
-  read and decoded in memory (`HfsReadRomFile`, `MacROMLoadFromVolume`). Only a file with NanoKernel 1 (1.1 to 1.6)
-  is used; one with NanoKernel 2 (1.7.1 and later, the 9.1 and 9.2.2 CDs) is named and refused. Then `rom`. So a
-  volume installed on a New World Mac, 8.5 to 9.0.4, starts with no ROM supplied: Mac OS 8.6 from its own file 1.4,
+- **ROM**: the startup volume's own "Mac OS ROM" first, on both hosts, as a New World Mac's firmware would load it:
+  the file of type `tbxi` in the blessed folder (`HfsReadRomFile`), copied to `trampoline-cache/` and loaded from there
+  (`VolumeRomLoad`, `src/kernel/kernel_ppc.cpp`). A file with NanoKernel 1 (1.1 to 1.6) takes SheepShaver's route; one
+  with NanoKernel 2 (1.7.1 and later: 9.0.x, 9.1, 9.2.2) the route through Apple's Trampoline, whose stage runs in
+  the engine's own process before `InitAll` ([on the Pi](../notes/research/nk2-on-pi.md)). Without one, `romppc`, then
+  `rom`. So a volume installed on a New World Mac, 8.5 to 9.2.2, starts with no ROM supplied: Mac OS 8.6 from its own file 1.4,
   and the retail Mac OS 8.5 CD (691-2157-A) from its 1.1.2, reached the Finder that way (2026-12-03). A System
   installed elsewhere has no such file (the retail 8.1 volume staged here has none) and needs `romppc`.
   A PRAM whose Memory Manager byte (`$8A`, 0x25 in a new one) is 0 stops the 8.5 CD on 1.1.2 at once, Ticks never
@@ -272,9 +273,11 @@ setting from `SPVolCtl` — see [Input](input.md).
       most foreign pairs itself; kernel 2.05 (1.7.1, 1.8.1) starts nothing (desktop host, 2026-12-06,
       [matrix](../notes/research/macos9-nanokernel2.md#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06))
 - [ ] A second entry into the engine without a board reset (see [Startup and shutdown](startup-and-shutdown.md))
-- [ ] Mac OS 9.1 to 9.2.2: the NanoKernel 2 interface, serviced natively as Classic and Blue do, or Apple's own run
-      without an MMU as a probe did up to 9.1's `boot` 3 ([study](../notes/research/macos9-nanokernel2.md#routes));
-      no route chosen
+- [x] Mac OS 9.0 to 9.2.2 on their own ROM file: Apple's NanoKernel 2 run as is behind its Trampoline and a fake
+      Open Firmware ([study](../notes/research/macos9-nanokernel2.md)); the stage in the engine's own process, one
+      path on both hosts, to the Finder on the desktop and under QEMU `raspi3b` (2026-12-07,
+      [on the Pi](../notes/research/nk2-on-pi.md))
+- [ ] The same on a Pi 4 and a Pi 5: speed, sound, Restart, input
 
 ## Pitfalls
 
@@ -445,6 +448,11 @@ setting from `SPVolCtl` — see [Input](input.md).
   nodes StartLib recognises). As experiments, the jit-ppc translator and a boot-time fast clock bring the installed
   disk to the Finder in 9 s ([in use](../notes/research/macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02),
   [speed](../notes/research/macos9-nanokernel2.md#speed-the-jit-and-a-fast-start-experiments-2026-12-02)).
+- **2026-12-07** — The Trampoline stage moved from a child process into the engine's own process, before `InitAll`, on
+  a CPU of its own, with everything it touched put back after it (patch 0054): one path on both hosts, and the
+  NanoKernel 2 route on the Pi. The volume's own ROM comes first on the Pi too. The state the Mac's first instruction
+  meets is the same after a stage and from the cache, checked by hash on the desktop and under QEMU
+  ([on the Pi](../notes/research/nk2-on-pi.md)).
 
 ## References
 

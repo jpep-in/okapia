@@ -179,7 +179,17 @@ void *MacRamClaim (size_t nBytes)
     static size_t s_nBlock;
     if (s_pBlock != 0)
     {
-        return nBytes <= s_nBlock ? s_pBlock : 0;
+        if (nBytes > s_nBlock)
+        {
+            return 0;
+        }
+        // Fresh zero pages again for the other Macintosh, as a first claim finds them (the arena after it untouched)
+        const size_t nOld = (s_nBlock + 4095) & ~(size_t) 4095;
+        if (mmap (s_pBlock, nOld, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
+        {
+            memset (s_pBlock, 0, s_nBlock);
+        }
+        return s_pBlock;
     }
     // Reserved whole and touched lazily: the host gives pages as they are used.
     const size_t nRam = (nBytes + 4095) & ~(size_t) 4095;

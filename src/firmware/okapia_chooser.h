@@ -113,7 +113,7 @@ struct TChooser
     // With the volume's own file they say which ROM starts it (ChooserRomText).
     char           Rom68k[64];
     char           RomPowerPC[64];
-    bool           bVolumeRomFirst;     // the volume's own ROM before romppc (the desktop)
+    bool           bVolumeRomFirst;     // the volume's own ROM before romppc (VolumeRomLoad)
     // What each says of itself (RomLabel): "Quadra 650", "$067C.23F2"; "" when
     // its header does not say.
     char           Rom68kName[24], Rom68kVersion[16];

@@ -67,8 +67,10 @@ needs an MMU", does not hold:
   ([adaptation](#the-route-adapts-to-the-startup-volume-probe-2026-12-02)).
 - **Since 2026-12-03** sound is whole on both Systems, 9.2.2's menus are right at 32 bits per pixel, the Mac sees a G4 at
   1 GHz, a Restart goes back to the boot menu, and Mac RAM can be anything up to 256 MB
-  ([since](#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03)). The route needs a desktop host: the Trampoline
-  stage runs in a child process, which Circle cannot start.
+  ([since](#sound-the-display-the-g4-restart-256-mb-probe-2026-12-03)). Until 2026-12-07 the route needed a desktop host:
+  the Trampoline stage ran in a child process, which Circle cannot start. It now runs in the engine's own process
+  before `InitAll`, on both hosts, and 9.0 to 9.2.2 reach the Finder under QEMU `raspi3b`
+  ([on the Pi](nk2-on-pi.md)).
 - **Since 2026-12-04, 9.0 too**, from its CD (ROM file 3.0) and from a disk carrying 3.7, after two fixes for their older kernels; the
   installers of 8.5 to 9.2.2 run to the end, JIT included, and sound has no hole left
   ([9.0](#mac-os-90-on-rom-files-30-and-37-sound-whole-the-installers-probe-2026-12-04-to-05)).
@@ -679,8 +681,10 @@ firmware does, at each start of the PowerPC engine (`kernel_ppc.cpp`, `ProbeLive
 3. **The boot device**: the first `Apple_HFS` entry of the partition map (9.1 CD: 9, 9.2.2 CD: 8, a plain disk: none).
 4. **The cache key**: FNV-1a over the ROM file, plus the boot device, the RAM size and the version of the fake
    tree. `probe-cache/` on the card held the decoded ROM and the products (`trampoline-cache/` since 2026-12-06).
-5. **The Trampoline stage**, when nothing is cached: the same executable, in a child process, on a throwaway copy of
-   the card, stops at the NanoKernel's entry and dumps the three regions the graft reads (2.3 s; 0.02 s when cached).
+5. **The Trampoline stage**, when nothing is cached: until 2026-12-07 the same executable, in a child process, on a
+   throwaway copy of the card (2.3 s); since then in the engine's own process before `InitAll`, on a CPU of its own
+   (0.3 s on the desktop, 8 s under QEMU, [on the Pi](nk2-on-pi.md)). It stops at the NanoKernel's entry and writes the
+   three regions the graft reads, one compact file of 0x182000 bytes (0.02 s when cached).
    A ROM file with NanoKernel 1 skips the stage and takes SheepShaver's own route.
 
 **What differs between kernels is read from the kernel, not from a table of versions:**
@@ -1060,8 +1064,8 @@ None is decided for the engine. The probe follows the second, the user's method 
    go through Apple's Heathrow handler on a small register model; the moved signatures are reviewed. **9.1 reaches the
    Finder** this way, and **9.2.2** on its own file since 2026-12-02, with the route reading each volume's file and
    adapting to its kernel. 9.0 on ROM files 3.0 and 3.7 since 2026-12-04. Still to do: the `sc −3` above for 9.2.1,
-   translations other than identity, the Pi (the Trampoline stage needs a process; its products could be prepared on
-   the desktop).
+   translations other than identity, the Pi on hardware (the stage runs in the kernel since 2026-12-07,
+   [on the Pi](nk2-on-pi.md); QEMU only so far).
    - **Variant, Old World:** the same kernel taken from the System's `krnl` 0 and cold-started on the 9500's ROM, which
      Okapia already uses. No Open Firmware, Trampoline or graft: the ROM's ConfigInfo is complete, and SheepShaver's
      video, ADB and Name Registry stay as they are. It stops much earlier (trap `$AA6B`, before `boot` 3 ends), and 9.2

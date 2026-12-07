@@ -28,7 +28,9 @@
 // (src/common/sheepshaver/mac_layout.h). Twenty-four covers it.
 #define OKAPIA_MAC_BLOCK_OVERHEAD (24 * 1024 * 1024)
 
-// The block, or 0. A second call with the same or a smaller size answers the
+// The block, or 0, cleared at every claim: a start meets zeros, never the
+// board's power-on noise nor the last Macintosh (a Restart keeps DRAM).
+// A second call with the same or a smaller size answers the
 // same pointer and allocates nothing; a larger one is refused rather than
 // quietly served from a second block, because that is the bug this exists to
 // prevent and it should be read about, not survived.
