@@ -184,11 +184,191 @@ static void CheckFlavour (void)
             "inside the band, with no native fragment, it is 68k");
 
     // A System whose version cannot be read leaves the structure zeroed — System
-    // 6 does today, because its System file is typed 'ZSYS' rather than 'zsys'.
-    // Answering "68k" there would be right by accident; the rule has to say it
-    // does not know.
+    // 6 did until its 'ZSYS' System file was read too. Answering "68k" there
+    // would be right by accident; the rule has to say it does not know.
     Expect (Flavour (0, 0, 0, false) == HfsFlavourUnreadable,
             "no readable version: the rule draws no conclusion");
+
+    // 24-bit addressing: System 6 cannot run without it, System 7 starts in
+    // 32-bit here, and an unreadable System decides nothing.
+    Expect (Flavour (6, 0, 8, false) == HfsFlavour68k, "6.0.8: 68k");
+    THfsSystemVersion V;
+    memset (&V, 0, sizeof V);
+    V.nMajor = 6; V.nBugfix = 8;
+    Expect (HfsSystemWants24Bit (&V), "6.0.8 wants 24-bit addressing");
+    V.nMajor = 7; V.nBugfix = 1;
+    Expect (!HfsSystemWants24Bit (&V), "7.0.1 does not");
+    V.nMajor = 0;
+    Expect (!HfsSystemWants24Bit (&V), "nor does a version that could not be read");
+}
+
+/*
+ *  Which file is the System
+ */
+
+static void ResPut16 (uint8_t *p, unsigned v) { p[0] = (uint8_t) (v >> 8); p[1] = (uint8_t) v; }
+static void ResPut32 (uint8_t *p, unsigned long v) { ResPut16 (p, (unsigned) (v >> 16)); ResPut16 (p + 2, (unsigned) v); }
+
+// A resource fork holding, for each type given, one resource of id 1: a 'vers'
+// with that version, or four bytes of nothing for any other type.
+static unsigned long ResourceFork (uint8_t *pOut, std::initializer_list<const char *> Types,
+                                   unsigned nMajor, unsigned nMinor, unsigned nBugfix)
+{
+    const unsigned nRes = (unsigned) Types.size ();
+    unsigned long Offsets[4];
+    unsigned long nData = 0;
+    unsigned i = 0;
+    for (const char *pType : Types)
+    {
+        uint8_t *p = pOut + 256 + nData;
+        Offsets[i++] = nData;
+        if (memcmp (pType, "vers", 4) == 0)
+        {
+            // BCD major, minor and bugfix, final stage, region 0, then the
+            // short and long version strings as Pascal strings.
+            char Short[16];
+            const int nShort = snprintf (Short, sizeof Short, "%u.%u.%u", nMajor, nMinor, nBugfix);
+            const uint8_t Head[6] = { (uint8_t) ((nMajor / 10) << 4 | nMajor % 10),
+                                      (uint8_t) (nMinor << 4 | nBugfix), 0x80, 0, 0, 0 };
+            ResPut32 (p, 6 + 1 + nShort + 1);
+            memcpy (p + 4, Head, 6);
+            p[10] = (uint8_t) nShort;
+            memcpy (p + 11, Short, nShort);
+            p[11 + nShort] = 0;
+            nData += 4 + 6 + 1 + nShort + 1;
+        }
+        else
+        {
+            ResPut32 (p, 4);
+            memset (p + 4, 0, 4);
+            nData += 8;
+        }
+    }
+
+    // The map: a copy of the header, a handle, a file reference and attributes,
+    // the offsets of the type list (28) and of the name list (its end, empty),
+    // then the type list, then one reference per type.
+    const unsigned long nMap = 256 + nData;
+    uint8_t *m = pOut + nMap;
+    const unsigned nRefs = 2 + 8 * nRes;
+    const unsigned long nMapLen = 28 + nRefs + 12 * nRes;
+    memset (m, 0, nMapLen);
+    ResPut16 (m + 24, 28);
+    ResPut16 (m + 26, (unsigned) nMapLen);
+    uint8_t *t = m + 28;
+    ResPut16 (t, nRes - 1);
+    i = 0;
+    for (const char *pType : Types)
+    {
+        memcpy (t + 2 + 8 * i, pType, 4);
+        ResPut16 (t + 2 + 8 * i + 4, 0);
+        ResPut16 (t + 2 + 8 * i + 6, nRefs + 12 * i);
+        uint8_t *r = t + nRefs + 12 * i;
+        ResPut16 (r, 1);
+        ResPut16 (r + 2, 0xFFFF);
+        ResPut32 (r + 4, Offsets[i]);      // attributes 0, then the offset in 24 bits
+        i++;
+    }
+    ResPut32 (pOut, 256);
+    ResPut32 (pOut + 4, nMap);
+    ResPut32 (pOut + 8, nData);
+    ResPut32 (pOut + 12, nMapLen);
+    memcpy (m, pOut, 16);
+    return nMap + nMapLen;
+}
+
+static bool AddFile (hfsvol *pVol, const char *pName, const char *pType,
+                     std::initializer_list<const char *> Types, unsigned nMajor, unsigned nMinor,
+                     unsigned nBugfix)
+{
+    char Path[64];
+    snprintf (Path, sizeof Path, ":System Folder:%s", pName);
+    hfsfile *pFile = hfs_create (pVol, Path, pType, "MACS");
+    if (pFile == 0 || hfs_setfork (pFile, 1) != 0)
+    {
+        return false;
+    }
+    static uint8_t Fork[1024];
+    const unsigned long nLen = ResourceFork (Fork, Types, nMajor, nMinor, nBugfix);
+    const bool bOK = hfs_write (pFile, Fork, nLen) == nLen;
+    return hfs_close (pFile) == 0 && bOK;
+}
+
+// A blessed System Folder holding the files given, made with libhfs over a
+// formatted image: what the boot menu and the model choice read on a card.
+static bool MakeSystemVolume (const char *pPath, bool (*pFill) (hfsvol *))
+{
+    unlink (pPath);
+    int nFD = open (pPath, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (nFD < 0 || ftruncate (nFD, 2L * 1024 * 1024) != 0)
+    {
+        return false;
+    }
+    close (nFD);
+    if (!HfsFormat (pPath, "Macintosh HD"))
+    {
+        return false;
+    }
+    hfsvol *pVol = hfs_mount (pPath, 0, HFS_MODE_RDWR);
+    if (pVol == 0)
+    {
+        return false;
+    }
+    hfsdirent Folder;
+    hfsvolent Ent;
+    bool bOK = hfs_mkdir (pVol, ":System Folder") == 0 && pFill (pVol)
+            && hfs_stat (pVol, ":System Folder", &Folder) == 0 && hfs_vstat (pVol, &Ent) == 0;
+    if (bOK)
+    {
+        Ent.blessed = Folder.cnid;
+        bOK = hfs_vsetattr (pVol, &Ent) == 0;
+    }
+    return hfs_umount (pVol) == 0 && bOK;
+}
+
+// 6.0.8's System Folder as measured (2026-11-29): four ZSYS/MACS files, the
+// System the only one with 'boot', and Backgrounder first in the catalogue.
+static bool FillSystem6 (hfsvol *pVol)
+{
+    return AddFile (pVol, "Backgrounder", "ZSYS", { "vers" }, 1, 3, 0)
+        && AddFile (pVol, "MultiFinder", "ZSYS", { "vers" }, 6, 0, 8)
+        && AddFile (pVol, "Scrapbook File", "ZSYS", { "vers" }, 6, 0, 1)
+        && AddFile (pVol, "System", "ZSYS", { "boot", "vers" }, 6, 0, 8);
+}
+
+static bool FillSystem7 (hfsvol *pVol)
+{
+    return AddFile (pVol, "Clipboard", "ZSYS", { "vers" }, 7, 0, 0)
+        && AddFile (pVol, "Syst\x8Fme", "zsys", { "vers", "boot" }, 7, 5, 5);
+}
+
+static bool FillNoSystem (hfsvol *pVol)
+{
+    return AddFile (pVol, "MultiFinder", "ZSYS", { "vers" }, 6, 0, 8);
+}
+
+static void CheckSystemFile (void)
+{
+    printf ("\nwhich file is the System\n");
+    const char *pPath = "/tmp/okapia-check-system.image";
+    THfsSystemVersion Version;
+
+    Expect (MakeSystemVolume (pPath, FillSystem6), "a System 6.0.8 folder made");
+    Expect (HfsSystemVersion (pPath, &Version), "its System is found");
+    Expect (strcmp (Version.File, "System") == 0,
+            "the ZSYS file with 'boot', not Backgrounder or MultiFinder before it");
+    Expect (Version.nMajor == 6 && Version.nMinor == 0 && Version.nBugfix == 8, "6.0.8");
+    Expect (HfsSystemWants24Bit (&Version), "so 24-bit");
+
+    Expect (MakeSystemVolume (pPath, FillSystem7), "a System 7.5.5 folder made");
+    Expect (HfsSystemVersion (pPath, &Version) && strcmp (Version.File, "Syst\x8Fme") == 0,
+            "its zsys file found by type, creator and 'boot', whatever its name");
+    Expect (Version.nMajor == 7 && Version.nMinor == 5 && Version.nBugfix == 5, "7.5.5");
+    Expect (!HfsSystemWants24Bit (&Version), "so 32-bit");
+
+    Expect (MakeSystemVolume (pPath, FillNoSystem), "a folder with MultiFinder alone made");
+    Expect (!HfsSystemVersion (pPath, &Version), "no file with 'boot': no System");
+    unlink (pPath);
 }
 
 /*
@@ -504,6 +684,38 @@ static void CheckRomChime (void)
     pImage[nTable + 15] = 5;
     Expect (RomChimeFind (pImage, nSize, &Chime) != RomChimeFound,
             "more than four voices is not an ASC table");
+    memset (pImage, 0, nSize);
+
+    // 4. The compacts' boot beep: the routine's landmarks where the SE has them,
+    //    its fill long, and the boot's moveq #40,d0; bsr.w to it.
+    {
+        static const u8 Entry[]  = { 0x36, 0x00, 0x4B, 0xF9 };
+        static const u8 Fill[]   = { 0x70, 0x04, 0x22, 0x3C, 0xC0, 0x06, 0xFA, 0x40, 0x74, 0x13, 0x10, 0x81,
+                                     0x54, 0x48, 0x53, 0x42, 0x66, 0xF8, 0xE0, 0x89, 0x66, 0xF2, 0x51, 0xC8, 0xFF, 0xEA };
+        static const u8 Smooth[] = { 0x43, 0xE8, 0x00, 0x92, 0x70, 0x49 };
+        static const u8 Repeat[] = { 0x30, 0x3C, 0x01, 0x27, 0x10, 0xA8, 0xFF, 0xB6 };
+        const u32 nEntry = 0x29EA, nFill = nEntry + 0x3E;
+        memcpy (pImage + nEntry, Entry, sizeof Entry);
+        memcpy (pImage + nFill, Fill, sizeof Fill);
+        memcpy (pImage + nFill + 0x24, Smooth, sizeof Smooth);
+        memcpy (pImage + nFill + 0x46, Repeat, sizeof Repeat);
+        const u32 nCall = 0x68;
+        Put16 (pImage + nCall, 0x7028); Put16 (pImage + nCall + 2, 0x6100);
+        Put16 (pImage + nCall + 4, (u16) (nEntry - (nCall + 4)));
+        Expect (RomChimeFind (pImage, nSize, &Chime) == RomChimeFound
+                && Chime.Kind == RomChimeCompact && Chime.nOffset == nFill + 4 && Chime.nFrames == 40,
+                "the compacts' boot beep is found, with its caller's 40 frames");
+        n = RomChimeRender (pImage, nSize, &Chime, pOut, MAX_FRAMES);
+        Expect (n > 30700 && n < 30900, "42 frames of 370 words at 22,255 Hz: 0.70 s");
+        Expect (Tone (pOut, 441, 2205, 601.5) > 5 * Tone (pOut, 441, 2205, 500),
+                "a period of 37 words: 601.5 Hz");
+        Expect (Tone (pOut, n - 4410, 2205, 1804.5) < 0.5 * Tone (pOut, 441, 2205, 1804.5),
+                "whose third harmonic the smoothing takes away");
+
+        Put16 (pImage + nCall + 4, 0x1000);
+        Expect (RomChimeFind (pImage, nSize, &Chime) != RomChimeFound,
+                "without the boot's call, no beep: the frame count is not guessed");
+    }
     free (pImage);
 
     // The machine's own, if they are there: never in the repository.
@@ -968,6 +1180,7 @@ int main (void)
     CheckRomChime ();
     CheckUnknownLines ();
     CheckFlavour ();
+    CheckSystemFile ();
     CheckLayout ();
     CheckHfsPlusRom ();
     unlink (TMP);

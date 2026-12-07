@@ -121,10 +121,11 @@ leaves it (booting would mark it in use again within seconds).
 `HfsInventory()` mounts every HFS file at the card's root **read-only** — libhfs then writes nothing, not even the
 scavenge (`volume.c:1059`) — and describes it with `hfs_vstat()`: name, size, free space, files and folders,
 blessed System folder, clean or in use. `HfsSystemVersion()` finds the System file by type and creator
-(`zsys`/`MACS`, never by name — a French System is `Système`) and decodes its `vers` resource (reading a resource
+(`zsys` or System 6's `ZSYS` / `MACS`, never by name — a French System is `Système`) and its `boot` resources, which
+only the System file has, and decodes its `vers` resource (reading a resource
 fork read-only is safe: `hfs_setfork` truncates, but `f_trunc` exits at once on a read-only volume, `file.c:16`).
 `HfsFlavourOf()` tells 68k, PowerPC or universal ([Boot menu](boot-menu.md#engines)). The boot menu's chooser is built
-on it, and `modelid` follows from it ([68k engine](engine-68k.md#model-id)).
+on it, and `modelid` and `addressing24` follow from it ([68k engine](engine-68k.md#model-id)).
 
 `HfsFormat()` writes an empty volume over a file the caller has already sized (`hfs_format` takes the medium's
 size from the file, `volume.c:241`), partition 0; libhfs refuses a name that is empty, longer than 27 characters or

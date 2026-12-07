@@ -48,8 +48,13 @@ CXX      ?= clang++
 CC       ?= clang
 # -O2 on the Pi is for its Device memory; a desktop has none.
 OPTIMIZE ?= -O3
-# The engine's defines, as src/kernel/Makefile gives them (ENGINE_DEFINES).
-ENGINE_DEFINES = -DDIRECT_ADDRESSING -DFPU_SOFTFLOAT -DM68K_NO_FAULT_PC \
+# The engine's defines, as src/kernel/Makefile gives them (ENGINE_DEFINES),
+# OKAPIA_ADDR24 included (0 builds without 24-bit addressing, to measure it).
+OKAPIA_ADDR24 ?= 1
+ifeq ($(OKAPIA_ADDR24),1)
+  ADDR24_DEFINE = -DDIRECT_ADDRESSING_24BIT
+endif
+ENGINE_DEFINES = -DDIRECT_ADDRESSING $(ADDR24_DEFINE) -DFPU_SOFTFLOAT -DM68K_NO_FAULT_PC \
                  -DOKAPIA_BUILD_TIME=$(shell date +%s)
 CXXFLAGS = $(OPTIMIZE) -g -std=c++17 -Wall -Wextra -Wno-unused-parameter \
            -DOKAPIA_HOSTED $(ENGINE_DEFINES) -D_GNU_SOURCE -DOKAPIA_NETBENCH=0 \
@@ -95,7 +100,7 @@ COMMON_SRCS   = $(COMMON)/okapia_menu.cpp $(COMMON)/okapia_rom.cpp $(COMMON)/oka
 PLATFORM_SRCS = $(addprefix $(CIRCLE)/,audio_okapia.cpp card_okapia.cpp ether_okapia.cpp compositor_okapia.cpp \
                 cpu_ticks_okapia.cpp emul_op_hook_okapia.cpp extfs_sync_okapia.cpp \
                 hfs_volume_okapia.cpp input_okapia.cpp main_okapia.cpp \
-                mac_encoding_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
+                mac_encoding_okapia.cpp mac_executing_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
                 rom_chime.cpp tick_okapia.cpp guest_clock.cpp \
                 timer_okapia.cpp user_strings_okapia.cpp video_okapia.cpp \
                 video_shared_okapia.cpp video_sizes_okapia.cpp xpram_okapia.cpp)

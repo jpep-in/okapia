@@ -65,7 +65,14 @@ because the shared firmware has just answered.
 `ExitAll()` closes the drivers (the disk image included), `Exit680x0()` pairs `Init680x0()`, the input
 devices return to the firmware, the chime replays, and the loop opens the firmware window again.
 `MacRestartArm()` clears `quit_program`, which stays set after the interpreter leaves
-(`newcpu.cpp:1562`) — otherwise the next `Start680x0()` returns at once.
+(`newcpu.cpp:1562`) — otherwise the next `Start680x0()` returns at once. `MacStoppedExecuting()`
+(`kernel.cpp`) clears what `MacIsExecuting()` answers, for the same reason: `InitAll()` runs again before
+the processor ([Shared folder](shared-folder.md#pitfalls)). The SE and Mac II ROMs never reach
+`M68K_EMUL_OP_RESET`: their cold and warm entries meet where `patches/macemu/0042` puts
+`M68K_EMUL_OP_WARMSTART` (SE `$40`, Mac II `$94`), which the hook counts the same way, `OldROMStarts` cleared with
+the rest. With no soft power, their Shut Down ends in `_PowerOff`, in `_SysError` 42 or 20001 ("you may now switch
+off"), or, System 3.x's Finder, in a warm start with every volume unmounted: `ShutDownTrap()` and the warm start
+quit there, after the unmount, and a quit is not counted as a restart.
 
 **PowerPC.** SheepShaver has no restart path upstream: a Restart resets the nanokernel *inside* the emulator
 and reloads the same System. `OP_RESET` calls `ether_reset()` (`emul_op.cpp:286`), which is ours. An ordinary
@@ -146,6 +153,10 @@ re-entering the Toolbox needs — telling the ROM the mouse resolution, for inst
 - **`ExitAll()` cannot run once the PowerPC CPU is gone** (above). A port that must reach `halt()` or
   `reboot()` calls `XPRAMExit()` and `DiskExit()` and stops.
 - **A restart is visible on the PowerPC engine only through `ether_reset()`.**
+- **The RAM block outlives the Macintosh that used it.** At a 68k restart, `InitAll()` runs on the last
+  Macintosh's memory — trap tables, low memory, `'WLSC'` — before the new one has executed an instruction. Any
+  state that says "a Macintosh is running" must be cleared when `Start680x0()` returns, or something will call
+  into a dead System: the script probe did until 2026-11-30.
 - **Never cut a feature out to guard against a loop nobody has seen.** A guard that disabled the restart
   window after three quick rounds fired on the person using it — System 7.1 boots in about three seconds.
   A loop is not a brick anyway: the firmware's two seconds come round every time. The log names the pattern.

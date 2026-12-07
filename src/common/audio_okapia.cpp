@@ -285,11 +285,12 @@ void AudioInterrupt (void)
     }
 }
 
-// From system6 (679dfd4), for the NanoKernel 2 route's Burgundy model (burgundy.cpp)
 /*
- *  Frames a model of the old Macintoshes' sound hardware made (patches/macemu,
- *  asc.cpp), 44.1 kHz 16-bit stereo, from the emulation's context. What does not
- *  fit the device's queue is dropped, as AudioInterrupt() drops it.
+ *  Frames a model of a Macintosh's sound hardware made (patches/macemu: the
+ *  ASC and the compacts' buffer, asc.cpp and sound_compact.cpp; the NanoKernel 2
+ *  route's Burgundy, burgundy.cpp), 44.1 kHz 16-bit stereo, from the emulation's
+ *  context. What does not fit the device's queue is dropped, as AudioInterrupt()
+ *  drops it.
  */
 
 void AudioWriteFrames (const int16 *pFrames, unsigned nFrames)

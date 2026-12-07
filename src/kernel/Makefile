@@ -59,7 +59,14 @@ ifeq ($(ENGINE),basilisk)
   else
     $(error OKAPIA_FPU is softfloat or ieee)
   endif
-  ENGINE_DEFINES = -DDIRECT_ADDRESSING $(FPU_DEFINE) -DM68K_NO_FAULT_PC
+  # 24-bit addressing for System 6 ("addressing24"): the core ignores the high
+  # byte of every guest address, one AND per access (patches/macemu/0034).
+  # OKAPIA_ADDR24=0 builds without it, to measure what it costs.
+  OKAPIA_ADDR24 ?= 1
+  ifeq ($(OKAPIA_ADDR24),1)
+    ADDR24_DEFINE = -DDIRECT_ADDRESSING_24BIT
+  endif
+  ENGINE_DEFINES = -DDIRECT_ADDRESSING $(ADDR24_DEFINE) $(FPU_DEFINE) -DM68K_NO_FAULT_PC
   ENGINE_VPATH   =
   # The 68k core and where its generated tables are (scripts/gen-cpu.sh).
   UAE            = $(MACEMU)/uae_cpu_2021

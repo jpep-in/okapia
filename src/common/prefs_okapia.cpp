@@ -88,7 +88,7 @@ prefs_desc platform_prefs_items[] = {
 	// Declared, not endorsed: rsrc_patches.cpp acts on it, but the patched idle
 	// loop has never been measured here. Declaring it keeps the parser from
 	// rejecting a prefs file brought over from a desktop Basilisk II.
-	{"modelidauto", TYPE_BOOLEAN, false, "set modelid from the System installed on the boot volume"},
+	{"modelidauto", TYPE_BOOLEAN, false, "set modelid and addressing24 from the System installed on the boot volume"},
 	{"idlewait", TYPE_BOOLEAN, false, "let the Mac's idle loop sleep"},
 	// Option held at power-on opens the boot menu, and a board with no keyboard
 	// attached — or somebody who would rather not race a two-second window —
@@ -109,6 +109,10 @@ prefs_desc platform_prefs_items[] = {
 	// to `rom` when absent, so a card written before this keyword existed still
 	// starts the engine it was written for.
 	{"romppc", TYPE_STRING, false, "the PowerMac ROM, for the PowerPC engine"},
+	// The 68k engine's two older ROMs, chosen by the System on the boot volume
+	// (kernel.cpp, ChooseRom); without them, the first such ROM on the card.
+	{"romse", TYPE_STRING, false, "the SE ROM, for Systems 1.0 to 4.0"},
+	{"romii", TYPE_STRING, false, "the Mac II ROM, for Systems 4.1 to 6.x"},
 	// Declared here and not only defaulted: an item missing from this table is
 	// parsed off the card and dropped, so the line reads correctly, changes
 	// nothing, and says nothing about it. That cost one whole measurement.
@@ -237,8 +241,9 @@ void AddPlatformPrefsDefaults(void)
 
 	// Which of the two is right depends on the System, not on the ROM, so the
 	// boot volume is asked before the emulator starts and "modelid" above is
-	// only the answer for a volume that will not say. Set modelidauto false to
-	// force the value in this file.
+	// only the answer for a volume that will not say. So is "addressing24":
+	// System 6 starts only in 24-bit mode. Set modelidauto false to force the
+	// values in this file.
 	PrefsReplaceBool("modelidauto", true);
 
 	PrefsReplaceInt32("cpu", 4);		// 68040
@@ -572,11 +577,14 @@ void SavePrefs(void)
 		"# Mac RAM in bytes. 268435456 is 256 MB, 134217728 is 128 MB.\n"
 		"# ramsize 268435456\n"
 		"#\n"
-		"# 5 = Mac IIci, for System 7.0 to 7.1. 14 = Quadra 900, for Mac OS 8.x.\n"
+		"# 5 = Mac IIci, for System 6 to 7.6. 14 = Quadra 900, for Mac OS 8.x.\n"
 		"# Read from the System on the boot volume unless modelidauto is false,\n"
-		"# in which case the value below is used as it stands.\n"
+		"# in which case the value below is used as it stands. So is\n"
+		"# addressing24, true for System 6: it starts only in 24-bit mode, with\n"
+		"# 8 MB of RAM at most.\n"
 		"# modelid 5\n"
 		"# modelidauto true\n"
+		"# addressing24 false\n"
 		"#\n"
 		"# 0 = Dynamic. 1 = every frame, 2 = 30 Hz, 6 = 10 Hz.\n"
 		"# frameskip 0\n"

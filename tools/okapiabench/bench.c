@@ -133,6 +133,19 @@ static void record(const char *name, unsigned long usec, unsigned long ticks, un
 	strncpy(r->extra, skipped ? "" : g_extra, sizeof r->extra - 1); r->extra[sizeof r->extra - 1] = 0;
 }
 
+int benchHasTrap(unsigned short trap)
+{
+#if defined(__ppc__)
+	return 1;	/* a Power Macintosh runs System 7.1.2 at least */
+#else
+	/* A Toolbox trap has bit 11 set. Gestalt's QuickDraw version is not
+	   enough: System 6 on a 32-bit QuickDraw ROM says 2.x and still has no
+	   CopyDeepMask. */
+	return NGetTrapAddress(trap, (trap & 0x0800) ? kToolboxTrapType : kOSTrapType)
+	       != NGetTrapAddress(_Unimplemented, kToolboxTrapType);
+#endif
+}
+
 int benchWants(const char *name)
 {
 #ifdef ONLY

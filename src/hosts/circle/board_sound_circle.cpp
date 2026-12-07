@@ -179,7 +179,7 @@ static TKernelTimerHandle s_hChimeTimer;
 // serves at its full rate — and searched in memory. Both buffers are taken once
 // and kept: a restart renders into the same ones.
 static const u32 CHIME_ROM_MAX   = 0x400000;       // the largest ROM image
-static const u32 CHIME_ROM_MIN   = 0x80000;        // the smallest that has a chime
+static const u32 CHIME_ROM_MIN   = 0x40000;        // the SE's and the Mac II's, the smallest that chime
 
 static u8 *s_pChimeRom;
 
@@ -228,10 +228,18 @@ static void ChimeTick (TKernelTimerHandle hTimer, void *pParam, void *pContext)
 // universal System, so a Mac OS 8.6 volume, PowerPC only, has none.
 static const char *ChimeRomPath (bool bPowerPCRunning)
 {
-    const bool bPowerPC = FirmwareStartupEngine (bPowerPCRunning ? FirmwareEnginePowerPC : FirmwareEngine68k)
+    // The 68k ROM its System takes: the SE's or the Mac II's before 7.0, when
+    // the card has them (FirmwareRom68kFor)
+    static char s_ROM68k[64];
+    const bool bPowerPC = FirmwareStartupEngine (bPowerPCRunning ? FirmwareEnginePowerPC : FirmwareEngine68k,
+                                                 s_ROM68k, sizeof s_ROM68k)
                         == FirmwareEnginePowerPC;
     const char *pROM = bPowerPC ? PrefsFindString ("romppc") : 0;
-    return pROM != 0 && *pROM != '\0' ? pROM : PrefsFindString ("rom");
+    if (pROM != 0 && *pROM != '\0')
+    {
+        return pROM;
+    }
+    return s_ROM68k[0] != '\0' ? s_ROM68k : PrefsFindString ("rom");
 }
 
 // Loads one ROM file, finds its chime and renders it into s_pChime. Says why

@@ -81,6 +81,10 @@ The target is Quadra-class on a small board, not a workstation.
 
 - Circle is GPL-3.0; Basilisk II and SheepShaver are GPL v2 **or later**; libhfs is GPL v2 or later. The combined work
   is distributed under **GPLv3** (`LICENSE`).
+- **A file a `patches/macemu/` patch adds is offered upstream**, so it carries upstream's licence:
+  `SPDX-License-Identifier: GPL-2.0-or-later` under its author's line (`asc.cpp`, `ppc-jit-arm64.cpp`). Code written
+  for Okapia alone keeps GPL-3.0-or-later even inside a patch (`open_firmware.cpp`, `heathrow.cpp`, `burgundy.cpp`),
+  and cannot go upstream as it stands.
 - **One exception, not part of the kernel**: `tools/okapiabench/`, a guest application, is **MIT**
   (`SPDX-License-Identifier: MIT`, its own `LICENSE`), so that any emulator or period machine can take its files.
   MIT code may enter the GPLv3 work; GPL code may not enter it. The application as built also links

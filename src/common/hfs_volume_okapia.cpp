@@ -513,9 +513,10 @@ bool HfsRepair (const char *pPath)
  *  before the emulator starts, from the volume itself.
  *
  *  Two things make this exact rather than a guess. The System file is found by
- *  type and creator ('zsys' / 'MACS'), not by name — the name is localised, and
- *  a French System is called "Système". And the version comes from its 'vers'
- *  resource, which is where the Finder's Get Info reads it too.
+ *  type and creator ('zsys' or 'ZSYS' / 'MACS'), not by name — the name is
+ *  localised, and a French System is called "Système" — and by its 'boot'
+ *  resources, which only the System file has. And the version comes from its
+ *  'vers' resource, which is where the Finder's Get Info reads it too.
  *
  *  Read-only throughout: libhfs writes nothing on a volume mounted that way,
  *  hfs_setfork's truncation included (file.c:16).
@@ -788,10 +789,130 @@ static hfsfile *OpenBlessedFile (hfsvol *pVolume, const char *pType, const char 
     return pFile;
 }
 
-// The System file of the blessed folder, resource fork selected.
+// The System file of the blessed folder, resource fork selected, and its name.
+// System 7 and later type it 'zsys'; System 6 types it 'ZSYS', and so are
+// Backgrounder, MultiFinder and the Scrapbook File beside it, measured on 6.0.8:
+// the System file is the one with 'boot' resources (every System from 6.0.8 to
+// 8.1 on hand has them, none of the others). Before 4.1 no System file has one,
+// the boot code being in the boot blocks only: a second pass takes the
+// ZSYS/MACS file that holds menu definitions and packages, which every System
+// file has and its neighbours (Scrapbook, Note Pad, Hard Disk 20) do not. Null
+// when the volume has no blessed folder, no System file in it, or no resource
+// fork.
 static hfsfile *OpenSystemFile (hfsvol *pVolume, char *pName, size_t nNameSize)
 {
-    return OpenBlessedFile (pVolume, "zsys", "MACS", 1, pName, nNameSize, 0);
+    hfsvolent Ent;
+    if (hfs_vstat (pVolume, &Ent) < 0 || Ent.blessed == 0 || hfs_setcwd (pVolume, Ent.blessed) < 0)
+    {
+        return 0;
+    }
+
+    hfsfile *pFile = 0;
+    for (int nPass = 0; nPass < 2 && pFile == 0; nPass++)
+    {
+        // ":" is libhfs for "the current directory" (volume.c, v_resolve).
+        hfsdir *pDir = hfs_opendir (pVolume, ":");
+        if (pDir == 0)
+        {
+            return 0;
+        }
+        hfsdirent DirEnt;
+        while (hfs_readdir (pDir, &DirEnt) == 0)
+        {
+            if (DirEnt.flags & HFS_ISDIR)
+            {
+                continue;
+            }
+            if (   (   strcmp (DirEnt.u.file.type, "zsys") != 0
+                    && strcmp (DirEnt.u.file.type, "ZSYS") != 0)
+                || strcmp (DirEnt.u.file.creator, "MACS") != 0)
+            {
+                continue;
+            }
+
+            pFile = hfs_open (pVolume, DirEnt.name);
+            if (pFile != 0 && hfs_setfork (pFile, 1) == 0)    // 1 = resource fork
+            {
+                const TResFork Fork = { pFile, 0, 0 };
+                if (nPass == 0 ? HasResourceType (Fork, "boot")
+                               : HasResourceType (Fork, "MDEF") && HasResourceType (Fork, "PACK"))
+                {
+                    if (pName != 0)
+                    {
+                        snprintf (pName, nNameSize, "%s", DirEnt.name);
+                    }
+                    break;
+                }
+            }
+            if (pFile != 0)
+            {
+                hfs_close (pFile);
+                pFile = 0;
+            }
+        }
+        hfs_closedir (pDir);
+    }
+    return pFile;
+}
+
+/*
+ *  A System before 6.0 has no 'vers': it states its version in 'STR ' 0,
+ *  "Version 3.2   2-Jun-86" up to 4.0, then "Macintosh System File Version 4.1".
+ *  The file's version is not the package's: System Software 1.0 carries System
+ *  .97, 5.0 and 5.1 carry 4.2 and 4.3. The package's is what people know, and
+ *  what 'vers' says from 6.0 on, so it is the one reported. False when the
+ *  string says nothing of the kind.
+ */
+static bool VersionFromString (hfsfile *pFile, THfsSystemVersion *pVersion)
+{
+    const TResFork Fork = { pFile, 0, 0 };
+    const unsigned long nLength = FindResource (Fork, "STR ", 0, 0);
+    char Str[64];
+    const unsigned long nWanted = nLength < sizeof Str - 1 ? nLength : sizeof Str - 1;
+    const unsigned long nGot = nWanted > 0 ? hfs_read (pFile, Str, nWanted) : 0;
+    if (nGot == 0 || nGot > sizeof Str - 1)
+    {
+        return false;
+    }
+    Str[nGot] = '\0';
+    for (unsigned long i = 0; i + 8 < nGot; i++)
+    {
+        if (memcmp (Str + i, "Version ", 8) != 0)
+        {
+            continue;
+        }
+        const char *p = Str + i + 8;
+        while (*p == ' ')
+        {
+            p++;
+        }
+        unsigned nMajor = 0;
+        while (*p >= '0' && *p <= '9')
+        {
+            nMajor = nMajor * 10 + (unsigned) (*p++ - '0');
+        }
+        if (*p != '.' || p[1] < '0' || p[1] > '9')
+        {
+            return false;
+        }
+        unsigned nMinor = (unsigned) (p[1] - '0');
+        if (nMajor == 0)
+        {
+            nMajor = 1;                     // .97: System Software 1.0
+            nMinor = 0;
+        }
+        else if (nMajor == 4 && nMinor >= 2)
+        {
+            nMajor = 5;                     // 4.2 and 4.3: 5.0 and 5.1
+            nMinor -= 2;
+        }
+        pVersion->nMajor  = nMajor;
+        pVersion->nMinor  = nMinor;
+        pVersion->nBugfix = 0;
+        snprintf (pVersion->Short, sizeof pVersion->Short, "%u.%u", nMajor, nMinor);
+        return true;
+    }
+    return false;
 }
 
 /*
@@ -1522,6 +1643,10 @@ bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion)
 
                 bOk = true;
             }
+        }
+        if (!bOk)
+        {
+            bOk = VersionFromString (pFile, pVersion);
         }
         hfs_close (pFile);
     }

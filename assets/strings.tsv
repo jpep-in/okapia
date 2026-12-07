@@ -116,6 +116,7 @@ no_system	No system	Aucun système
 cpu_68k	68k	68k
 cpu_powerpc	PowerPC	PowerPC
 cpu_universal	universal	universel
+addressing_24	24-bit	24 bits
 emulator	Emulator	Émulateur
 emulator_68k	68k (Basilisk II)	68k (Basilisk II)
 emulator_powerpc	PowerPC (SheepShaver)	PowerPC (SheepShaver)
@@ -284,6 +285,9 @@ display_window_ready	The boot menu is drawn again at this size.	Le menu de déma
 apply	Apply	Appliquer
 decimal_point	.	,
 welcome_fl_68k	68K	68K
+welcome_fl_se	SE	SE
+welcome_fl_macii	Mac II	Mac II
+welcome_fl_quadra	Quadra	Quadra
 welcome_fl_ppc	PowerPC	PowerPC
 welcome_fl_universal	universal	universel
 welcome_rom_choose	Choose…	Choisir…
@@ -291,6 +295,10 @@ welcome_rom_replace	Replace…	Remplacer…
 welcome_rom_listen	Listen	Écouter
 welcome_rom_none	None.	Aucune.
 welcome_rom_none_68k	Recommended: a Quadra or Centris 610, 650 or 800’s (1993, F1ACAD13).	Recommandée : celle d’un Quadra ou Centris 610, 650 ou 800 (1993, F1ACAD13).
+welcome_rom_none_se	Optional, for Systems 1.0 to 4.0: a Macintosh SE’s (1987, B2E362A8).	Facultative, pour les Systems 1.0 à 4.0 : celle d’un Macintosh SE (1987, B2E362A8).
+welcome_rom_none_macii	Optional, for Systems 4.1 to 6.0.8: a Macintosh II’s (1987, 9779D2C4).	Facultative, pour les Systems 4.1 à 6.0.8 : celle d’un Macintosh II (1987, 9779D2C4).
+welcome_rom_starts_se	Starts Systems 1.0 to 4.0, in black and white.	Démarre les Systems 1.0 à 4.0, en noir et blanc.
+welcome_rom_starts_macii	Starts Systems 4.1 to 6.0.8, in colour.	Démarre les Systems 4.1 à 6.0.8, en couleur.
 welcome_rom_none_ppc	Recommended: a Power Macintosh 9600’s (Old World), for Mac OS 7.5.2 to 9.0.4.	Recommandée : celle d’un Power Macintosh 9600 (Old World), pour Mac OS 7.5.2 à 9.0.4.
 welcome_rom_starts_68k	Starts System 7.0.1 to Mac OS 8.1.	Démarre System 7.0.1 à Mac OS 8.1.
 welcome_rom_starts_old	Starts Mac OS 7.5.2 to 9.0.4.	Démarre Mac OS 7.5.2 à 9.0.4.

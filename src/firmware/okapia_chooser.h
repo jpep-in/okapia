@@ -61,6 +61,7 @@ struct TChooserVolume
     char Name[28];
     char System[32];                    // "7.1.2"; empty when there is none
     TChooserCPU CPU;                    // and which processor it is built for
+    bool bAddr24;                       // its System starts only in 24-bit mode (System 6)
     // Which emulator starts it. A System built for one processor settles it —
     // there is nothing to ask — and a universal one does not, so this is the
     // user's answer and it is remembered per volume. Only CPU68k and
@@ -75,6 +76,9 @@ struct TChooserVolume
     unsigned long nTotalKB;             // what a read-only volume is asked for
     char Rom[32];                       // its own "Mac OS ROM" (type tbxi), by name; "" for none
     char RomVersion[16];                // and its 'vers', "1.1.2"; "" when it states none
+    // Which of the card's 68k ROMs its System takes (RomForSystem, okapia_rom.h):
+    // 0 `rom`, 1 the SE's, 2 the Mac II's, the index into Rom68kOld plus one
+    unsigned char nRom68k;
     // Fast start when this volume starts the Macintosh: guest time at
     // GUEST_CLOCK_FAST_SPEED until the Finder (guest_clock.cpp). Per volume,
     // because it helps where the start is long and idles cleanly (Mac OS 9.1
@@ -118,6 +122,10 @@ struct TChooser
     // its header does not say.
     char           Rom68kName[24], Rom68kVersion[16];
     char           RomPowerPCName[24], RomPowerPCVersion[16];
+    // The SE's and the Mac II's, as each start finds them (`romse`, `romii`,
+    // else the first on the card: FirmwareRom68kFor), with what they say
+    char           Rom68kOld[2][64];
+    char           Rom68kOldName[2][24], Rom68kOldVersion[2][16];
 };
 
 // Start, shut down, forget the PRAM and the other pages belong to the window

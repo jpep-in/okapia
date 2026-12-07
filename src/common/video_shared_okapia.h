@@ -63,6 +63,7 @@ bool VideoScreenShadow (u32 nBytes);
 void VideoScreenClose (void);
 
 unsigned VideoScreenOutputWidth (void);
+unsigned VideoOutputScale (void);       // output pixels per Mac pixel, 1 or more
 unsigned VideoScreenOutputHeight (void);
 u32      VideoScreenShadowBytes (void);
 

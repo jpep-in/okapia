@@ -35,6 +35,12 @@ static u32              s_nShadowBytes;
 static TCompositor      s_Compositor;
 static bool             s_bReady;
 
+// How many output pixels a Mac pixel takes: the old ROMs' mouse (input_okapia.cpp)
+unsigned VideoOutputScale (void)
+{
+    return s_Compositor.nScale != 0 ? s_Compositor.nScale : 1;
+}
+
 // Composite one VBL in this many. Upstream exposes it as "frameskip", on the
 // same scale as Basilisk's Window Refresh Rate menu — 60 Hz = 1, 30 = 2,
 // 15 = 4, 10 = 6, 7.5 = 8, 5 = 12 — and 0 means Dynamic.

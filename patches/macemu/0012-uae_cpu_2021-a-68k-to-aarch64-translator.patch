@@ -71,7 +71,7 @@ index 9a794b48..9c19688e 100644
  
  	init_m68k();
 +#ifdef JIT_ARM64
-+	UseJITArm64 = PrefsFindBool("jit") && jit_arm64_init();
++	UseJITArm64 = PrefsFindBool("jit") && !TwentyFourBitAddressing && jit_arm64_init();
 +	if (UseJITArm64)
 +		printf("68k to AArch64 translator enabled\n");
 +#endif

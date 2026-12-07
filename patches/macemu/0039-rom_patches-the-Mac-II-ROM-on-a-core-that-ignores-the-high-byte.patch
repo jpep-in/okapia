@@ -1,0 +1,527 @@
+rom_patches: the Mac II ROM on a core that ignores the high byte
+
+The Mac II's ROM ($0178, 256 KB, 9779D2C4) is not 32-bit clean, so
+until now only a banks build could have run it, and none did. On a
+direct-addressing core that ignores the high byte (0034,
+DIRECT_ADDRESSING_24BIT) it starts System 6 and earlier in 24-bit
+mode, as the Mac II did.
+
+patch_rom_II(), from Apple's MacIIROM.map and the ROM itself:
+ - the power-on tests skipped (StartTest $2A14, out at $2B88), the IWM
+   and SCSI left to our drivers, the 60 Hz interrupt and VBLINT as on
+   the IIci, our drivers installed at INITIOMGR's _Open of .Sound;
+ - ClkNoMem, ADBOp, the Time Manager, SCSIDispatch and PowerOff through
+   the trap table, the drivers where .Sony was, found through the
+   ROM's resource map, a classic one (find_rom_resource_ii);
+ - no SCSI disk to wait for, no ADB bus reset to wait on, fixed delay
+   timings instead of a VIA calibration, vCheckLoad as on the IIci;
+ - video in slot E, the only place this ROM looks (slots 9 to E): the
+   declaration ROM moves from the end of the main ROM to the top of
+   slot E's 24-bit and 32-bit views (SlotROMToSlot, slot_rom.cpp),
+   minorBase relative to the slot, the frame buffer at $E00000; the
+   other slots read empty; the default mode the port's depth and the
+   default video slot E's, whatever PRAM says; DoVBLTask($E) at each
+   VBL, the cursor's task being in slot E's queue;
+ - _SwapMMUMode: no MMU, so the mode is the mask, $00FFFFFF or
+   $0FFFFFFF, which keeps the slot nibble for the Slot Manager's
+   32-bit reads at $FsFFFFFF (EMUL_OP_SWAP_MMU_MODE).
+
+The port's block must span 256 MB for those reads, hold the RAM (8 MB
+at most) and the ROM at $800000; InitAll() refuses otherwise. The CPU
+is a 68020, as the Mac II's: the ROM takes any later one for a 68020,
+and Gestalt then asks FSAVE which FPU it has, which a 68040's frame
+does not answer, so the 68881 went unseen. The
+offsets are this ROM's alone: another $0178 ROM, the IIx's, is
+refused. video.cpp changes the declaration ROM wherever it is
+(SlotROMHost).
+
+diff --git a/BasiliskII/src/emul_op.cpp b/BasiliskII/src/emul_op.cpp
+index 45b69258..f60df36f 100644
+--- a/BasiliskII/src/emul_op.cpp
++++ b/BasiliskII/src/emul_op.cpp
+@@ -224,6 +224,19 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 			D(bug("Fix boot stack %08x\n", r->a[1]));
+ 			break;
+ 
++#if DIRECT_ADDRESSING_24BIT
++		case M68K_EMUL_OP_SWAP_MMU_MODE: {	// _SwapMMUMode on the Mac II ROM (rom_patches.cpp)
++			// d0.b the mode asked for, the old one back in d0. With no MMU the mode is the mask:
++			// the 32-bit one keeps the slot nibble, so that $FsXXXXXX reaches slot s's window.
++			const uint8 old_mode = ReadMacInt8(0xcb2);	// MMU32Bit
++			const uint8 new_mode = (r->d[0] & 0xff) ? 1 : 0;
++			WriteMacInt8(0xcb2, new_mode);
++			MEMAddrMask = new_mode ? 0x0fffffff : 0x00ffffff;
++			r->d[0] = old_mode;
++			break;
++		}
++#endif
++
+ 		case M68K_EMUL_OP_FIX_MEMSIZE: {	// Set correct logical and physical memory size
+ 			D(bug("Fix MemSize\n"));
+ 			uint32 diff = ReadMacInt32(0x1ef8) - ReadMacInt32(0x1ef4);	// Difference between logical and physical size
+@@ -486,6 +499,13 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
+ 						M68kRegisters r2;
+ 						r2.d[0] = 0;
+ 						Execute68kTrap(0xa072, &r2);
++					} else if (ROMVersion == ROM_VERSION_II) {
++						// Call DoVBLTask($E): the video card is in slot E, whose queue
++						// AttachVBL made the main screen's, the cursor task's with it.
++						// A real card calls it from its slot interrupt.
++						M68kRegisters r2;
++						r2.d[0] = 0x0e;
++						Execute68kTrap(0xa072, &r2);
+ 					}
+ 
+ 					r->d[0] = 1;			// Flag: 68k interrupt routine executes VBLTasks etc.
+diff --git a/BasiliskII/src/include/emul_op.h b/BasiliskII/src/include/emul_op.h
+index e7684127..a8f7febb 100644
+--- a/BasiliskII/src/include/emul_op.h
++++ b/BasiliskII/src/include/emul_op.h
+@@ -91,6 +91,7 @@ enum {
+ 	M68K_EMUL_OP_DEBUGUTIL,
+ 	M68K_EMUL_OP_IDLE_TIME,
+ 	M68K_EMUL_OP_SUSPEND,
++	M68K_EMUL_OP_SWAP_MMU_MODE,		// _SwapMMUMode on a ROM that is not 32-bit clean, with no MMU
+ 	M68K_EMUL_OP_MAX				// highest number
+ };
+ 
+diff --git a/BasiliskII/src/include/slot_rom.h b/BasiliskII/src/include/slot_rom.h
+index 891c60ce..02399cd2 100644
+--- a/BasiliskII/src/include/slot_rom.h
++++ b/BasiliskII/src/include/slot_rom.h
+@@ -23,5 +23,7 @@
+ 
+ extern bool InstallSlotROM(void);
+ extern void ChecksumSlotROM(void);
++extern void SlotROMToSlot(uint8 *top24, uint8 *top32, uint32 minor_base);
++extern uint8 *SlotROMHost(uint32 addr);
+ 
+ #endif
+diff --git a/BasiliskII/src/main.cpp b/BasiliskII/src/main.cpp
+index 096d0c66..e80fbaa3 100644
+--- a/BasiliskII/src/main.cpp
++++ b/BasiliskII/src/main.cpp
+@@ -86,6 +86,20 @@ bool InitAll(const char *vmdir)
+ 			FPUType = PrefsFindBool("fpu") ? 1 : 0;
+ 			if (CPUType == 4) FPUType = 1;	// 68040 always with FPU
+ 			TwentyFourBitAddressing = true;
++#if DIRECT_ADDRESSING_24BIT
++			// A Mac II: a 68020 and a 68881. The ROM takes any later CPU for a 68020 (CPUFlag), so
++			// Gestalt then asks FSAVE which FPU it is, and a 68040's frame ($41) is none it knows:
++			// no FPU at all (GestaltGlue.a, getFPUType). A 68030 would want its PMMU set up (PMOVE).
++			CPUType = 2;
++			FPUType = PrefsFindBool("fpu") ? 1 : 0;
++			// Not 32-bit clean: the core ignores the high byte from the start, so the 16 MB a 24-bit
++			// Mac sees must hold the RAM, at most 8 MB, and the ROM at $800000 (rom_patches.cpp).
++			if (RAMSize > 0x00800000 || ROMBaseMac != 0x00800000) {
++				ErrorAlert("The Mac II ROM needs at most 8 MB of RAM and the ROM at $800000.");
++				return false;
++			}
++			MEMAddrMask = 0x00ffffff;
++#endif
+ 			break;
+ 		case ROM_VERSION_32:
+ 			CPUType = PrefsFindInt32("cpu");
+@@ -193,6 +207,11 @@ bool InitAll(const char *vmdir)
+ 	const monitor_desc &main_monitor = *VideoMonitors[0];
+ 	XPRAM[0x58] = uint8(main_monitor.depth_to_apple_mode(main_monitor.get_current_mode().depth));
+ 	XPRAM[0x59] = 0;
++	if (ROMVersion == ROM_VERSION_II) {
++		// The Mac II ROM opens the video _GetVideoDefault names, XPRAM $80 (slot) and $81 (sResource)
++		XPRAM[0x80] = 0x0e;
++		XPRAM[0x81] = main_monitor.get_slot_id();
++	}
+ 
+ #if EMULATED_68K
+ 	// Init 680x0 emulation (this also activates the memory system which is needed for PatchROM())
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+index 44e8f6de..9910f7b0 100644
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -834,7 +834,11 @@ bool CheckROM(void)
+ 	ROMVersion = ntohs(*(uint16 *)(ROMBaseHost + 8));
+ 
+ #if REAL_ADDRESSING || DIRECT_ADDRESSING
+-	// Real and direct addressing modes require a 32-bit clean ROM
++	// Real and direct addressing modes require a 32-bit clean ROM, or a core that ignores the high byte
++#if DIRECT_ADDRESSING_24BIT
++	if (ROMVersion == ROM_VERSION_II)
++		return true;
++#endif
+ 	return ROMVersion == ROM_VERSION_32;
+ #else
+ 	// Virtual addressing mode works with 32-bit clean Mac II ROMs and Classic ROMs
+@@ -1683,6 +1687,223 @@ static bool patch_rom_32(void)
+ 	return true;
+ }
+ 
++#if DIRECT_ADDRESSING_24BIT
++/*
++ *  The Mac II ROM ($0178, 256 KB, 1987): offsets from Apple's MacIIROM.map and the ROM itself.
++ *  Not 32-bit clean, so only on a core that ignores the high byte (MEMAddrMask): $00FFFFFF in
++ *  24-bit mode, $0FFFFFFF in 32-bit mode, which _SwapMMUMode switches between (EMUL_OP_SWAP_MMU_MODE).
++ *  The port's memory block must span 256 MB: the Slot Manager reads card ROMs at $FsFFFFFF.
++ */
++
++// This ROM keeps its resources in a classic resource map, four bytes past the pointer at $1A,
++// data offsets absolute in the ROM; the linked list of later ROMs came after it.
++static uint32 find_rom_resource_ii(uint32 s_type, int16 s_id)
++{
++	const uint32 map = ReadMacInt32(ROMBaseMac + 0x1a) + 4;
++	const uint32 tl = map + ReadMacInt16(ROMBaseMac + map + 24);
++	const int ntypes = ReadMacInt16(ROMBaseMac + tl) + 1;
++	for (int i = 0; i < ntypes; i++) {
++		const uint32 te = ROMBaseMac + tl + 2 + 8 * i;
++		if (ReadMacInt32(te) != s_type)
++			continue;
++		const int nrefs = ReadMacInt16(te + 4) + 1;
++		const uint32 refs = ROMBaseMac + tl + ReadMacInt16(te + 6);
++		for (int k = 0; k < nrefs; k++)
++			if ((int16)ReadMacInt16(refs + 12 * k) == s_id)
++				return ReadMacInt32(refs + 12 * k + 4) & 0xffffff;
++	}
++	return 0;
++}
++
++static bool patch_rom_II(void)
++{
++	uint16 *wp;
++
++	// The offsets below are this ROM's: the IIx's (97221136) has the same version and others
++	if (ntohl(*(uint32 *)ROMBaseHost) != 0x9779d2c4)
++		return false;
++
++	// StartTest ($2A14): skip the power-on tests and leave as they do when all pass, at $2B88:
++	// the stack at the top of RAM, d7 clear, the vectors copied, then STARTINIT1.
++	wp = (uint16 *)(ROMBaseHost + 0x2a14);
++	*wp++ = htons(0x2e7c);			// movea.l #RAMSize,sp
++	*wp++ = htons(RAMSize >> 16);
++	*wp++ = htons(RAMSize & 0xffff);
++	*wp++ = htons(0x7e00);			// moveq #0,d7
++	*wp++ = htons(0x7c00);			// moveq #0,d6
++	*wp++ = htons(0x6000);			// bra.w $2B88
++	*wp++ = htons(0x2b88 - 0x2a20);
++
++	// STARTINIT1: neither the IWM ($A2, bsr INITIWM) nor SCSI ($A6, bsr INITSCSI); our drivers replace both.
++	wp = (uint16 *)(ROMBaseHost + 0xa2);
++	*wp++ = htons(M68K_NOP); *wp++ = htons(M68K_NOP);
++	*wp++ = htons(M68K_NOP); *wp++ = htons(M68K_NOP);
++
++	// LVL1INT ($607C): no VIA to read, the interrupt is always the 60 Hz one (vIFR bit 1).
++	wp = (uint16 *)(ROMBaseHost + 0x6096);
++	*wp++ = htons(0x7002);			// moveq #2,d0
++	*wp++ = htons(M68K_NOP); *wp++ = htons(M68K_NOP); *wp = htons(M68K_NOP);
++
++	// VBLINT ($6182), the IIci's $A296 to the byte: our IRQ there, rts at $6180 when nothing is due.
++	wp = (uint16 *)(ROMBaseHost + 0x6182);
++	*wp++ = htons(M68K_NOP);
++	*wp++ = htons(M68K_NOP);
++	*wp++ = htons(M68K_EMUL_OP_IRQ);
++	*wp++ = htons(0x4a80);			// tst.l d0
++	*wp = htons(0x67f4);			// beq $6180
++
++	// INITIOMGR: the _Open of .Sound ($DCE) installs our drivers instead, as $1142 on the IIci.
++	wp = (uint16 *)(ROMBaseHost + 0xdce);
++	*wp = htons(M68K_EMUL_OP_INSTALL_DRIVERS);
++
++	// ClkNoMem, through the trap table as on the IIci ($DDD6): PRAM and clock from the host.
++	uint32 base = find_rom_trap(0xa053);
++	if (base == 0)
++		return false;
++	wp = (uint16 *)(ROMBaseHost + base);
++	*wp++ = htons(M68K_EMUL_OP_CLKNOMEM);
++	*wp = htons(0x4ed5);			// jmp (a5)
++
++	// The drivers go where .Sony was, found through the resource map.
++	sony_offset = find_rom_resource_ii(FOURCC('D','R','V','R'), 4);
++	if (sony_offset == 0)
++		return false;
++	memcpy(ROMBaseHost + sony_offset, sony_driver, sizeof(sony_driver));
++	memcpy(ROMBaseHost + sony_offset + 0x100, disk_driver, sizeof(disk_driver));
++	memcpy(ROMBaseHost + sony_offset + 0x200, cdrom_driver, sizeof(cdrom_driver));
++	SonyDiskIconAddr = ROMBaseMac + sony_offset + 0x400;
++	memcpy(ROMBaseHost + sony_offset + 0x400, SonyDiskIcon, sizeof(SonyDiskIcon));
++	SonyDriveIconAddr = ROMBaseMac + sony_offset + 0x600;
++	memcpy(ROMBaseHost + sony_offset + 0x600, SonyDriveIcon, sizeof(SonyDriveIcon));
++	DiskIconAddr = ROMBaseMac + sony_offset + 0x800;
++	memcpy(ROMBaseHost + sony_offset + 0x800, DiskIcon, sizeof(DiskIcon));
++	CDROMIconAddr = ROMBaseMac + sony_offset + 0xa00;
++	memcpy(ROMBaseHost + sony_offset + 0xa00, CDROMIcon, sizeof(CDROMIcon));
++
++	serd_offset = find_rom_resource_ii(FOURCC('S','E','R','D'), 0);
++	if (serd_offset) {
++		wp = (uint16 *)(ROMBaseHost + serd_offset + 12);
++		*wp++ = htons(M68K_EMUL_OP_SERD);
++		*wp = htons(M68K_RTS);
++		memcpy(ROMBaseHost + serd_offset + 0x100, ain_driver, sizeof(ain_driver));
++		memcpy(ROMBaseHost + serd_offset + 0x200, aout_driver, sizeof(aout_driver));
++		memcpy(ROMBaseHost + serd_offset + 0x300, bin_driver, sizeof(bin_driver));
++		memcpy(ROMBaseHost + serd_offset + 0x400, bout_driver, sizeof(bout_driver));
++	}
++
++	// ADBOp, the Time Manager and SCSI, as in patch_rom_32
++	if (!find_rom_trap(0xa07c) || !find_rom_trap(0xa058) || !find_rom_trap(0xa059) || !find_rom_trap(0xa05a))
++		return false;
++	memcpy(ROMBaseHost + find_rom_trap(0xa07c), adbop_patch, sizeof(adbop_patch));
++
++	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa058));	// InsTime()
++	*wp++ = htons(M68K_EMUL_OP_INSTIME);
++	*wp = htons(M68K_RTS);
++	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa059));	// RmvTime()
++	*wp++ = htons(0x40e7);			// move sr,-(sp)
++	*wp++ = htons(0x007c);			// ori #$0700,sr
++	*wp++ = htons(0x0700);
++	*wp++ = htons(M68K_EMUL_OP_RMVTIME);
++	*wp++ = htons(0x46df);			// move (sp)+,sr
++	*wp = htons(M68K_RTS);
++	wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa05a));	// PrimeTime()
++	*wp++ = htons(0x40e7);			// move sr,-(sp)
++	*wp++ = htons(0x007c);			// ori #$0700,sr
++	*wp++ = htons(0x0700);
++	*wp++ = htons(M68K_EMUL_OP_PRIMETIME);
++	*wp++ = htons(0x46df);			// move (sp)+,sr
++	*wp++ = htons(M68K_RTS);
++	microseconds_offset = (uint8 *)wp - ROMBaseHost;
++	*wp++ = htons(M68K_EMUL_OP_MICROSECONDS);
++	*wp++ = htons(M68K_RTS);
++	debugutil_offset = (uint8 *)wp - ROMBaseHost;
++	*wp++ = htons(M68K_EMUL_OP_DEBUGUTIL);
++	*wp = htons(M68K_RTS);
++
++	if (find_rom_trap(0xa815)) {				// SCSIDispatch()
++		wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa815));
++		*wp++ = htons(M68K_EMUL_OP_SCSI_DISPATCH);
++		*wp++ = htons(0x2e49);			// move.l a1,a7
++		*wp = htons(M68K_JMP_A0);
++	}
++	if (find_rom_trap(0xa05b)) {				// PowerOff()
++		wp = (uint16 *)(ROMBaseHost + find_rom_trap(0xa05b));
++		*wp = htons(M68K_EMUL_OP_SHUTDOWN);
++	}
++
++	// WaitForInternal ($15EA): no internal SCSI disk to wait 20 s for.
++	wp = (uint16 *)(ROMBaseHost + 0x15f8);
++	*wp = htons(0x606c);			// bne -> bra $1666
++
++	// InitADB ($6D80): the bus reset runs on VIA shift-register interrupts and is waited for
++	// at $6DD8 on bit 5 of ADBBase+349; no VIA, so neither start it ($6DCC bset, $6DD2 bsr) nor wait.
++	wp = (uint16 *)(ROMBaseHost + 0x6dcc);
++	*wp++ = htons(M68K_NOP); *wp++ = htons(M68K_NOP); *wp++ = htons(M68K_NOP);
++	*wp = htons(M68K_NOP);			// bsr.s $6DEA
++
++	// vCheckLoad: the same jump through $7F0 as $1B8F4 on the IIci, at $13078 before VCHECKLOAD.
++	wp = (uint16 *)(ROMBaseHost + 0x13078);
++	*wp++ = htons(M68K_JMP);
++	*wp++ = htons((ROMBaseMac + sony_offset + 0x300) >> 16);
++	*wp = htons((ROMBaseMac + sony_offset + 0x300) & 0xffff);
++	wp = (uint16 *)(ROMBaseHost + sony_offset + 0x300);
++	*wp++ = htons(0x2f03);			// move.l d3,-(sp) (save type)
++	*wp++ = htons(0x2078);			// move.l $07f0,a0
++	*wp++ = htons(0x07f0);
++	*wp++ = htons(M68K_JSR_A0);
++	*wp++ = htons(0x221f);			// move.l (sp)+,d1 (restore type)
++	*wp++ = htons(M68K_EMUL_OP_CHECKLOAD);
++	*wp = htons(M68K_RTS);
++
++	// SETUPTIMEK ($560): no VIA timer to calibrate on, and an interrupt taken there lands in the
++	// early exception table. Fixed timings instead, as at $800 on the IIci.
++	wp = (uint16 *)(ROMBaseHost + 0x560);
++	*wp++ = htons(0x31fc); *wp++ = htons(10000); *wp++ = htons(0x0d00);	// move.w #10000,TimeDBRA
++	*wp++ = htons(0x31fc); *wp++ = htons(10000); *wp++ = htons(0x0d02);	// move.w #10000,TimeSCCDB
++	*wp++ = htons(0x31fc); *wp++ = htons(10000); *wp++ = htons(0x0b24);	// move.w #10000,TimeSCSIDB
++	*wp = htons(M68K_RTS);
++
++	// _SwapMMUMode ($3A8A): no HMMU, so the mode is the mask (emul_op.cpp).
++	wp = (uint16 *)(ROMBaseHost + 0x3a8a);
++	*wp++ = htons(M68K_EMUL_OP_SWAP_MMU_MODE);
++	*wp = htons(M68K_RTS);
++
++	// Video: a NuBus card in slot E, the only place this ROM looks (slots 9-E). SFindDevBase gives
++	// $FEE00000 + minorBase, whose low 24 bits are slot E's 24-bit window, so one address serves
++	// both modes as long as the mask follows the mode. The declaration ROM goes to the top of both
++	// views of slot E, minorBase relative (0: the frame buffer at $E00000), and the end of the main
++	// ROM, where InstallSlotROM() builds it, gets this ROM's own data back. The other slots read empty.
++	{
++		static uint8 saved[0x1000];	// at least what InstallSlotROM() writes (slot_rom.cpp, srom)
++		memcpy(saved, ROMBaseHost + ROMSize - sizeof(saved), sizeof(saved));
++		if (!InstallSlotROM())
++			return false;
++		memcpy(ROMBaseHost + ROMSize - sizeof(saved), saved, sizeof(saved));
++		SlotROMToSlot(RAMBaseHost + 0x00f00000, RAMBaseHost + 0x0f000000, 0);
++		for (uint32 slot = 9; slot <= 0xd; slot++)
++			memset(RAMBaseHost + (slot << 24) + 0x00ff0000, 0, 0x10000);
++	}
++
++	// GETDEFVIDMODE ($9F6): with no valid mode in the slot's PRAM it falls back to $80, one bit.
++	// The port's depth instead, at $A2C (stored back) and $A3A (returned).
++	const uint16 mode = VideoMonitors[0]->get_apple_mode();
++	wp = (uint16 *)(ROMBaseHost + 0xa2e);
++	*wp = htons(mode);
++	wp = (uint16 *)(ROMBaseHost + 0xa3e);
++	*wp = htons(mode);
++
++	// OPNVIDDEFLT ($928): the default video is ours, slot E, whatever PRAM says. spSlot and spID
++	// are adjacent bytes: one word (odd address, fine on a 68020), 10 bytes as before.
++	wp = (uint16 *)(ROMBaseHost + 0x930);
++	*wp++ = htons(0x357c);			// move.w #$0Eid,spSlot(a2)
++	*wp++ = htons(0x0e00 | VideoMonitors[0]->get_slot_id());
++	*wp++ = htons(0x0031);
++	*wp++ = htons(M68K_NOP);
++	*wp = htons(M68K_NOP);
++	return true;
++}
++#endif
++
+ bool PatchROM(void)
+ {
+ 	// Print some information about the ROM
+@@ -1699,6 +1920,12 @@ bool PatchROM(void)
+ 			if (!patch_rom_32())
+ 				return false;
+ 			break;
++#if DIRECT_ADDRESSING_24BIT
++		case ROM_VERSION_II:
++			if (!patch_rom_II())
++				return false;
++			break;
++#endif
+ 		default:
+ 			return false;
+ 	}
+diff --git a/BasiliskII/src/slot_rom.cpp b/BasiliskII/src/slot_rom.cpp
+index d46d0329..78d4e849 100644
+--- a/BasiliskII/src/slot_rom.cpp
++++ b/BasiliskII/src/slot_rom.cpp
+@@ -45,6 +45,11 @@ static uint32 p;
+ // Length of slot ROM
+ static int slot_rom_size = 0;
+ 
++// Where the declaration ROM is: the end of the main ROM, or the top of a slot's two views
++// (SlotROMToSlot()). In a slot its bytes are srom's, and ChecksumSlotROM() copies them out.
++static uint8 *slot_views[2];
++static int slot_minor_base = -1;	// offset of the first monitor's minorBase, -1 before InstallSlotROM()
++
+ 
+ /*
+  *  Construct slot declaration ROM and copy it into the Mac ROM (must be called after VideoInit())
+@@ -183,6 +188,7 @@ static uint32 VMonitor(const monitor_desc &m, uint32 videoType, uint32 videoName
+ 	uint32 ret;
+ 
+ 	minorBase = p;
++	if (slot_minor_base < 0) slot_minor_base = p;
+ 	Long(m.get_mac_frame_base());	// Frame buffer base
+ 	minorLength = p;
+ 	Long(0);					// Frame buffer size (unspecified)
+@@ -246,6 +252,8 @@ bool InstallSlotROM(void)
+ 	char str[256];
+ 	int i;
+ 	p = 0;
++	slot_minor_base = -1;
++	slot_views[0] = slot_views[1] = NULL;
+ 
+ 	// Board sResource
+ 	boardType = p;						// Literals
+@@ -461,7 +469,7 @@ bool InstallSlotROM(void)
+ void ChecksumSlotROM(void)
+ {
+ 	// Calculate CRC
+-	uint8 *p = ROMBaseHost + ROMSize - slot_rom_size;
++	uint8 *p = slot_views[0] ? srom : ROMBaseHost + ROMSize - slot_rom_size;
+ 	p[slot_rom_size - 12] = 0;
+ 	p[slot_rom_size - 11] = 0;
+ 	p[slot_rom_size - 10] = 0;
+@@ -475,4 +483,41 @@ void ChecksumSlotROM(void)
+ 	p[slot_rom_size - 11] = crc >> 16;
+ 	p[slot_rom_size - 10] = crc >> 8;
+ 	p[slot_rom_size - 9] = crc;
++	for (int i = 0; i < 2; i++)
++		if (slot_views[i])
++			memcpy(slot_views[i], srom, slot_rom_size);
++}
++
++
++/*
++ *  Move the declaration ROM from the end of the main ROM to a slot, for a ROM that looks for
++ *  video in the slots only (the Mac II's): host addresses just past the top of the slot's
++ *  24-bit and 32-bit views. minorBase becomes relative to the slot, and the end of the main
++ *  ROM is the caller's to restore.
++ */
++
++void SlotROMToSlot(uint8 *top24, uint8 *top32, uint32 minor_base)
++{
++	if (slot_minor_base >= 0) {
++		srom[slot_minor_base + 0] = minor_base >> 24;
++		srom[slot_minor_base + 1] = minor_base >> 16;
++		srom[slot_minor_base + 2] = minor_base >> 8;
++		srom[slot_minor_base + 3] = minor_base;
++	}
++	slot_views[0] = top24 - slot_rom_size;
++	slot_views[1] = top32 - slot_rom_size;
++	ChecksumSlotROM();
++}
++
++
++/*
++ *  Where to change a byte of the declaration ROM the Slot Manager found at a Mac address
++ *  (the main ROM's, or in a slot the copy ChecksumSlotROM() hands out)
++ */
++
++uint8 *SlotROMHost(uint32 addr)
++{
++	if (slot_views[0])
++		return srom + slot_rom_size - (0x100000 - (addr & 0xfffff));	// both views end on 1 MB
++	return ROMBaseHost + (addr - ROMBaseMac);
+ }
+diff --git a/BasiliskII/src/video.cpp b/BasiliskII/src/video.cpp
+index bd78fdbd..8f49767b 100644
+--- a/BasiliskII/src/video.cpp
++++ b/BasiliskII/src/video.cpp
+@@ -30,6 +30,7 @@
+ #include <stdio.h>
+ 
+ #include "sysdeps.h"
++#include "rom_patches.h"
+ #include "cpu_emulation.h"
+ #include "main.h"
+ #include "macos_util.h"
+@@ -392,11 +393,14 @@ void monitor_desc::switch_mode(vector<video_mode>::const_iterator it, uint32 par
+ 	WriteMacInt8(slot_param + spID, 0x0a); // minorBase
+ 	r.d[0] = 0x0006;
+ 	Execute68kTrap(0xa06e, &r); // SFindStruct()
+-	uint32 minor_base = ReadMacInt32(slot_param + spPointer) - ROMBaseMac;
+-	ROMBaseHost[minor_base + 0] = mac_frame_base >> 24;
+-	ROMBaseHost[minor_base + 1] = mac_frame_base >> 16;
+-	ROMBaseHost[minor_base + 2] = mac_frame_base >> 8;
+-	ROMBaseHost[minor_base + 3] = mac_frame_base;
++	// The declaration ROM may be a slot's rather than in the main ROM (the Mac II's, slot E),
++	// where minorBase is relative to the slot's base.
++	uint8 *minor_base = SlotROMHost(ReadMacInt32(slot_param + spPointer));
++	const uint32 frame_base = ROMVersion == ROM_VERSION_II ? (mac_frame_base & 0x000fffff) : mac_frame_base;
++	minor_base[0] = frame_base >> 24;
++	minor_base[1] = frame_base >> 16;
++	minor_base[2] = frame_base >> 8;
++	minor_base[3] = frame_base;
+ 
+ 	// Patch video mode parameter table
+ 	WriteMacInt32(slot_param + spPointer, rsrc);
+@@ -406,13 +410,13 @@ void monitor_desc::switch_mode(vector<video_mode>::const_iterator it, uint32 par
+ 	WriteMacInt8(slot_param + spID, 0x01);
+ 	r.d[0] = 0x0006;
+ 	Execute68kTrap(0xa06e, &r); // SFindStruct()
+-	uint32 p = ReadMacInt32(slot_param + spPointer) - ROMBaseMac;
+-	ROMBaseHost[p +  8] = mode.bytes_per_row >> 8;
+-	ROMBaseHost[p +  9] = mode.bytes_per_row;
+-	ROMBaseHost[p + 14] = mode.y >> 8;
+-	ROMBaseHost[p + 15] = mode.y;
+-	ROMBaseHost[p + 16] = mode.x >> 8;
+-	ROMBaseHost[p + 17] = mode.x;
++	uint8 *p = SlotROMHost(ReadMacInt32(slot_param + spPointer));	// wherever the declaration ROM is
++	p[ 8] = mode.bytes_per_row >> 8;
++	p[ 9] = mode.bytes_per_row;
++	p[14] = mode.y >> 8;
++	p[15] = mode.y;
++	p[16] = mode.x >> 8;
++	p[17] = mode.x;
+ 
+ 	// Recalculate slot ROM checksum
+ 	ChecksumSlotROM();

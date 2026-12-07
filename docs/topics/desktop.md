@@ -74,11 +74,14 @@ the output is made again at that size.
    chosen or opened sets the menu to the Pi; a folder leaves it as it was. *Create…* makes one through the system's save panel
    (`HostPickWorkspaceNew`: a place and a name, `Okapia Workspace` proposed in Documents; a folder of that name is
    used only when empty), with the welcome page's language written into its preferences;
-2. **Macintosh ROM**: one line an engine, **68K** and **PowerPC**, as the installer shows them: the ROM the
-   preferences name, else the first usable one of that family, identified (`src/common/okapia_rom.cpp`: the
-   68k checksum and the ROMs it knows by it, the Quadra F1ACAD13 recommended; Old World by its nanokernel, New
-   World by `<CHRP-BOOT>`) with the Systems it starts below it; when there is none, the one to look for.
-   *Choose…* / *Replace…* copies a file in and it goes to its family's line (`rom` or `romppc`); an unusable
+2. **Macintosh ROM**: one line a family, oldest first: **SE**, **Mac II** and **Quadra** for the 68K engine
+   (the System on the startup volume chooses between them at each start, `FirmwareRom68kFor`; the first two
+   optional) and **PowerPC**: the ROM the preferences name, else the first usable one of that family,
+   identified (`src/common/okapia_rom.cpp`: the 68k checksum and the ROMs it knows by it, the Quadra F1ACAD13
+   recommended, the SE's B2E362A8 and the Mac II's 9779D2C4 the only old ones; Old World by its nanokernel, New
+   World by `<CHRP-BOOT>`) with the Systems it starts below it; when there is none, the one to look for. A
+   disk's verdict counts the 68K ROM its System would take. *Choose…* / *Replace…* copies a file in and it goes
+   to its family's line (`romse`, `romii`, `rom` or `romppc`); an unusable
    file is refused with its reason. *Listen* plays its startup chime as the board plays it (`HostChimeListen`,
    `rom_chime`), when this reader knows one;
 3. **The Mac's disk**: two disks, then how many others, each with its System and what the ROMs at hand make of
@@ -245,6 +248,8 @@ build/desktop/okapia --headless --work-dir /tmp/card --option --click 593,82,150
 | `--option` | hold Option through the power-on window |
 | `--keys MS,SEQ` | type at MS: letters, digits, `{return}` `{tab}` `{escape}` `{up}` `{down}` `{left}` `{right}` `{space}` `{delete}` `{backspace}` `{home}` `{end}` `{pageup}` `{pagedown}` `{cmd-X}`; to the menu or to the Macintosh, whichever has the keyboard |
 | `--click X,Y,MS` | press and release in the menu, in its points |
+| `--mac-move DX,DY,MS` | from MS, move the Macintosh's mouse by DX,DY, one point every 20 ms: slower than any Mouse setting's acceleration, so that a test can aim at a menu item (open it with `--mac-button`, screenshot, then move down) |
+| `--mac-button 1\|0,MS` | press (1) or release (0) the Macintosh's mouse button at MS |
 | `--screenshot FILE`, `--screenshot-at MS` | PNG of the screen at the end, and at MS (`FILE-MS.png`) |
 | `--datetime "YYYY-MM-DD HH:MM:SS"` | the clock, fixed at start and running from there |
 | `--seconds N` | end the run after N seconds |

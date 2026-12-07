@@ -243,7 +243,18 @@ p_mac_encoding_okapia.o: $(MACROMAN_H) $(CIRCLE)/mac_encoding_okapia.cpp
 check_encoding.o: check_encoding.cpp
 	$(CXX) $(PLATFORM_CXXFLAGS) -MMD -MP -c -o $@ $<
 
-check_encoding: check_encoding.o p_mac_encoding_okapia.o
+p_mac_executing_okapia.o: $(CIRCLE)/mac_executing_okapia.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+check_encoding: check_encoding.o p_mac_encoding_okapia.o p_mac_executing_okapia.o
+	$(CXX) -o $@ $^
+
+# System 6's 24-bit addressing (patches/macemu/0034-0036): the core's masked
+# accessors, and the ROM facts the 24-bit MMU globals patch relies on.
+check_addressing24.o: check_addressing24.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -DDIRECT_ADDRESSING_24BIT -MMD -MP -c -o $@ $<
+
+check_addressing24: check_addressing24.o
 	$(CXX) -o $@ $^
 
 # The network preferences and the supplicant's configuration. Pure on
@@ -303,7 +314,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
        check_install check_blit \
-       check_encoding check_net check_clock check_fpu check_fpu_core
+       check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
 	./check_chooser
@@ -316,6 +327,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_install
 	./check_blit
 	./check_encoding
+	./check_addressing24
 	./check_net
 	./check_clock
 	./check_fpu
@@ -380,7 +392,7 @@ clean:
 	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_inventory check_rom check_card check_install check_blit \
-	      check_encoding check_fpu check_fpu_core make_large_volume \
+	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume \
 	      specimen*.ppm chooser*.ppm var*.ppm
 
 .PHONY: all view check clean

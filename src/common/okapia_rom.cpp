@@ -18,6 +18,8 @@ static const unsigned long NANOKERNEL_ID = 0x30D064;
 static const unsigned long ROM_READ_MAX  = 8ul * 1024 * 1024;
 
 static const unsigned QUADRA_CHECKSUM = 0xF1ACAD13u;
+static const unsigned SE_CHECKSUM     = 0xB2E362A8u;
+static const unsigned MACII_CHECKSUM  = 0x9779D2C4u;
 
 bool RomLooksLikeOne (const char *pName, unsigned long nBytes)
 {
@@ -124,8 +126,30 @@ void RomIdentifyBytes (const unsigned char *pData, unsigned long nBytes, TRomFac
     // version word alone.
     if (nStored == QUADRA_CHECKSUM)     pIdentity = "Quadra/Centris 610, 650, 800 ROM (1993)";
     else if (nStored == 0x368CADFEu)    pIdentity = "Mac IIci ROM";
-    else if (nStored == 0xB2E362A8u)    pIdentity = "Mac SE ROM";
+    else if (nStored == SE_CHECKSUM)    pIdentity = "Macintosh SE ROM (1987)";
+    else if (nStored == MACII_CHECKSUM) pIdentity = "Macintosh II ROM (1987)";
     Say (pFacts->Identity, sizeof pFacts->Identity, pIdentity);
+
+    // The two that are not 32-bit clean and still start, on the 24-bit mask:
+    // their patches are at fixed offsets, so only these very ROMs, whole.
+    if (   (nVersion == 0x0276 && nStored == SE_CHECKSUM)
+        || (nVersion == 0x0178 && nStored == MACII_CHECKSUM))
+    {
+        if (nSum != nStored || nBytes != 256 * 1024)
+        {
+            pFacts->Verdict = RomChecksumMismatch;
+            Say (pFacts->Detail, sizeof pFacts->Detail, "damaged (checksum)");
+            return;
+        }
+        const bool bSE = nVersion == 0x0276;
+        pFacts->Kind = bSE ? Rom68kSE : Rom68kMacII;
+        pFacts->Verdict = RomUsable;
+        pFacts->nFirstSystem = bSE ? 100 : 410;
+        pFacts->nLastSystem = bSE ? 400 : 608;
+        Say (pFacts->Detail, sizeof pFacts->Detail,
+             bSE ? "Systems 1.0 to 4.0" : "Systems 4.1 to 6.0.8");
+        return;
+    }
 
     if (nVersion != 0x067C)
     {
@@ -147,6 +171,25 @@ void RomIdentifyBytes (const unsigned char *pData, unsigned long nBytes, TRomFac
     pFacts->nFirstSystem = 701;
     pFacts->nLastSystem = 810;
     Say (pFacts->Detail, sizeof pFacts->Detail, "32-bit clean");
+}
+
+TRomKind RomForSystem (unsigned nSystem, bool bMFS, bool bSE, bool bMacII)
+{
+    if (bMFS)
+    {
+        return bSE ? Rom68kSE : Rom68k;
+    }
+    if (nSystem == 0 || nSystem >= 700)
+    {
+        return Rom68k;
+    }
+    if (nSystem < 410)
+    {
+        return bSE ? Rom68kSE : bMacII && nSystem >= 300 ? Rom68kMacII : Rom68k;
+    }
+    // Without the Mac II's: System 6 from 6.0.4 in 24-bit mode on the 32-bit
+    // clean ROM, as the IIci it is announced as (its PTCH $67C came with 6.0.4)
+    return bMacII ? Rom68kMacII : nSystem >= 604 || !bSE ? Rom68k : Rom68kSE;
 }
 
 bool RomIdentify (const char *pHostPath, TRomFacts *pFacts)

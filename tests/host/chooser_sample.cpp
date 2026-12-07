@@ -40,7 +40,8 @@ void ChooserSample (TChooser *p)
     Volume (p, "/boot71.img",  "Macintosh HD",  "7.1.2", CPU68k,       true,  true,  MountHD,         18 * 1024,  40 * 1024);
     Volume (p, "/machd76.image","Mac HD 7.6",   "7.6",   CPUUniversal, false, true,  MountHD,         240 * 1024, 500 * 1024);
     Volume (p, "/os81.img",    "Mac OS 8.1",    "8.1",   CPUUniversal, true,  true,  MountHDReadOnly, 95 * 1024,  200 * 1024);
-    Volume (p, "/boot608.hda", "Système 6.0.8", "6.0.8", CPUUnknown,   true,  false, MountHD,         3 * 1024,   20 * 1024);
+    Volume (p, "/boot608.hda", "Système 6.0.8", "6.0.8", CPU68k,       true,  false, MountHD,         3 * 1024,   20 * 1024);
+    p->Volumes[p->nCount - 1].bAddr24 = true;   // System 6: 68k and 24-bit, the longest 68k row
     Volume (p, "/travaux.img", "Travaux",       "",      CPUUnknown,   true,  true,  MountHD,         512 * 1024, 700 * 1024);
     // Last on purpose: the checks below address volumes by index, and a
     // newcomer in the middle would move them without saying so. The install CD

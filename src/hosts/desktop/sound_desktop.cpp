@@ -162,17 +162,26 @@ bool CSoundBaseDevice::IsActive (void)
 /*
  *  The chime
  */
-static const unsigned ROM_MIN = 512 * 1024, ROM_MAX = 4 * 1024 * 1024;
+// From the 256 KB of the SE and the Macintosh II, the smallest that chime.
+static const unsigned ROM_MIN = 256 * 1024, ROM_MAX = 4 * 1024 * 1024;
 
 // The ROM the startup volume asks for: romppc when it starts on the PowerPC
 // engine, as the boot menu decides it, rom otherwise (board_sound_circle.cpp,
 // ChimeRomPath).
 static const char *ChimeRomPath (bool bPowerPCRunning)
 {
-    const bool bPowerPC = FirmwareStartupEngine (bPowerPCRunning ? FirmwareEnginePowerPC : FirmwareEngine68k)
+    // The 68k ROM its System takes: the SE's or the Mac II's before 7.0, when
+    // the card has them (FirmwareRom68kFor)
+    static char s_ROM68k[64];
+    const bool bPowerPC = FirmwareStartupEngine (bPowerPCRunning ? FirmwareEnginePowerPC : FirmwareEngine68k,
+                                                 s_ROM68k, sizeof s_ROM68k)
                         == FirmwareEnginePowerPC;
     const char *pROM = bPowerPC ? PrefsFindString ("romppc") : 0;
-    return pROM != 0 && *pROM != '\0' ? pROM : PrefsFindString ("rom");
+    if (pROM != 0 && *pROM != '\0')
+    {
+        return pROM;
+    }
+    return s_ROM68k[0] != '\0' ? s_ROM68k : PrefsFindString ("rom");
 }
 
 static bool ChimeQueue (const char *pROM)

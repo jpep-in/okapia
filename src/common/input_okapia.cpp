@@ -43,6 +43,8 @@
 #include "emul_op.h"
 #include "prefs.h"
 #include "main.h"
+#include "rom_patches.h"
+#include "video_shared_okapia.h"
 
 #define FROM "okapia-input"
 
@@ -718,14 +720,19 @@ static void ReadMouseSettings (void)
 extern bool MacIsExecuting (void);
 extern bool MacHasBeenIdle (void);
 
+// Once per Macintosh, not once per Okapia: a restart from Mac OS rebuilds the
+// cursor device list at 200 dpi (CrsrDev.a:2045), so InputInit(), which runs
+// before every start, clears it. Until 2026-11-30 it was a static local, and
+// every Macintosh after the first was left assuming 200.
+static bool s_bResolutionTold;
+
 void TellMacTheMouseResolution (void)
 {
-    static bool s_bDone;
-    if (s_bDone || !MacIsExecuting ())
+    if (s_bResolutionTold || !MacIsExecuting ())
     {
         return;
     }
-    s_bDone = true;
+    s_bResolutionTold = true;
 
     /*
      *  Called from idle_wait(), and the call site is not a detail.
@@ -857,6 +864,25 @@ void InputDrain (void)
 #else
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);
     int nDY = __atomic_exchange_n (&s_nPendingDY, 0, __ATOMIC_RELAXED);
+    if (ROMVersion == ROM_VERSION_CLASSIC || ROMVersion == ROM_VERSION_II)
+    {
+        // The SE and Mac II ROMs have no Cursor Device Manager to be told the
+        // mouse's resolution (mousedpi): their ADB handler doubles a move past
+        // CrsrThresh, whatever comes. A host point is a Mac pixel only at scale
+        // 1, so the moves go in Mac pixels as shown, one point of hand for one
+        // on the screen, before the Macintosh's own acceleration.
+        static int s_nCarryX, s_nCarryY;
+        const int nScale = (int) VideoOutputScale ();
+        if (nScale > 1)
+        {
+            s_nCarryX += nDX;
+            s_nCarryY += nDY;
+            nDX = s_nCarryX / nScale;
+            nDY = s_nCarryY / nScale;
+            s_nCarryX -= nDX * nScale;
+            s_nCarryY -= nDY * nScale;
+        }
+    }
     if (nDX != 0 || nDY != 0)
     {
         ADBMouseMoved (nDX, nDY);
@@ -939,6 +965,7 @@ void InputInit (void)
 #else
     s_nPendingDX = 0;
     s_nPendingDY = 0;
+    s_bResolutionTold = false;          // the next Macintosh is told again
 #endif
 #ifdef SHEEPSHAVER
     s_nCarryX = 0;

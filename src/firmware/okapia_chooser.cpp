@@ -104,7 +104,14 @@ static void RowText (const TChooser *pChooser, unsigned i)
     if (p->CPU != CPUUnknown)
     {
         n = StrAppend (pOut, sizeof s_SystemCol[i], n, ", ");
-        StrAppend (pOut, sizeof s_SystemCol[i], n, Str (Chip[p->CPU]));
+        n = StrAppend (pOut, sizeof s_SystemCol[i], n, Str (Chip[p->CPU]));
+    }
+    // System 6: the Macintosh it starts sees 8 MB at most, which is worth
+    // knowing before choosing it rather than after.
+    if (p->bAddr24)
+    {
+        n = StrAppend (pOut, sizeof s_SystemCol[i], n, ", ");
+        StrAppend (pOut, sizeof s_SystemCol[i], n, Str (StrAddressing24));
     }
 }
 
@@ -163,6 +170,13 @@ static void RomText (const TChooser *pChooser, int nSel)
     {
         pFile = p->Rom;
         bOwn  = true;
+    }
+    else if (p->nRom68k >= 1 && p->nRom68k <= 2 && pChooser->Rom68kOld[p->nRom68k - 1][0] != '\0')
+    {
+        // A System before 7.0 on the SE's or the Mac II's (kernel.cpp, ChooseRom)
+        pFile    = pChooser->Rom68kOld[p->nRom68k - 1];
+        pName    = pChooser->Rom68kOldName[p->nRom68k - 1];
+        pVersion = pChooser->Rom68kOldVersion[p->nRom68k - 1];
     }
     else if (pChooser->Rom68k[0] != '\0')
     {
@@ -359,8 +373,13 @@ void ChooserSettleEngines (TChooser *pChooser)
 // what something looks like.
 static const TGlyphImage *EraIcon (const char *pSystem)
 {
+    // System 5's System Folder carries the same little Macintosh as System 6's;
+    // before it the Finder drew a folder like any other.
     switch (pSystem[0])
     {
+    case '1': case '2': case '3': case '4':
+                return &OkapiaIconFolder;
+    case '5':
     case '6':   return &OkapiaIconSystem6;
     case '7':   return &OkapiaIconSystem7;
     case '8':   return &OkapiaIconMacOS8;

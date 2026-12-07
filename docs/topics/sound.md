@@ -92,10 +92,11 @@ it is. Nothing Apple ships in the repository; Okapia reads the ROM the user put 
 `CKernel::Run` loop; PowerPC: `ether_reset`, [in place](startup-and-shutdown.md#restart-from-mac-os)):
 
 1. **Which ROM**: the one the startup volume's Macintosh will use — `romppc` when it starts on the PowerPC engine,
-   `rom` otherwise, decided as the boot menu decides it (`FirmwareStartupEngine`, `okapia_menu.cpp`): the
-   volume's System, then its `engine` line, then the engine running for a universal System with nothing remembered
+   otherwise the 68k ROM its System takes (the SE's or the Mac II's before 7.0 when the card has them, `rom` else),
+   both decided as the boot menu decides them, from one read of the card's volumes and ROMs
+   (`FirmwareStartupEngine`, `okapia_menu.cpp`): the volume's System, then its `engine` line, then the engine running for a universal System with nothing remembered
    (the PowerPC on its own restart, `BoardChimePlay (true)`). If it keeps no chime this reader knows, the other ROM of the preferences, then any file at the
-   card's root sized 512 KB to 4 MB. The search is redone only when the wanted ROM changes.
+   card's root sized 256 KB to 4 MB. The search is redone only when the wanted ROM changes.
 2. **Read** whole into a 4 MB buffer, then searched in memory (field-by-field reads took 1.6 s under QEMU, a single
    read 0.68 s; QEMU's SD is slow, the Pi log says `found in … ms`).
 3. **Find and render** (`RomChimeFind`, `RomChimeRender`, pure) to 44.1 kHz stereo, once, up to six seconds.
@@ -103,13 +104,14 @@ it is. Nothing Apple ships in the repository; Okapia reads the ROM the user put 
    `BoardChimeFinish()` (up to four seconds) lets it end before an engine feeds the same device;
    `BoardChimeStop()` does not wait.
 
-The three forms, tried in this order:
+The four forms, tried in this order:
 
 | Form | Machines | Where | Format |
 |---|---|---|---|
 | `beep` resource ID 0 | Power Macintosh 9500/9600 (Old World) | ROM resource map | "Kurt" header, DBDMA command list (`OUTPUT_MORE`…`OUTPUT_LAST`), 16-bit signed big-endian stereo, 22,050 Hz (not written in the resource; confirmed against a recording) |
 | Sampled `snd ` | Quadra/Centris 610/650/800 (`F1ACAD13`) | raw data at `0xC67BE`, **outside** the resource map | format 1, `bufferCmd`, 31,178 samples 8-bit unsigned at 22,254.5454 Hz, 1.40 s |
-| ASC wavetable table | Mac II, IIci (also present in the Quadra ROM, unused there) | 32-byte table at `0x7158` | synthesised: see below |
+| ASC wavetable table | Mac II, IIx (`0x5F78`), IIci (`0x7158`; also present in the Quadra ROM, unused there) | 32-byte table | synthesised: see below |
+| Sound buffer beep | SE (`B2E362A8`) | the boot routine's fill long (`0x2A2C`) and its caller's frame count (`moveq #40`, `0x68`) | synthesised: see below |
 
 **The synthesised chime.** The 32-byte table gives volume, step delay, voice offset (steps before the next voice
 enters), total steps, voice count and four 17.15 fixed-point frequencies — for `0x7158`: 30,000 steps, a voice every
@@ -120,7 +122,15 @@ envelope: repeated smoothing low-passes the waveform until it converges on its m
 `rom_chime.cpp` replays that at 22,257 Hz per the chip model (index `(phase >> 15) & 0x1FF`, four voices summed),
 with **22.95 µs per step**, high-passes at 20 Hz as the AC-coupled output did, and normalises the peak.
 
-**Validation**: all three renders were compared with Mactracker's recordings — same duration and partials for the
+**The compacts' beep.** No sound chip: the video circuit plays the high byte of one sound buffer word per scan
+line, 370 a frame, 22,255 Hz. The routine (`$29EA` on the SE) fills the buffer with 19-sample stairs from a long
+(`$C006FA40`, lowest byte first), lets a frame play, then at each of 40 frames smooths it, `(x[i-1] + 2x[i] + x[i+1] + 3)/4`
+over 74 words, and repeats them with a period of 37 words: 601.5 Hz, its third harmonic fading. `rom_chime.cpp`
+matches the routine's code around the long, so it replays that code and no other. Checked against Snow's SE: same
+partials and decay (the third harmonic 33%, 13%, 7% of the fundamental at 0, 0.3 and 0.6 s), 0.70 s.
+Both the SE and the Mac II chimes were heard at power-on and on Restart on the desktop host (2026-11-30).
+
+**Validation**: the first three renders were compared with Mactracker's recordings — same duration and partials for the
 9600 (240, 286, 722 Hz) and the Quadra (G, C, G, C, E), partial-by-partial evolution for the Mac II, with the step
 duration fitted by least squares — and approved by ear. See the
 [startup chime study](../notes/research/startup-chime.md).
@@ -135,6 +145,11 @@ duration fitted by least squares — and approved by ear. See the
 - [x] Volume and mute applied to the samples (2026-09-14)
 - [x] Output switched from the boot menu without powering off (2026-09-14)
 - [x] Startup chime from the ROM, three forms, fallback ROM, replay at every restart (2026-09-14)
+- [x] The SE's boot beep and the Mac II's 256 KB ROM, both checked against Snow or the IIci render, and heard on the desktop host (2026-11-30)
+- [x] Sound under System 6 and before, on the SE and Mac II ROMs: the Mac II's Apple Sound Chip and the SE's
+      sound buffer modelled (`patches/macemu/0043`, `0044`, [study](../notes/research/sound-before-sm3.md)); a beep
+      on 6.0.8 and on 3.3 on the desktop (2026-11-30). The chime comes from the ROM the startup volume's System takes
+      (`FirmwareStartupEngine`)
 - [x] System 7.1.2: sound with the Sound Manager 3 extension installed, on a Pi 4 (2026-11-11)
 - [ ] System 7.0.1 with QuickTime and Sound Manager 3: untried
 - [ ] System 7.1 crash with odd sound from the jack, then a restart to the boot menu (2026-09-14): leading

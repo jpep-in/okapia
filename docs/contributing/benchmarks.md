@@ -47,6 +47,12 @@ Embench. A guest application is not linked with the emulator that runs it: the G
 | `app_` | `deflate` `unzip` `jpeg_enc` `jpeg_dec` `png_dec` `qt_jpeg` `text` `sheet` `adpcm` `raytrace` | real work: a ZIP archive made and extracted (miniz), JPEG and PNG (stb), QuickTime's own Photo-JPEG decompressor when QuickTime is installed, search and replace and a word count, a spreadsheet recalculated, IMA ADPCM sound, a ray tracer |
 | `emb_` | the 19 programs of [Embench-IoT](https://github.com/embench/embench-iot) 2.0 | `aha-mont64` `crc32` `depthconv` `edn` `huffbench` `matmult-int` `md5sum` `nettle-aes` `nettle-sha256` `nsichneu` `picojpeg` `qrduino` `sglib-combined` `slre` `statemate` `tarfind` `ud` `wikisort` `xgboost`: Embench's score against its official reference |
 
+**On System 6** (24-bit, [System 6 in 24-bit](../notes/research/system6-24bit.md)) there are no Startup Items:
+put it in the System Folder and its name in the boot blocks' startup application (`bbHelloName`, offset `$5A`,
+where `MultiFinder` or `Finder` stood). Calls System 6 lacks are checked with `benchHasTrap()`: `cqd_mask` is
+skipped as `no-copydeepmask`, the depth variants as `no-setdepth` without `PaletteDispatch`. The file is written
+next to the application, since ExtFS needs System 7's File System Manager.
+
 **What it writes.** A new file per run, **`OkapiaBench 2026-11-27 1432`** (` b`, ` c`… for another run in the same
 minute, by the Mac's clock), at the root of the shared folder when there is one (Basilisk II's and SheepShaver's
 ExtFS, whatever its name: `Unix` upstream, `Okapia` here), otherwise next to the application. Then a **recap on
@@ -574,6 +580,47 @@ The NanoKernel 2 route never raised FP-unavailable, on which the kernel's lazy F
 engine](../topics/engine-powerpc.md#pitfalls)). With the fix (patch 0034 then, 0049 now), one run each of 8.6, 9.0, 9.1 and 9.2.2: all
 47 checks of the `cpu_`, `fp_`, `emb_` and `app_` tests equal 8.6's, and every family is within 8 % of the times
 above, most within 3 % (they stand).
+
+### OkapiaBench 2 on the 68k Systems 6.0.8 to 8.1, the M3 (2026-12-07)
+
+Does the System change the 68k engine's speed? Desktop Okapia of `system6` merged into `main` (`a5afe1a`), headless
+on the Apple M3, `--engine 68k`, 640×480 (8.1 at 32 bits, the others at 16, the Mac II at 8). 6.0.8 starts itself in
+24-bit mode (8 MB) through `bbHelloName`, the others in 32-bit (256 MB) from Startup Items. OkapiaBench 68k built
+with `-DSHUTDOWN` (sha256 `da2e2059…`), two runs per configuration, two configurations at a time, every run ended
+in Shut Down (code 3). Each test the mean of two runs, each family the geometric mean of its tests' ratios to 7.5.5
+interpreted (above 1 is slower); Embench as time per unit of its self-calibrated work (`gsf`). Median spread
+between runs 1.1 to 2.9 %.
+
+| Family | 6.0.8 Quadra | 6.0.8 Mac II, before the fixes below | 7.0.1 | 7.5.5 | 8.1 | 7.0.1 jit | 7.5.5 jit | 8.1 jit |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Processor (`cpu_`) | 1.00 | 1.18 | 0.98 | 1.00 | 0.98 | 0.15 | 0.14 | 0.13 |
+| Toolbox (`tb_`) | 0.39 | 0.57 | 0.77 | 1.00 | 1.05 | 0.14 | 0.18 | 0.17 |
+| QuickDraw (`qd_`) | 0.90 | 0.67 | 0.92 | 1.00 | 1.35 | 0.10 | 0.11 | 0.12 |
+| Color QuickDraw (`cqd_`) | 1.06 | 0.93 | 1.00 | 1.00 | 0.59 | 0.11 | 0.10 | 0.05 |
+| Double (`fp_`) | 0.99 | — | 1.02 | 1.00 | 0.98 | 0.38 | 0.39 | 0.40 |
+| 68881 (`fpu_`) | 1.01 | — | 0.96 | 1.00 | 0.99 | 0.56 | 0.56 | 0.55 |
+| Real work (`app_`) | 1.04 | 1.10 | 0.97 | 1.00 | 0.94 | 0.12 | 0.13 | 0.12 |
+| Embench | 0.99 | 1.15 | 0.98 | 1.00 | 0.99 | 0.07 | 0.07 | 0.07 |
+| CoreMark, iterations/s | 1,329–1,361 | 1,195–1,202 | 1,332–1,366 | 1,318–1,331 | 1,337–1,363 | 15,422–15,501 | 15,456–15,819 | 15,338–15,578 |
+
+**Readings.**
+- **On the Quadra ROM the processor does not care which System runs**, interpreted or translated: the processor,
+  floating-point, real-work and Embench families within 4 % of 7.5.5 from 6.0.8 to 8.1, CoreMark within 3 %; every
+  check of the `cpu_`, `fp_`, `fpu_`, `emb_` and `app_` tests equal, but `app_qt_jpeg` (7.0.1's QuickTime is another
+  version). 24-bit mode costs nothing measurable.
+- **What moves is the System's own code**: the Toolbox costs 0.39 on 6.0.8, 1.05 on 8.1; QuickDraw and Color
+  QuickDraw depend on the depth as much as on the System (8.1 ran at 32 bits).
+- **The Mac II ROM was 10 to 18 % slower on pure computation**, and the guest saw no FPU there: Gestalt said `cpu 3`
+  and `fpu 0`, so `fp_` and `fpu_` skipped (`no-fpu`). The guest code being the same as on the Quadra ROM, the cost
+  was the emulator's: the Apple Sound Chip's bus test (`patches/macemu/0043`), a call out of line on every guest load
+  and store. With an inline address test first, and the 68020 and 68881 a Mac II had (`0039`; the 68040's `FSAVE`
+  frame is no FPU to Gestalt, [Mac II ROM](../notes/research/macii-rom.md#the-mac-ii-rom)), two runs each against the
+  Quadra ROM on the same 6.0.8, same build: processor 1.00, Embench 1.01, `fp_` 0.99, `fpu_` 1.02, real work 0.99,
+  CoreMark 1,334–1,344 against 1,329–1,344 iterations a second. Every check equal but `fpu_forms`: a 68881 refuses
+  the 68040's single- and double-rounding forms (`FSADD`, `FDMUL`…), as the real one did. The Toolbox (1.26) and
+  QuickDraw (0.62) differ by ROM and depth (8 bits against 16).
+- The depth sweep skips on the Mac II ROM (`no-setdepth`: no `PaletteDispatch`, although 32-Bit QuickDraw is in the
+  System Folder and Gestalt says QuickDraw 2.2), not looked into.
 
 ## Status
 

@@ -234,7 +234,8 @@ static void colorFamily(void)
 	run("cqd_rgb", tRGB);
 	run("cqd_gworld", tGWorld);
 	run("cqd_convert", tConvert);
-	run("cqd_mask", tMask);
+	if (benchHasTrap(0xAA51)) run("cqd_mask", tMask);	/* CopyDeepMask: System 7's */
+	else skip("cqd_mask", "no-copydeepmask");
 	run("cqd_modes", tModes);
 	run("cqd_pixpat", tPixPat);
 }
@@ -282,6 +283,7 @@ static void depthSweep(void)
 	GDHandle screen = GetMainDevice();
 	short original = (**(**screen).gdPMap).pixelSize, k;
 	if (!g_colorQD || (!benchWantsFamily("qd_") && !benchWantsFamily("cqd_"))) return;
+	if (!benchHasTrap(0xAAA2)) { skip("qd_rects@1", "no-setdepth"); return; }	/* HasDepth, SetDepth: PaletteDispatch */
 	for (k = 0; k < 4; k++) {
 		short d = depths[k];
 		if (!HasDepth(screen, d, 0, 0) || SetDepth(screen, d, 0, 0) != noErr) continue;
@@ -339,7 +341,7 @@ int main(void)
 	cpuPrepare();
 
 #ifdef DEPTH	/* start at this many bits a pixel, when the screen can */
-	{ GDHandle screen = GetMainDevice(); if (HasDepth(screen, DEPTH, 0, 0)) SetDepth(screen, DEPTH, 0, 0); }
+	{ GDHandle screen = GetMainDevice(); if (benchHasTrap(0xAAA2) && HasDepth(screen, DEPTH, 0, 0)) SetDepth(screen, DEPTH, 0, 0); }
 #endif
 	makeWindow();
 	HideCursor();

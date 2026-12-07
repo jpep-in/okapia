@@ -112,6 +112,8 @@ static void CardRom (const char *pKey, char *pOut, size_t nSize)
     snprintf (pOut, nSize, "%s", pROM);
 }
 
+static bool CardRomOfKind (const char *pKey, TRomKind Kind, char *pOut, size_t nSize);
+
 static void GatherVolumes (TChooser *pChooser)
 {
     static THfsVolumeInfo Found[CHOOSER_MAX];
@@ -127,6 +129,20 @@ static void GatherVolumes (TChooser *pChooser)
     {
         RomLabel (CardPath (pChooser->Rom68k), pChooser->Rom68kName, sizeof pChooser->Rom68kName,
                   pChooser->Rom68kVersion, sizeof pChooser->Rom68kVersion);
+    }
+    // The SE's and the Mac II's, which a System before 7.0 takes instead of `rom`
+    static const char *const OLD_KEYS[2] = { "romse", "romii" };
+    static const TRomKind OLD_KINDS[2] = { Rom68kSE, Rom68kMacII };
+    for (unsigned r = 0; r < 2; r++)
+    {
+        pChooser->Rom68kOldName[r][0] = pChooser->Rom68kOldVersion[r][0] = '\0';
+        if (!CardRomOfKind (OLD_KEYS[r], OLD_KINDS[r], pChooser->Rom68kOld[r], sizeof pChooser->Rom68kOld[r]))
+        {
+            pChooser->Rom68kOld[r][0] = '\0';
+            continue;
+        }
+        RomLabel (CardPath (pChooser->Rom68kOld[r]), pChooser->Rom68kOldName[r], sizeof pChooser->Rom68kOldName[r],
+                  pChooser->Rom68kOldVersion[r], sizeof pChooser->Rom68kOldVersion[r]);
     }
     if (pChooser->RomPowerPC[0] != '\0')
     {
@@ -159,6 +175,8 @@ static void GatherVolumes (TChooser *pChooser)
         // the era is what chooses the icon.
         v->System[0] = '\0';
         v->CPU = CPUUnknown;
+        v->bAddr24 = false;
+        v->nRom68k = 0;
         THfsSystemVersion Version;
         if (Found[i].Blessed != 0 && HfsSystemVersion (Found[i].Path, &Version))
         {
@@ -180,6 +198,14 @@ static void GatherVolumes (TChooser *pChooser)
                 v->System[k++] = (char) ('0' + Version.nBugfix % 10);
             }
             v->System[k] = '\0';
+            // What it costs, said where the volume is chosen: 8 MB of RAM
+            // whatever ramsize says (main_okapia.cpp, MacMemoryLayout).
+            v->bAddr24 = HfsSystemWants24Bit (&Version);
+            // The 68k ROM its start would take, for the line beside the emulator
+            const TRomKind Kind68k = RomForSystem (Version.nMajor * 100 + Version.nMinor * 10 + Version.nBugfix,
+                                                   false, pChooser->Rom68kOld[0][0] != '\0',
+                                                   pChooser->Rom68kOld[1][0] != '\0');
+            v->nRom68k = Kind68k == Rom68kSE ? 1 : Kind68k == Rom68kMacII ? 2 : 0;
         }
         v->bBootable = Found[i].Blessed != 0;
         // Its own "Mac OS ROM", by name: only a System for the PowerPC can have
@@ -1138,14 +1164,148 @@ TFirmwareEngine FirmwareWantedEngine (void)
                                                            : FirmwareEngine68k;
 }
 
+static TRomKind Rom68kFor (unsigned nSystem, bool bMFS, const char *pSE, const char *pMacII, char *pOut,
+                           size_t nSize);
+
 // A chooser of its own: the menu's keeps its selection between two runs.
-TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running)
+TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running, char *pRom68k, size_t nSize)
 {
     static TChooser s_Startup;
     s_Startup.Built = Running == FirmwareEnginePowerPC ? CPUPowerPC : CPU68k;
     GatherVolumes (&s_Startup);
     ChooserSettleEngines (&s_Startup);
+    // "6.0.8", "3.3": the startup volume's System as the inventory read it. An
+    // MFS volume is not in the inventory, so it gets what `rom` names. The SE's
+    // and the Mac II's ROMs as GatherVolumes found them: each read once.
+    unsigned nMajor = 0, nMinor = 0, nBugfix = 0;
+    if (s_Startup.nStartup >= 0)
+    {
+        sscanf (s_Startup.Volumes[s_Startup.nStartup].System, "%u.%u.%u", &nMajor, &nMinor, &nBugfix);
+    }
+    Rom68kFor (nMajor * 100 + nMinor * 10 + nBugfix, false, s_Startup.Rom68kOld[0], s_Startup.Rom68kOld[1],
+               pRom68k, nSize);
     return ChooserStartupEngine (&s_Startup) == CPUPowerPC ? FirmwareEnginePowerPC : FirmwareEngine68k;
+}
+
+/*
+ *  RomIdentify for a file of the card, remembered by its path, size and date: a
+ *  start asks for each ROM three times (the menu, the chime, the engine), each
+ *  restart again, and RomIdentify reads the whole file, up to 4 MB from the card.
+ *  A file copied anew has another size or date and is read again; on the Pi,
+ *  whose stat gives no date, another size.
+ */
+static bool CardRomIdentify (const char *pCard, TRomFacts *pFacts)
+{
+    struct TSeen
+    {
+        char      Card[64];
+        off_t     nSize;
+        time_t    Date;
+        TRomFacts Facts;
+    };
+    static TSeen s_Seen[8];
+    static unsigned s_nSeen, s_nNext;
+    struct stat Info;
+    if (stat (CardPath (pCard), &Info) != 0 || strlen (pCard) >= sizeof s_Seen[0].Card)
+    {
+        return RomIdentify (CardPath (pCard), pFacts);
+    }
+    for (unsigned i = 0; i < s_nSeen; i++)
+    {
+        if (   strcmp (s_Seen[i].Card, pCard) == 0 && s_Seen[i].nSize == Info.st_size
+            && s_Seen[i].Date == Info.st_mtime)
+        {
+            *pFacts = s_Seen[i].Facts;
+            return true;
+        }
+    }
+    if (!RomIdentify (CardPath (pCard), pFacts))
+    {
+        return false;
+    }
+    TSeen &New = s_Seen[s_nNext];
+    s_nNext = (s_nNext + 1) % 8;
+    s_nSeen = s_nSeen < 8 ? s_nSeen + 1 : 8;
+    snprintf (New.Card, sizeof New.Card, "%s", pCard);
+    New.nSize = Info.st_size;
+    New.Date  = Info.st_mtime;
+    New.Facts = *pFacts;
+    return true;
+}
+
+/*
+ *  A ROM of one kind on the card: the one the preferences name under pKey, else
+ *  the first in the card's root. Looked for at every start: a ROM copied onto the
+ *  card is used at the next, as the welcome page finds it.
+ */
+static bool CardRomOfKind (const char *pKey, TRomKind Kind, char *pOut, size_t nSize)
+{
+    TRomFacts Facts;
+    const char *pNamed = PrefsFindString (pKey);
+    if (   pNamed != 0 && pNamed[0] != '\0' && CardRomIdentify (pNamed, &Facts)
+        && Facts.Kind == Kind && Facts.Verdict == RomUsable)
+    {
+        snprintf (pOut, nSize, "%s", pNamed);
+        return true;
+    }
+    bool bFound = false;
+    DIR *pDir = opendir (CardPath ("/"));
+    if (pDir == 0)
+    {
+        return false;
+    }
+    while (const struct dirent *pEntry = readdir (pDir))
+    {
+        char Card[64];
+        struct stat Info;
+        if (   pEntry->d_name[0] == '.'
+            || snprintf (Card, sizeof Card, "/%s", pEntry->d_name) >= (int) sizeof Card
+            || stat (CardPath (Card), &Info) != 0 || !S_ISREG (Info.st_mode)
+            || !RomLooksLikeOne (pEntry->d_name, (unsigned long) Info.st_size))
+        {
+            continue;
+        }
+        if (CardRomIdentify (Card, &Facts) && Facts.Kind == Kind && Facts.Verdict == RomUsable)
+        {
+            snprintf (pOut, nSize, "%s", Card);
+            bFound = true;
+            break;
+        }
+    }
+    closedir (pDir);
+    return bFound;
+}
+
+// The ROM for nSystem given the SE's and the Mac II's the card has ("" for none)
+static TRomKind Rom68kFor (unsigned nSystem, bool bMFS, const char *pSE, const char *pMacII, char *pOut,
+                           size_t nSize)
+{
+    const char *pROM = PrefsFindString ("rom");
+    snprintf (pOut, nSize, "%s", pROM != 0 ? pROM : "");
+    const TRomKind Kind = RomForSystem (nSystem, bMFS, pSE[0] != '\0', pMacII[0] != '\0');
+    if (Kind == Rom68kSE)
+    {
+        snprintf (pOut, nSize, "%s", pSE);
+    }
+    else if (Kind == Rom68kMacII)
+    {
+        snprintf (pOut, nSize, "%s", pMacII);
+    }
+    return Kind;
+}
+
+TRomKind FirmwareRom68kFor (unsigned nSystem, bool bMFS, char *pOut, size_t nSize)
+{
+    char SE[64] = "", MacII[64] = "";
+    if (!CardRomOfKind ("romse", Rom68kSE, SE, sizeof SE))
+    {
+        SE[0] = '\0';
+    }
+    if (!CardRomOfKind ("romii", Rom68kMacII, MacII, sizeof MacII))
+    {
+        MacII[0] = '\0';
+    }
+    return Rom68kFor (nSystem, bMFS, SE, MacII, pOut, nSize);
 }
 static TSettings  s_Settings;
 static TDisplaySettings s_Display;
@@ -2456,6 +2616,12 @@ static bool PrefsFileSet (const char *pName, const char *pValue, bool bAdd)
 
 static bool PrefsFileGet (const char *pName, char *pOut, unsigned nSize);
 
+// Each line of the welcome page's ROMs: the preference that names it, and what
+// to say when there is none.
+static const char *const WELCOME_ROM_KEYS[WelcomeRomCount] = { "romse", "romii", "rom", "romppc" };
+static const TStringId WELCOME_ROM_NONE[WelcomeRomCount] =
+    { StrWelcomeRomNoneSe, StrWelcomeRomNoneMacii, StrWelcomeRomNone68k, StrWelcomeRomNonePpc };
+
 // What the workspace holds, read again after every change.
 static void WelcomeGather (void)
 {
@@ -2491,20 +2657,22 @@ static void WelcomeGather (void)
         {
             memset (&W.Rom[e], 0, sizeof W.Rom[e]);
             snprintf (W.Rom[e].Line, sizeof W.Rom[e].Line, "%s", Str (StrWelcomeRomNone));
-            snprintf (W.Rom[e].Note, sizeof W.Rom[e].Note, "%s",
-                      Str (e == WelcomeRom68k ? StrWelcomeRomNone68k : StrWelcomeRomNonePpc));
+            snprintf (W.Rom[e].Note, sizeof W.Rom[e].Note, "%s", Str (WELCOME_ROM_NONE[e]));
         }
         W.bNothingStarts = false;
         return;
     }
 
-    // The ROMs: for each engine, the one the preferences name, else the first
-    // usable one of its family, as the installer chose (card_rom).
+    // The ROMs: for each family, the one the preferences name, else the first
+    // usable one, as the installer chose (card_rom) and as each start does for
+    // the SE's and the Mac II's (FirmwareRom68kFor).
     char Named[WelcomeRomCount][64];
-    PrefsFileGet ("rom", Named[WelcomeRom68k], sizeof Named[0]);
-    PrefsFileGet ("romppc", Named[WelcomeRomPowerPC], sizeof Named[0]);
+    for (unsigned e = 0; e < WelcomeRomCount; e++)
+    {
+        PrefsFileGet (WELCOME_ROM_KEYS[e], Named[e], sizeof Named[0]);
+    }
     TRomFacts Chosen[WelcomeRomCount];
-    char ChosenCard[WelcomeRomCount][64] = { "", "" };
+    char ChosenCard[WelcomeRomCount][64] = { "", "", "", "" };
     DIR *pDir = opendir (CardPath ("/"));
     if (pDir != 0)
     {
@@ -2531,7 +2699,9 @@ static void WelcomeGather (void)
             {
                 continue;
             }
-            const unsigned e = Facts.Kind == Rom68k ? WelcomeRom68k : WelcomeRomPowerPC;
+            const unsigned e = Facts.Kind == Rom68kSE    ? WelcomeRomSE
+                             : Facts.Kind == Rom68kMacII ? WelcomeRomMacII
+                             : Facts.Kind == Rom68k      ? WelcomeRom68k : WelcomeRomPowerPC;
             const bool bNamed = strcmp (Named[e], Card) == 0;
             if (ChosenCard[e][0] == '\0' || (bNamed && strcmp (Named[e], ChosenCard[e]) != 0))
             {
@@ -2548,23 +2718,24 @@ static void WelcomeGather (void)
         if (ChosenCard[e][0] == '\0')
         {
             snprintf (R.Line, sizeof R.Line, "%s", Str (StrWelcomeRomNone));
-            snprintf (R.Note, sizeof R.Note, "%s",
-                      Str (e == WelcomeRom68k ? StrWelcomeRomNone68k : StrWelcomeRomNonePpc));
+            snprintf (R.Note, sizeof R.Note, "%s", Str (WELCOME_ROM_NONE[e]));
             continue;
         }
         R.bThere = true;
         snprintf (R.CardPath, sizeof R.CardPath, "%s", ChosenCard[e]);
         snprintf (R.Line, sizeof R.Line, "%s · %s", Chosen[e].Identity, ChosenCard[e] + 1);
         snprintf (R.Note, sizeof R.Note, "%s",
-                  Str (e == WelcomeRom68k ? (Chosen[e].bRecommended ? StrWelcomeRomStarts68k
-                                                                     : StrWelcomeRomNotQuadra)
-                       : Chosen[e].nFirstSystem >= 810 ? StrWelcomeRomStartsNew
-                                                       : StrWelcomeRomStartsOld));
+                  Str (e == WelcomeRomSE    ? StrWelcomeRomStartsSe
+                     : e == WelcomeRomMacII ? StrWelcomeRomStartsMacii
+                     : e == WelcomeRom68k   ? (Chosen[e].bRecommended ? StrWelcomeRomStarts68k
+                                                                      : StrWelcomeRomNotQuadra)
+                     : Chosen[e].nFirstSystem >= 810 ? StrWelcomeRomStartsNew
+                                                     : StrWelcomeRomStartsOld));
         R.bChime = HostChimeKnown (ChosenCard[e]);
     }
 
-    // The disks, each with what the ROMs at hand make of it.
-    const TRomFacts *p68k = W.Rom[WelcomeRom68k].bThere ? &Chosen[WelcomeRom68k] : 0;
+    // The disks, each with what the ROMs at hand make of it: for a 68k System,
+    // the ROM its start would take (RomForSystem).
     const TRomFacts *pPpc = W.Rom[WelcomeRomPowerPC].bThere ? &Chosen[WelcomeRomPowerPC] : 0;
     W.bNothingStarts = false;
     bool bAnyStarts = false;
@@ -2588,6 +2759,11 @@ static void WelcomeGather (void)
             default:                  break;
             }
         }
+        const TRomKind Kind68k = RomForSystem (nCode, false, W.Rom[WelcomeRomSE].bThere,
+                                               W.Rom[WelcomeRomMacII].bThere);
+        const unsigned e68k = Kind68k == Rom68kSE ? WelcomeRomSE
+                            : Kind68k == Rom68kMacII ? WelcomeRomMacII : WelcomeRom68k;
+        const TRomFacts *p68k = W.Rom[e68k].bThere ? &Chosen[e68k] : 0;
         const TDiskJudgement J = DiskJudge (true, bBlessed, nCode, Flavour, p68k, pPpc);
         bAnyStarts = bAnyStarts || DiskJudgementStarts (J);
         if (W.nSystems < WELCOME_LINES)
@@ -2733,7 +2909,9 @@ static void WelcomeAdd (bool bRom)
     {
         TRomFacts Facts;
         RomIdentify (CardPath (Card), &Facts);
-        bNamed = PrefsFileSet (Facts.Kind == Rom68k ? "rom" : "romppc", Card, false);
+        bNamed = PrefsFileSet (Facts.Kind == Rom68k      ? "rom"
+                             : Facts.Kind == Rom68kSE    ? "romse"
+                             : Facts.Kind == Rom68kMacII ? "romii" : "romppc", Card, false);
     }
     else
     {
@@ -3043,12 +3221,11 @@ static int WelcomeAdapter (int nIndex)
         WelcomeAdd (true);
         break;
 
-    case WelcomeListen68k:
-    case WelcomeListenPowerPC:
+    case WelcomeListen:
     {
         // Played as the board plays it; the page does not change.
-        const TWelcomeRom &R = s_Welcome.Rom[WelcomeOperate (&s_Welcome, nIndex) == WelcomeListen68k
-                                             ? WelcomeRom68k : WelcomeRomPowerPC];
+        const TWelcomeRom &R = s_Welcome.Rom[s_Welcome.nListen < WelcomeRomCount ? s_Welcome.nListen
+                                                                                  : WelcomeRom68k];
         if (R.bThere)
         {
             HostChimeListen (R.CardPath);
@@ -3141,7 +3318,7 @@ bool FirmwareWelcome (void)
     }
     // A ROM copied in by hand is shown on the page; the engine reads only the
     // one the preferences name, so the page's choice is written down.
-    static const char *const Keys[WelcomeRomCount] = { "rom", "romppc" };
+    const char *const *Keys = WELCOME_ROM_KEYS;
     for (unsigned e = 0; e < WelcomeRomCount; e++)
     {
         char Named[64] = "";

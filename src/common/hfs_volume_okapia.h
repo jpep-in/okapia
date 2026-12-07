@@ -8,6 +8,7 @@
 #define OKAPIA_HFS_VOLUME_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 // One HFS volume found on the card. Everything but Path and bClean comes from
 // libhfs's hfs_vstat(), so nothing here is a second parse of the same fields.
@@ -77,7 +78,12 @@ struct THfsSystemVersion
 };
 
 // Read it without touching the volume. False when there is no blessed folder,
-// no System file in it, or no readable 'vers' resource.
+// no System file in it, or no readable 'vers' resource (before 6.0, the version
+// in 'STR ' 0 instead).
+//
+// The System file is the one of creator 'MACS', type 'zsys' (System 7 on) or
+// 'ZSYS' (System 6 and before), that holds 'boot' resources: System 6's folder
+// has four ZSYS files, and MultiFinder's 'vers' says 6.0.8 too.
 bool HfsSystemVersion (const char *pPath, THfsSystemVersion *pVersion);
 
 // The "Mac OS ROM" file a New World Macintosh starts from: the data fork of the
@@ -97,6 +103,32 @@ unsigned long HfsReadRomFile (const char *pPath, void *pBuffer, unsigned long nM
 // the Finder's Get Info shows), else its 'gvrs' 1, or "" when it states none.
 unsigned long HfsRomFileName (const char *pPath, char *pName, size_t nNameSize,
                               char *pVersion = 0, size_t nVersionSize = 0);
+
+// Whether the volume is MFS, the flat file system before HFS (Systems 1.x and
+// 2.x on floppies), which only its signature says, $D2D7 1024 bytes in: libhfs
+// does not read it. Inline, for the reason HfsSystemWants24Bit is.
+static inline bool HfsIsMFS (const char *pPath)
+{
+    FILE *pFile = fopen (pPath, "rb");
+    if (pFile == 0)
+    {
+        return false;
+    }
+    unsigned char Signature[2] = { 0, 0 };
+    const bool bRead = fseek (pFile, 1024, SEEK_SET) == 0 && fread (Signature, 1, 2, pFile) == 2;
+    fclose (pFile);
+    return bRead && Signature[0] == 0xD2 && Signature[1] == 0xD7;
+}
+
+// Does this System start only in 24-bit mode? System 6 and earlier cannot run
+// in 32-bit mode (6.0.8 says so in an alert); System 7 can do either, and
+// Okapia starts it in 32-bit. False for a version that could not be read.
+// Inline: hfs_volume_okapia.cpp is compiled once per engine, and a new symbol
+// there would need a place in the PowerPC rename list.
+static inline bool HfsSystemWants24Bit (const THfsSystemVersion *pVersion)
+{
+    return pVersion->nMajor != 0 && pVersion->nMajor < 7;
+}
 
 // Which emulator can boot this System — the question the boot menu has to
 // answer before it can offer anything.

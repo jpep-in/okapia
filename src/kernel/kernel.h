@@ -35,11 +35,13 @@ public:
 
 private:
     void LoadPreferences (void);
-    void ApplyModelId (void);
+    void MatchMachineToSystem (void);
+    void ChooseRom (const char *pBootVolume, const struct THfsSystemVersion *pVersion);
     void PrepareSharedFolder (void);
     void LoadKeycodes (void);
     bool StartMacintosh (void);
 
+    char m_StartROM[64];        // the 68k ROM this start uses, a card path (ChooseRom)
 };
 
 #endif

@@ -1,0 +1,65 @@
+rom_patches: the SE ROM on a core that ignores the high byte
+
+patch_rom_classic() has patched the SE and Classic ROMs ($0276) since
+1999, for banks builds. On a direct-addressing core that ignores the
+high byte (0034) the SE's (B2E362A8) starts Systems 1.0 to 6.0.8 in
+the compacts' map: the RAM, 4 MB at most, and the ROM at $400000,
+which InitAll() checks.
+
+One more patch: SETUPTIMEK ($41C) calibrates its delay loops on a VIA
+timer with interrupts unmasked, and one of the 60 Hz interrupts taken
+there may stop the boot in the memory test that follows. Fixed timings
+instead, as at $800 on the IIci.
+
+diff --git a/BasiliskII/src/main.cpp b/BasiliskII/src/main.cpp
+index a54a65c8..5d573226 100644
+--- a/BasiliskII/src/main.cpp
++++ b/BasiliskII/src/main.cpp
+@@ -78,6 +78,15 @@ bool InitAll(const char *vmdir)
+ 			CPUType = 0;
+ 			FPUType = 0;
+ 			TwentyFourBitAddressing = true;
++#if DIRECT_ADDRESSING_24BIT
++			// The compacts' map on a core that ignores the high byte: the RAM, at most 4 MB, and
++			// the ROM at $400000, within the 16 MB a 24-bit Mac sees.
++			if (ROMVersion == ROM_VERSION_CLASSIC && (RAMSize > 0x00400000 || ROMBaseMac != 0x00400000)) {
++				ErrorAlert("The SE ROM needs at most 4 MB of RAM and the ROM at $400000.");
++				return false;
++			}
++			MEMAddrMask = 0x00ffffff;
++#endif
+ 			break;
+ 		case ROM_VERSION_II:
+ 			CPUType = PrefsFindInt32("cpu");
+diff --git a/BasiliskII/src/rom_patches.cpp b/BasiliskII/src/rom_patches.cpp
+index 9910f7b0..5d0821a4 100644
+--- a/BasiliskII/src/rom_patches.cpp
++++ b/BasiliskII/src/rom_patches.cpp
+@@ -838,6 +838,8 @@ bool CheckROM(void)
+ #if DIRECT_ADDRESSING_24BIT
+ 	if (ROMVersion == ROM_VERSION_II)
+ 		return true;
++	if (ROMVersion == ROM_VERSION_CLASSIC)
++		return true;
+ #endif
+ 	return ROMVersion == ROM_VERSION_32;
+ #else
+@@ -861,6 +863,18 @@ static bool patch_rom_classic(void)
+ 	wp = (uint16 *)(ROMBaseHost + 0x1c40);
+ 	*wp = htons(0x601e);
+ 
++#if DIRECT_ADDRESSING_24BIT
++	// SETUPTIMEK ($41C) calibrates its delay loops on a VIA timer with interrupts unmasked; one
++	// of our 60 Hz interrupts taken there may stop the boot in the memory test that follows.
++	// Fixed timings instead, as at $800 on the IIci.
++	if (ntohs(*(uint16 *)(ROMBaseHost + 0x41c)) == 0x40e7) {	// move sr,-(sp)
++		wp = (uint16 *)(ROMBaseHost + 0x41c);
++		*wp++ = htons(0x31fc); *wp++ = htons(10000); *wp++ = htons(0x0d00);	// move.w #10000,TimeDBRA
++		*wp++ = htons(0x31fc); *wp++ = htons(10000); *wp++ = htons(0x0d02);	// move.w #10000,TimeSCCDB
++		*wp = htons(M68K_RTS);
++	}
++#endif
++
+ 	// Don't complain about incorrect ROM checksum
+ 	wp = (uint16 *)(ROMBaseHost + 0x1c6c);
+ 	*wp = htons(0x7c00);

@@ -12,6 +12,9 @@
 #ifndef _okapia_firmware_h
 #define _okapia_firmware_h
 
+#include "okapia_rom.h"
+#include <stddef.h>
+
 enum TFirmwareResult
 {
     FirmwareBoot,                       // carry on and start the Macintosh
@@ -70,8 +73,17 @@ TFirmwareEngine FirmwareWantedEngine (void);
 
 // Which emulator the card's startup volume starts on, decided as the boot
 // menu decides it (its System, then what the card remembers, then Running for
-// a universal System with nothing remembered), without the menu having run:
-// the chime takes its ROM from it. Reads the card's volumes, not the menu's.
-TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running);
+// a universal System with nothing remembered), without the menu having run,
+// and in pRom68k the 68k ROM its System takes (FirmwareRom68kFor, below): the
+// chime takes its ROM from them. Reads the card's volumes and ROMs once, not
+// the menu's.
+TFirmwareEngine FirmwareStartupEngine (TFirmwareEngine Running, char *pRom68k, size_t nSize);
+
+// The 68k ROM a System starts on (RomForSystem, okapia_rom.h): the SE's or the
+// Mac II's when the card has the one it wants (`romse`, `romii`, or the first
+// of each in the card's root), else the one `rom` names. nSystem the System's
+// code (6.0.8 is 608), 0 when unknown; bMFS an MFS boot volume. Writes the card
+// path to pOut and answers its kind (Rom68k for `rom`).
+TRomKind FirmwareRom68kFor (unsigned nSystem, bool bMFS, char *pOut, size_t nSize);
 
 #endif

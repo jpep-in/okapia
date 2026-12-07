@@ -15,7 +15,9 @@
 - **Systems**: System 7.0.1 to Mac OS 8.1 (the range Basilisk's resource patches name); System 7.0 and 7.1
   work with the right `modelid`.
 - **Model**: leave `modelidauto true` — Okapia reads the System on the startup volume and picks the model.
-- **CPU and FPU**: `cpu 4` (68040) and `fpu true`.
+- **CPU and FPU**: `cpu 4` (68040) and `fpu true`. The Mac II ROM, for Systems 4.1 to 6.x, always runs a 68020 with
+  its 68881 (`patches/macemu/0039`): the ROM takes a later CPU for a 68020, and Gestalt then reads the 68040's `FSAVE`
+  frame as no FPU at all.
 - **Translator** (experimental): a kernel built with `OKAPIA_JIT_ARM64=1` and `jit true`, or the boot menu's *JIT*
   box. On a Pi 4 it gives 5.4× the interpreter's Speedometer CPU score ([below](#the-translator-okapia_jit_arm641-experimental)).
 
@@ -52,10 +54,39 @@ redirected to scratch memory by the ROM patches — **except the ASC's** (`rom_p
 address only if this is not the ASC base"), so a guest write to the sound chip's address lands at its Mac
 address plus `MEMBaseDiff` — on a 4 GB Pi 4, in the Pi's own RAM.
 
+**24-bit mode** (`addressing24`, chosen from a System 6 volume under `modelidauto`, [Model ID](#model-id);
+`patches/macemu/0034`-`0036`, built in unless `OKAPIA_ADDR24=0`): the
+Mac sees 16 MB, RAM from 0 (8 MB at most), the ROM at `$800000`, the frame buffer in slot E's window at
+`$E00000` (modes up to 1 MB), I/O from `$F00000`. Every accessor ANDs the guest address with `MEMAddrMask`
+(`0x00ffffff`, all ones in 32-bit mode) before adding `MEMBaseDiff`, so every guest address, flags in its high
+byte or not, lands in those 16 MB of the block. The block is claimed once at `ramsize` (16 MB at least) by
+`MacMemoryAllocate()`, and laid out at every start by `MacMemoryLayout()` (`main_okapia.cpp`), called in
+`CKernel::StartMacintosh()` after the System is read and before the ROM is loaded where the layout puts it: a
+24-bit start zeroes the 16 MB outside its RAM and ROM, since a System 7 start before it may have left anything
+there. 6.0.8 → 7.5.5 → 6.0.8 by restarts, in one session on the desktop, reached each Finder (2026-11-29). The translator stays off: it adds `MEMBaseDiff` to
+an address as it stands. Cost of the mask, compiled in for both modes: 29 KB of image (3,299 KB against 3,270 KB on
+QEMU) and +0.5 % on OkapiaBench 7.5.5 on the desktop (all 101 checks equal), not yet measured on a Pi. The ROM
+patches make it a 24-bit start with no MMU (`MMU32bit` false, a
+`_SwapMMUMode` that always answers 24-bit) — without that System 6's Finder stops on "Finder is older version"
+([study](../notes/research/system6-24bit.md#the-finder-blocker-and-its-fix)).
+
+**The SE and Mac II ROMs** (`patches/macemu/0037`-`0044`, [study](../notes/research/macii-rom.md)) run on the same
+mask, for the Systems before 7.0: the SE's (`B2E362A8`) in the compacts' map (4 MB of RAM at most, the ROM at
+`$400000`, the 512×342 screen at `MemTop - $5900`, `MacMemoryLayout (…, bCompact)`), the Mac II's (`9779D2C4`) in the
+24-bit one, its video card in slot E and `_SwapMMUMode` switching the mask between `$00FFFFFF` and `$0FFFFFFF`, which
+keeps the slot nibble for the Slot Manager's 32-bit reads: the block spans 256 MB for them (`MACII_SPACE`). The
+layout follows the ROM's version word, read before it is loaded (`MacMemoryLayoutFor`). Which ROM a start takes is
+the System's to say (`FirmwareRom68kFor`): the SE's before 4.1, the Mac II's to 6.x, `rom` from 7.0, each when the
+card has it (`romse`, `romii`, or found in the card's root). Neither ROM reaches `EMUL_OP_RESET`: their starts pass
+`EMUL_OP_WARMSTART`, which `emul_op_hook_okapia.cpp` counts the same way, and with no soft power the Shut Down ends
+in traps the core reports (`ShutDownTrap`). Sound: the Mac II's Apple Sound Chip and the SE's sound buffer, modelled
+(`asc.cpp`, `sound_compact.cpp`; [Sound](sound.md)).
+
 ### ROM
 
 Basilisk accepts a ROM only if the big-endian word at offset 8 is `0x067C`, the 32-bit-clean marker required
-by `DIRECT_ADDRESSING` (`rom_patches.cpp:838`). The checksum is the leading long, the sum of every 16-bit
+by `DIRECT_ADDRESSING` (`rom_patches.cpp:838`), or, with the 24-bit mask, `0x0276` and `0x0178` (above; the Mac II
+patcher takes `9779D2C4` alone, its offsets being that ROM's). The checksum is the leading long, the sum of every 16-bit
 word from offset 4. `ROMSize` is only known once the ROM is loaded, which is why the boot menu measures the
 file instead.
 
@@ -71,17 +102,23 @@ label.
 
 | `modelid` | Announced | For |
 |---|---|---|
-| `5` | Mac IIci | System 7.x before Mac OS 8.0 |
+| `5` | Mac IIci | System 6 and System 7.x before Mac OS 8.0 |
 | `14` | Quadra 900 | Mac OS 8.x |
 
 Verified on 2026-08-29: with `14`, System 7.1 with its System Enabler 040 stops on an empty "Welcome to
 Macintosh" box (the enabler checks the machine); with `5` it reaches the Finder; 7.6 boots with either.
+System 6 has a check of its own: `PTCH 0` refuses a colour machine above `13` (the LC) with `dsOldSystem`, "This
+startup disk will not work on this Macintosh model" (2026-11-29, `modelid 14` against `13`,
+[study](../notes/research/system6-24bit.md#why-the-quadra-rom-runs-system-6)).
 
-`CKernel::ApplyModelId()` (`kernel.cpp:213`) reads the startup volume's System version before `InitAll()`,
-because `rom_patches.cpp` reads `modelid` while patching: `HfsSystemVersion()` walks the catalogue to the
-System file of the blessed folder — **found by type and creator (`zsys`/`MACS`), never by name**, since a
-French System is called `Système` — and decodes its `vers` resource read-only. The boundary is 8.0.
-`modelidauto false` forces the file's value; a failed detection is logged and falls back to it.
+`CKernel::MatchMachineToSystem()` (`kernel.cpp:203`) reads the startup volume's System version before
+`InitAll()`, because `rom_patches.cpp` reads `modelid` while patching and `main.cpp` reads `addressing24`:
+`HfsSystemVersion()` walks the catalogue to the System file of the blessed folder — **found by type and creator
+(`zsys` or `ZSYS` / `MACS`) and its `boot` resources, never by name**, since a French System is called `Système`
+and System 6's folder holds four `ZSYS` files, MultiFinder's `vers` saying 6.0.8 too — and decodes its `vers`
+resource read-only. The boundary is 8.0 for the model; `addressing24` is true below 7
+(`HfsSystemWants24Bit()`), and both are replaced at every start, so a restart into another System gets its own.
+`modelidauto false` forces the file's values; a failed detection is logged and falls back to them.
 
 ### Performance work (Pi 4)
 
@@ -228,8 +265,15 @@ clock, so it counts visits times a quantum (about 500 k/s whatever the Macintosh
       tail-call dispatch — see the [study](../notes/research/bottlenecks.md)
 - [ ] Understand the System 7.1 crash with odd sound from the jack (2026-09-14): a stray guest write through
       the unredirected ASC address is the leading hypothesis, unconfirmed
-- [ ] System 6 in 24-bit mode as a third engine configuration — see the [study](../notes/research/system6-24bit.md)
-- [ ] Automatic ROM selection, as `modelid` is automatic
+- [x] System 6 in 24-bit mode in this engine, same ROM (2026-11-29): `addressing24`, the mask and the 24-bit
+      start with no MMU; 6.0.8 to the Finder on the desktop and under QEMU
+- [x] System 6 chosen from the volume (2026-11-29): `zsys|ZSYS` + `boot` + `vers`, `addressing24` and the
+      memory layout set at every start; the boot menu says "24-bit"; 6.0.8 with no setting to the Finder on the
+      desktop and under QEMU, and 6 → 7 → 6 by restarts on the desktop
+- [ ] Host page aliases to make the mask free, a third engine for the 68000 compacts — see the
+      [study](../notes/research/system6-24bit.md#plan)
+- [x] The SE and Mac II ROMs for Systems 1.0 to 6.x, chosen from the volume as `modelid` is, with their sound,
+      Restart and Shut Down (2026-11-30); on the desktop only so far
 - [ ] 68k JIT of `macemu-jit` — experimental behind `OKAPIA_JIT=1`; boots System 7.1 under QEMU, at best parity
       with the interpreter on a Pi 4. Superseded by the translator below, kept for reference
       ([study](../notes/research/jit-68k.md#first-boot-2026-11-14))

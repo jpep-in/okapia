@@ -16,6 +16,7 @@
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
+#include "main.h"          // M68kRegisters
 
 // mac_encoding_okapia.cpp reaches them through --wrap; here they are named.
 extern "C" const char *__wrap__Z25host_encoding_to_macromanPKc (const char *);
@@ -29,12 +30,18 @@ extern "C" const char *__wrap__Z25macroman_to_host_encodingPKc (const char *);
  *
  *  The Script Manager probe only runs when a 68000 is running. There is none
  *  here, which is also the case during a real startup: MacRoman is then the
- *  default bet, and that bet is what is measured.
+ *  default bet, and that bet is what is measured. Whether one is running comes
+ *  from the real mac_executing_okapia.cpp; the 68k calls are counted, and the
+ *  memory the probe asks for is refused, so it never settles and asks again
+ *  each time it may.
  */
-bool MacIsExecuting (void) { return false; }
+extern void MacStartedExecuting (void);
+extern void MacStoppedExecuting (void);
 
-void Execute68k (uint32, M68kRegisters *)      { }
-void Execute68kTrap (uint16, M68kRegisters *)  { }
+static unsigned s_n68kCalls;
+
+void Execute68k (uint32, M68kRegisters *)        { s_n68kCalls++; }
+void Execute68kTrap (uint16, M68kRegisters *pR)  { s_n68kCalls++; pR->a[0] = 0; }
 
 // Host2Mac_memcpy() is inline under DIRECT_ADDRESSING and reads this offset.
 // Nothing calls it here — the probe does not run — but it has to exist for
@@ -179,12 +186,40 @@ static void CheckLengths (void)
     ExpectSame (ToHost (Huge), Huge, "a name too long comes back as it is");
 }
 
+/*
+ *  Only while a Macintosh runs
+ *
+ *  A restart from Mac OS runs InitAll(), ExtFSInit() and its name conversion
+ *  again before the processor, on the last Macintosh's RAM. Asking then ran a
+ *  dead System's code and hung (System 4.0 on the SE ROM, whose first run never
+ *  asked). kernel.cpp clears the flag when Start680x0() returns.
+ */
+
+static void CheckOnlyWhileRunning (void)
+{
+    printf ("asking the Macintosh\n");
+
+    s_n68kCalls = 0;
+    ToMac ("Okapia");
+    Expect (s_n68kCalls == 0, "not before the processor has started");
+
+    MacStartedExecuting ();
+    ToMac ("Okapia");
+    Expect (s_n68kCalls > 0, "while it runs");
+
+    MacStoppedExecuting ();
+    s_n68kCalls = 0;
+    ToMac ("Okapia");
+    Expect (s_n68kCalls == 0, "not once it has stopped, before the next start");
+}
+
 int main (void)
 {
     CheckRoundTrip ();
     CheckHighRange ();
     CheckRefusals ();
     CheckLengths ();
+    CheckOnlyWhileRunning ();
 
     if (s_nFailures > 0)
     {

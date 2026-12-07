@@ -91,7 +91,9 @@ Dated development notes and research studies, kept for the reasoning behind a re
 | [Startup chime](notes/research/startup-chime.md) | Reading each Macintosh's chime from its own ROM |
 | [Bottleneck study](notes/research/bottlenecks.md) | Where the 68k engine spends its time on a Pi 4 |
 | [infinite-mac](notes/research/infinite-mac.md) | What the WebAssembly port teaches a bare-metal one |
-| [System 6 in 24-bit mode](notes/research/system6-24bit.md) | A third engine configuration for System 6 |
+| [System 6 in 24-bit mode](notes/research/system6-24bit.md) | System 6 in the 68k engine with the high byte ignored, chosen from the volume; the compacts in a third engine |
+| [The Mac II ROM](notes/research/macii-rom.md) | Probe: Systems 1.0 to 6.0.8 in the 68k engine, from 3.0 on the Mac II ROM in colour, before it on the SE ROM; no sound |
+| [Sound before Sound Manager 3](notes/research/sound-before-sm3.md) | Why nothing before 7.5 plays, and a probe that plays 4.1 to 6.0.8 on the Mac II ROM (ASC, VIA timer) and 1.0 to 6.0.8 on the SE ROM (sound buffer); the Quadra ROM's missing component |
 | [68k JIT](notes/research/jit-68k.md) | Whether and how to enable a 68k→AArch64 JIT; `macemu-jit` measured at parity, our own translator taken instead |
 | [pom68k](notes/research/pom68k.md) | Whether a low-level 68k emulator with an AArch64 JIT would beat Basilisk on a Pi |
 | [Emu68](notes/research/emu68.md) | The 68k→AArch64 JIT built for AArch64, and what a JIT shaped like it would ask of Okapia |

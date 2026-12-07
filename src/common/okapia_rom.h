@@ -8,7 +8,9 @@
 //   which DIRECT_ADDRESSING demands (BasiliskII/src/rom_patches.cpp:838), and
 //   the longword at 0 must be the sum of every 16-bit word from offset 4. The
 //   Quadra/Centris ROM of 1993 (F1ACAD13) is the one Okapia is tuned for
-//   (docs/project/decisions.md).
+//   (docs/project/decisions.md). Two that are not 32-bit clean start on the
+//   24-bit mask too, the SE's (B2E362A8) and the Mac II's (9779D2C4), for the
+//   Systems before 7.0 (patches/macemu/0039, 0041; RomForSystem below).
 // - PowerPC, for SheepShaver: a 4 MB image whose nanokernel name, at offset
 //   0x30d064, is one of SheepShaver's six (Old World, Mac OS 7.5.2 and later);
 //   or a "Mac OS ROM" file, <CHRP-BOOT> (New World), which starts 8.1 and later.
@@ -30,14 +32,16 @@ enum TRomKind
     RomUnusable,                        // not a ROM either engine can start
     Rom68k,                             // 32-bit clean: Basilisk II's `rom`
     RomPowerPCOldWorld,                 // 4 MB, a known nanokernel: SheepShaver's `romppc`
-    RomPowerPCNewWorld                  // <CHRP-BOOT>: `romppc`, Mac OS 8.1 and later
+    RomPowerPCNewWorld,                 // <CHRP-BOOT>: `romppc`, Mac OS 8.1 and later
+    Rom68kSE,                           // the SE's: `romse`, Systems 1.0 to 4.0
+    Rom68kMacII                         // the Mac II's: `romii`, Systems 4.1 to 6.x
 };
 
 // Why a file is not usable, or that it is.
 enum TRomVerdict
 {
     RomUsable,
-    RomNot32BitClean,                   // a Mac Plus, SE, Mac II ROM
+    RomNot32BitClean,                   // a Mac Plus ROM, or an SE or Mac II one Okapia does not patch
     RomChecksumMismatch,                // 32-bit clean but damaged
     RomUnknown,                         // not a ROM anyone knows
     RomUnknownNanokernel,               // 4 MB, but not SheepShaver's
@@ -52,11 +56,21 @@ struct TRomFacts
     unsigned    nChecksum;              // 68k: the stored longword at 0
     bool        bRecommended;           // the Quadra ROM; any usable PowerPC one
     // What it starts, as System codes (7.6.1 is 761): 701 to 810 for 68k,
-    // 752 (Old World) or 810 (New World) to 904 for PowerPC; 0 when unusable.
+    // 752 (Old World) or 810 (New World) to 904 for PowerPC, 100 to 400 for
+    // the SE's, 410 to 608 for the Mac II's; 0 when unusable.
     unsigned    nFirstSystem, nLastSystem;
     char        Identity[64];           // "Quadra/Centris 610, 650, 800 (1993)"
     char        Detail[48];             // "Gazelle", "32-bit clean", or why not
 };
+
+// Which 68k ROM starts a System (docs/notes/research/macii-rom.md, "Which ROM
+// for which System"): the SE's before 4.1, the Mac II's from 4.1 to 6.x, the
+// 32-bit clean one from 7.0, each when the card has it, else the next that
+// starts the System: the Mac II's from 3.0, the SE's to 6.0.3, the 32-bit clean
+// one System 6 from 6.0.4 in 24-bit mode. nSystem is the System's code, 0 when unknown;
+// bMFS an MFS volume, which no inventory reads and only the SE ROM starts.
+// Rom68k for the one the preferences name as "rom", what an unknown System gets.
+TRomKind RomForSystem (unsigned nSystem, bool bMFS, bool bSE, bool bMacII);
 
 // Reads the file at a host path. False when it cannot be read at all.
 bool RomIdentify (const char *pHostPath, TRomFacts *pFacts);

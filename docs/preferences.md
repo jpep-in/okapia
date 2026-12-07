@@ -39,12 +39,15 @@ new `Okapia_Prefs` keywords (`src/hosts/desktop/main_desktop.cpp:361-405`). See 
 | `ramsize` | `268435456` | Mac RAM in bytes; 256 MB is the ceiling. On the PowerPC engine a value ≤ 1000 is read as megabytes and the floor is 16 MB. Changing it needs an Okapia restart: the block is allocated before USB |
 | `rom` | `/okapia.rom` | the 68k ROM |
 | `romppc` | *(the startup volume's "Mac OS ROM", then `rom`)* | the PowerPC ROM — see [PowerPC engine](topics/engine-powerpc.md#using-it) |
+| `romse` | *(the first SE ROM on the card)* | the SE's ROM (`B2E362A8`), for Systems 1.0 to 4.0 and MFS volumes |
+| `romii` | *(the first Mac II ROM on the card)* | the Mac II's ROM (`9779D2C4`), for Systems 4.1 to 6.x |
 | `cpuppc` | `7400` | the processor the PowerPC engine reports: `750` (G3) or `7400` (G4). Read at each start of the engine; a change at a Mac restart resets the board |
 | `jitppc` | `false` | the PowerPC translator, experimental: used only by a build with `OKAPIA_JIT_PPC=1` (desktop and Pi kernel); SheepShaver's own `jit` follows it in the PowerPC engine, so the 68k `jit` never turns it on. Read at each start of the engine; a change at a Mac restart resets the board. See [PowerPC engine](topics/engine-powerpc.md#status) |
-| `modelidauto` | `true` | set `modelid` from the System on the boot volume |
+| `modelidauto` | `true` | set `modelid` and `addressing24` from the System on the boot volume, at every start |
 | `modelid` | `5` | `5` = Mac IIci, `14` = Quadra 900; used when `modelidauto` is off or detection fails — see [68k engine](topics/engine-68k.md#model-id) |
 | `cpu` | `4` | `0` = 68000 … `4` = 68040 |
 | `fpu` | `true` | FPU emulation |
+| `addressing24` | `false` | start in 24-bit mode, as System 6 needs: the Mac sees 8 MB at most (the block stays claimed at `ramsize`), the screen modes that fit 1 MB, and the 68k translator stays off. Set from the System under `modelidauto` (true for System 6), used as written when it is off — see [System 6 in 24-bit](notes/research/system6-24bit.md) |
 | `jit` | build/upstream default | 68k translation when the build includes a translator. The desktop arm64 build includes `OKAPIA_JIT_ARM64` by default; standard Pi kernels do not. The boot menu's JIT control is unavailable without that translator. See [68k engine](topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental) |
 | `engine` | — | multiple: `<path> 68k` or `<path> powerpc`, one per **universal** volume only. Written by the boot menu |
 
