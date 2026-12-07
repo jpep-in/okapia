@@ -169,7 +169,11 @@ The MDB's file and folder counts (`drFilCnt`, `drDirCnt`, `drNmRtDirs`), which l
 are reported as minor and do not fail the verdict; a stale next catalog ID (`drNxtCNID`) always does. In use means
 drAtrb bit 8 clear **or bit 11 set**: Mac OS 7.6 and later set bit 11 on the boot volume while mounted and leave bit 8
 alone. A volume left in use that nothing scavenged fails the verdict; bit 11 still set after the scavenge, with
-nothing structural, passes it, since Mac OS clears it itself (below). Until
+nothing structural, passes it, since Mac OS clears it itself (below). An HFS+ volume is judged by its own header's
+attributes, found behind the wrapper as `PlusVolumeHeader()` finds it (the wrapper's drAtrb, `8200`, says nothing about
+the session); `HfsRepair` leaves it in use by design ([HFS+ volumes](#hfs-volumes)), so in use after the repair
+passes when `fsck_hfs` finds nothing new — Mac OS checks it at mount. Before 2026-12-07 the script read the wrapper
+and failed every HFS+ volume (Mac OS 8.6 under QEMU). Until
 2026-11-28 the check was `fsck_hfs -q`, which reads the clean flag and nothing else, so the earlier "verified on
 System 7.1 and 7.6" said only that bit 8 was set.
 

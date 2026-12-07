@@ -43,7 +43,7 @@ static SDL_AudioStream  *s_pStream;
 static CSoundBaseDevice  s_Device;
 static unsigned          s_nQueueFrames = RATE / 10;
 
-// PROBE (OKAPIA_SND_STARVE): every request of the device the stream could not
+// Diagnostic (OKAPIA_SND_STARVE): every request of the device the stream could not
 // fully serve while a sound was playing, which is a hole the listener hears.
 static volatile Uint64 s_nLastPutNs, s_nFirstPutNs;
 static volatile unsigned s_nStarves;
@@ -113,7 +113,7 @@ int CSoundBaseDevice::Write (const void *pBuffer, size_t nCount)
     {
         return -1;
     }
-    {   // PROBE (OKAPIA_SND_STARVE)
+    {   // Diagnostic (OKAPIA_SND_STARVE)
         const Uint64 nNow = SDL_GetTicksNS ();
         if (s_nLastPutNs == 0 || nNow - s_nLastPutNs > 200000000ull)
         {

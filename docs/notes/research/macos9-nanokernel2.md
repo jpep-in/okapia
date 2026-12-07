@@ -26,6 +26,10 @@
 > 2026-12-04 and 05: **Mac OS 9.0 at the Finder on ROM files 3.0 and 3.7** (NanoKernels 2.11 and 2.13); sound
 > whole on 8.5 to 9.2.2; the installers' activeTime race fixed from 8.5 to 9.2.2, JIT included; an interrupt
 > SheepShaver cannot take yet stays pending; the probe's work folded into one patch on branch `system9`.
+> 2026-12-06: that patch, 0034, rewritten as patches 0049 to 0053 (4,875 lines down to about 3,600). Of its 203
+> `PROBE_*` switches the route's became unconditional, the Trampoline's protocol `OKAPIA_TRAMPOLINE_*`, 20
+> diagnostics `OKAPIA_DIAG_*` in a diagnostics build only, and the rest went ([triage](nk2-switches-triage.md)).
+> The dated entries below keep the research names; the [names table](nk2-switches-triage.md#names) gives today's.
 
 ## Where it stands
 
@@ -674,7 +678,7 @@ firmware does, at each start of the PowerPC engine (`kernel_ppc.cpp`, `ProbeLive
    only the wrapper's placeholder files).
 3. **The boot device**: the first `Apple_HFS` entry of the partition map (9.1 CD: 9, 9.2.2 CD: 8, a plain disk: none).
 4. **The cache key**: FNV-1a over the ROM file, plus the boot device, the RAM size and the version of the fake
-   tree. `probe-cache/` on the card holds the decoded ROM and the products.
+   tree. `probe-cache/` on the card held the decoded ROM and the products (`trampoline-cache/` since 2026-12-06).
 5. **The Trampoline stage**, when nothing is cached: the same executable, in a child process, on a throwaway copy of
    the card, stops at the NanoKernel's entry and dumps the three regions the graft reads (2.3 s; 0.02 s when cached).
    A ROM file with NanoKernel 1 skips the stage and takes SheepShaver's own route.
@@ -1120,10 +1124,10 @@ None is decided for the engine. The probe follows the second, the user's method 
 - **A kernel that switches the FPU lazily needs FP-unavailable.** NanoKernel 2 saves a task's FPRs at a switch only
   if its MSR[FP] is set (`NKScheduler.s`, `Save_f0_f31`), clears the bit, and restores them in `IntFPUnavail`
   (`NKInit.s`, vector 0x800). kpx never raised it, so tasks shared FPRs: OkapiaBench's FPU checks changed from run to
-  run on 9.0 to 9.2.2 and not on 8.x, a fault that boots, runs and only shows in results. Fixed in 0034
+  run on 9.0 to 9.2.2 and not on 8.x, a fault that boots, runs and only shows in results. Fixed in 0034, now 0049
   (2026-12-06; [PowerPC engine](../../topics/engine-powerpc.md#pitfalls)). The Trampoline then hung in a loop of 0x800
   exceptions: it uses the FPU without setting MSR[FP], because Open Firmware starts a client with it set, which the
-  fake one now does.
+  synthetic one (`open_firmware.cpp`) now does.
 
 ## Open questions
 

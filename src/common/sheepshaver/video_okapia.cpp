@@ -303,7 +303,7 @@ void VideoExit (void)
  *  (emul_op.cpp:321) — so this is the guest's frame, not ours.
  */
 
-// PROBE (NanoKernel 2): the host's half of VideoVBL only, safe to call from anywhere: no Mac code runs
+// NanoKernel 2: the host's half of VideoVBL only, safe to call from anywhere: no Mac code runs
 void VideoVBLHostOnly (void)
 {
     if (s_bReady)

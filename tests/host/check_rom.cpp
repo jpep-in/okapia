@@ -55,6 +55,29 @@ int main ()
 {
     printf ("=== ROMs ===\n");
     {
+        // A NanoKernel 2 is found from ConfigInfo's KernelCodeOffset; a damaged
+        // offset, even one that would wrap past 4 GB, is no kernel and no read
+        // outside the image.
+        std::vector<unsigned char> R (4 << 20, 0);
+        const unsigned long ci = 0x30d000, k = 0x310000;
+        auto Put32 = [&R] (unsigned long a, unsigned long v) { R[a] = v >> 24; R[a + 1] = v >> 16; R[a + 2] = v >> 8; R[a + 3] = v; };
+        Put32 (ci + 0x4c, k - ci);
+        Put32 (k, 0x48000100);                          // b +0x100
+        R[k + 4] = 0x02; R[k + 5] = 0x21;
+        unsigned long nAt = 0;
+        Expect (RomNanoKernel2 (R.data (), R.size (), &nAt) == 0x0221 && nAt == k, "NanoKernel 2.21 found at its offset");
+        R[k + 4] = 0x01;
+        Expect (RomNanoKernel2 (R.data (), R.size (), 0) == 0, "NanoKernel 1 is not 2");
+        R[k + 4] = 0x02;
+        Put32 (ci + 0x4c, 0x7f000000);
+        Expect (RomNanoKernel2 (R.data (), R.size (), 0) == 0, "an offset past the image is refused");
+        Put32 (ci + 0x4c, 0xfffffffc);
+        Expect (RomNanoKernel2 (R.data (), R.size (), 0) == 0, "an offset that would wrap is refused");
+        Put32 (ci + 0x4c, (4 << 20) - ci - 4);
+        Expect (RomNanoKernel2 (R.data (), R.size (), 0) == 0, "a kernel whose version word is past the end is refused");
+        Expect (RomNanoKernel2 (R.data (), 0x300000, 0) == 0, "an image too short for ConfigInfo is refused");
+    }
+    {
         const TRomFacts F = Facts (Make68k (0x067C, 1024 * 1024));
         Expect (F.Kind == Rom68k && F.Verdict == RomUsable && !F.bRecommended,
                 "a 32-bit clean ROM is usable, and not the Quadra's by its checksum");

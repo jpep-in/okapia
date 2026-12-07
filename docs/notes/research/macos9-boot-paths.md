@@ -3,7 +3,8 @@
 > Diagrams, 2026-12-01, for [Mac OS 9.1 to 9.2.2](macos9-nanokernel2.md); Blue and DingusPPC added 2026-12-02; the
 > probe's New World route brought up to 2026-12-03 (9.2.2 on its own ROM file, the route adapting to the startup
 > volume, sound, the G4), then to 2026-12-05 (9.0 on ROM files 3.0 and 3.7, sound whole, the installers'
-> activeTime race, SheepShaver's route on a volume's own New World file). Seven ways
+> activeTime race, SheepShaver's route on a volume's own New World file). Since 2026-12-06 the probe's New World route
+> is patches 0049 to 0053, its research names gone ([triage](nk2-switches-triage.md)); "the probe" below is that route. Seven ways
 > a Mac OS reaches its NanoKernel and the Finder: a real New World Mac, Blue, the probe's New World route, SheepShaver as
 > Okapia runs it today, the probe's Old World route, DingusPPC, a real Old World Mac. Colours: Apple's code as shipped
 > (grey), SheepShaver and Okapia (blue), the probe's additions (orange), the other emulators' own code (purple), how far
@@ -158,7 +159,7 @@ flowchart TD
         SCRIPT["The Forth script's work, done natively<br/>parcels or LZSS payload, toolbox image, ELF"] --> FOF["Fake Open Firmware<br/>tree of a Blue and White G3:<br/>Grackle, Heathrow at its BAR, Cuda, NVRAM,<br/>RTC, davbus/Burgundy, okapia,cd and okapia,disk<br/>a cpu node at 1 GHz"]
         FOF --> TRAMP["Apple's Trampoline<br/>prepares the parcels, flattens the tree<br/>stops at the NanoKernel's entry<br/>on a throwaway copy of the card"]
     end
-    TRAMP --> PROD["Products in probe-cache/"]
+    TRAMP --> PROD["Products in trampoline-cache/"]
     CACHE -->|"yes, 0.02 s"| PROD
     PROD --> GRAFT["Graft: tree and parcels at 0x64000000<br/>interrupt tables, the group table at HWInfo+0xa8<br/>records rebuilt for identity: page map,<br/>SystemInfo, ProcessorInfo, HWInfo, r7 = RTAS"]
     GRAFT --> NK2["NanoKernel 2.11 to 2.28 from the file<br/>under kpx as a G4 7400 with AltiVec<br/>or the jit-ppc JIT (experiment)<br/>THRM answers, a nap wakes on a due interrupt"]

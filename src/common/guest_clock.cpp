@@ -69,7 +69,8 @@ static void Rebase (unsigned nRate)
     BoardTickSpeed (nRate);
 }
 
-// PROBE (PROBE_CLOCK=N/D): guest time runs N/D as fast as the host's for the whole run, input or not; the 60 Hz tick
+#if OKAPIA_DIAGNOSTICS
+// OKAPIA_DIAG_CLOCK=N/D: guest time runs N/D as fast as the host's for the whole run, input or not; the 60 Hz tick
 // and the CPU seam follow (board_desktop.cpp, cpu_ticks_okapia.cpp). A test of how the guest reacts to its speed
 // against its own clock: more or fewer instructions per guest second without touching the CPU.
 void GuestClockScale (unsigned *pNum, unsigned *pDen)
@@ -78,23 +79,33 @@ void GuestClockScale (unsigned *pNum, unsigned *pDen)
     if (s_nDen == 0)
     {
         s_nNum = s_nDen = 1;
-        if (const char *p = getenv ("PROBE_CLOCK"))
+        if (const char *p = getenv ("OKAPIA_DIAG_CLOCK"))
         {
             unsigned n = 0, d = 0;
-            if (sscanf (p, "%u/%u", &n, &d) == 2 && n != 0 && d != 0) { s_nNum = n; s_nDen = d; }
-            fprintf (stderr, "PROBE CLOCK: guest time runs %u/%u of the host's\n", s_nNum, s_nDen);
+            if (sscanf (p, "%u/%u", &n, &d) == 2 && n != 0 && d != 0)
+            {
+                s_nNum = n;
+                s_nDen = d;
+            }
+            fprintf (stderr, "DIAG CLOCK: guest time runs %u/%u of the host's\n", s_nNum, s_nDen);
         }
     }
-    *pNum = s_nNum; *pDen = s_nDen;
+    *pNum = s_nNum;
+    *pDen = s_nDen;
 }
+#endif
 
 static u64 GuestClockRaw (void);
 u64 GuestClockUsec (void)
 {
+#if OKAPIA_DIAGNOSTICS
     unsigned nNum, nDen;
     GuestClockScale (&nNum, &nDen);
     const u64 nRaw = GuestClockRaw ();
     return nNum == nDen ? nRaw : nRaw * nNum / nDen;
+#else
+    return GuestClockRaw ();
+#endif
 }
 
 static u64 GuestClockRaw (void)
@@ -189,8 +200,10 @@ void GuestClockStart (void)
     s_bFinder = s_bIdled = s_bFinderLogged = false;
 
     const char *pSpeed = getenv ("OKAPIA_FASTSTART");
-    s_nSpeed = pSpeed != 0         ? (unsigned) atoi (pSpeed)
-             : StartupFastStart () ? GUEST_CLOCK_FAST_SPEED : 1;
+    // Signed: a negative value turns it off, as 0 and 1 do, and is not wrapped into a huge speed.
+    const int nWanted = pSpeed != 0         ? atoi (pSpeed)
+                      : StartupFastStart () ? (int) GUEST_CLOCK_FAST_SPEED : 1;
+    s_nSpeed = nWanted > 1 ? (unsigned) nWanted : 1;
     if (s_nSpeed <= 1)
     {
         s_nSpeed = 1;

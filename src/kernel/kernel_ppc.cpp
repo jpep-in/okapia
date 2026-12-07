@@ -63,16 +63,25 @@ extern void InputInit (void);
 
 #ifdef OKAPIA_HOSTED
 /*
- *  PROBE (NanoKernel 2 route, compat-assets/probes-os9/nk2-loader-design.md, "Dynamic adaptation"): the startup
- *  volume's own "Mac OS ROM" file and Apple's Trampoline run behind the fake Open Firmware at each start, instead of a
- *  frozen ram-boot-*.bin. On with PROBE_LIVE=1. The Trampoline stage runs in a child process (it ends by dumping the
- *  products and exiting), on a throwaway copy of the card; its products are cached in /probe-cache by the ROM file's
- *  hash and the boot device (PROBE_LIVE_NOCACHE=1 makes them again).
+ *  The NanoKernel 2 route (Mac OS 9.1 to 9.2.2), desktop only: at each start
+ *  the startup volume's own "Mac OS ROM" file is taken, and Apple's Trampoline
+ *  in it runs behind the fake Open Firmware (open_firmware.cpp), as a New World
+ *  Mac's firmware would run it. The Trampoline stage is a child process of this
+ *  one: it ends by dumping its products and exiting. Its products are cached in
+ *  /trampoline-cache on the card, by the ROM file's hash, the boot device, the
+ *  Mac RAM size and the tree's version (OKAPIA_TRAMPOLINE_NOCACHE=1 makes them
+ *  again). A ROM with a NanoKernel 1 takes SheepShaver's own route, with no
+ *  Trampoline.
+ *
+ *  The parent and the child speak through the environment: OKAPIA_TRAMPOLINE
+ *  (the ROM file the child runs the Trampoline of; set only in the child),
+ *  OKAPIA_TRAMPOLINE_DUMP, _BOOTDEV, _RAMSIZE and _ROM for the child, and
+ *  OKAPIA_TRAMPOLINE_PRODUCTS for the parent's own start.
+ *
+ *  The Pi has neither posix_spawn nor an environment: none of this is compiled
+ *  there, and the Pi starts on romppc.
  */
-extern "C" {
-#include "hfs.h"
-}
-#include "okapia_card.h"
+#include "hfs_volume_okapia.h"
 #include <limits.h>
 #include <spawn.h>
 #include <fcntl.h>
@@ -82,112 +91,27 @@ extern "C" {
 #include <unistd.h>
 #include <mach-o/dyld.h>
 #include <string.h>
-#include <stdlib.h>
 extern char **environ;
 
-// The data fork of the blessed folder's file of type 'tbxi' (creator 'chrp'), the "Mac OS ROM", whatever its name.
-static unsigned char *ProbeVolumeROM (const char *pHostPath, unsigned long *pSize, char *pName, size_t nName)
+// The data fork of the blessed folder's file of type 'tbxi' (creator 'chrp'), the "Mac OS ROM", whatever its name:
+// HFS, or HFS+ bare or behind its wrapper, every offset read from the volume checked (hfs_volume_okapia.cpp).
+static unsigned char *VolumeRomRead (const char *pHostPath, unsigned long *pSize, char *pName, size_t nName)
 {
-    hfsvol *pVol = hfs_mount (pHostPath, 0, HFS_MODE_RDONLY);
-    if (pVol == 0) pVol = hfs_mount (pHostPath, 1, HFS_MODE_RDONLY);    // the first HFS partition of a partitioned medium
-    if (pVol == 0) { fprintf (stderr, "PROBE LIVE: %s: cannot mount (%s)\n", pHostPath, hfs_error ? hfs_error : "?"); return 0; }
-    unsigned char *pData = 0;
-    hfsvolent Ent;
-    if (hfs_vstat (pVol, &Ent) == 0 && Ent.blessed != 0 && hfs_setcwd (pVol, Ent.blessed) == 0)
+    const unsigned long MAX_ROM_FILE = 8 << 20;     // the largest Apple shipped is under 3 MB
+    unsigned char *pData = (unsigned char *) malloc (MAX_ROM_FILE);
+    if (pData == 0) return 0;
+    const unsigned long n = HfsReadRomFile (pHostPath, pData, MAX_ROM_FILE, pName, nName);
+    if (n == 0)
     {
-        hfsdir *pDir = hfs_opendir (pVol, ":");
-        hfsdirent D;
-        while (pDir != 0 && hfs_readdir (pDir, &D) == 0)
-        {
-            if (getenv ("PROBE_LIVE_LS")) fprintf (stderr, "PROBE LIVE ls: %s %s/%s\n", D.name, D.u.file.type, D.u.file.creator);
-            if ((D.flags & HFS_ISDIR) || strcmp (D.u.file.type, "tbxi") != 0) continue;
-            hfsfile *pFile = hfs_open (pVol, D.name);
-            if (pFile == 0) continue;
-            const unsigned long n = D.u.file.dsize;
-            pData = (unsigned char *) malloc (n);
-            if (pData != 0 && hfs_setfork (pFile, 0) == 0 && hfs_read (pFile, pData, n) == (long) n)
-            {
-                *pSize = n; snprintf (pName, nName, "%s", D.name);
-            }
-            else { free (pData); pData = 0; }
-            hfs_close (pFile);
-            break;
-        }
-        if (pDir != 0) hfs_closedir (pDir);
+        free (pData);
+        return 0;
     }
-    hfs_umount (pVol);
-    return pData;
-}
-
-// HFS+ (an HFS+ volume, plain, in a partition, or embedded in an HFS wrapper, as Mac OS 9 formats a disk): the data
-// fork of the file of type 'tbxi' in the blessed folder (volume header finderInfo[0]). Only what reading one file of
-// at most 8 extents needs: the volume header, the catalog B-tree's leaves, big-endian throughout.
-static unsigned long PBe32 (const unsigned char *p) { return (unsigned long) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-static unsigned PBe16 (const unsigned char *p) { return p[0] << 8 | p[1]; }
-static bool PRead (FILE *f, unsigned long long off, void *p, size_t n) { return fseeko (f, (off_t) off, SEEK_SET) == 0 && fread (p, 1, n, f) == n; }
-
-static unsigned char *ProbeHfsPlusROM (const char *pHostPath, unsigned long *pSize, char *pName, size_t nName)
-{
-    FILE *f = fopen (pHostPath, "rb"); if (f == 0) return 0;
-    unsigned char b[512]; unsigned long long base = 0;
-    for (int i = 1; i < 64 && PRead (f, 512ULL * i, b, 512) && b[0] == 'P' && b[1] == 'M'; i++)
-        if (strncmp ((const char *) b + 48, "Apple_HFS", 32) == 0) { base = 512ULL * PBe32 (b + 8); break; }
-    unsigned char *pData = 0;
-    if (!PRead (f, base + 1024, b, 512)) { fclose (f); return 0; }
-    if (b[0] == 'B' && b[1] == 'D' && PBe16 (b + 0x7c) == 0x482b)	// an HFS wrapper: the embedded volume
-        base += 512ULL * PBe16 (b + 0x1c) + (unsigned long long) PBe16 (b + 0x7e) * PBe32 (b + 0x14);
-    if (!PRead (f, base + 1024, b, 512) || PBe16 (b) != 0x482b) { fclose (f); return 0; }
-    const unsigned long nBlock = PBe32 (b + 0x28), nBlessed = PBe32 (b + 0x50);
-    const unsigned char *cat = b + 0x110;	// catalogFile HFSPlusForkData
-    const unsigned long long nCat = (unsigned long long) PBe32 (cat) << 32 | PBe32 (cat + 4);
-    unsigned char *pCat = (unsigned char *) malloc ((size_t) nCat);
-    unsigned long long nGot = 0;
-    for (int e = 0; e < 8 && pCat != 0 && nGot < nCat; e++)
-    {
-        const unsigned long s = PBe32 (cat + 16 + 8 * e), n = PBe32 (cat + 20 + 8 * e);
-        unsigned long long len = (unsigned long long) n * nBlock; if (len > nCat - nGot) len = nCat - nGot;
-        if (n == 0 || !PRead (f, base + (unsigned long long) s * nBlock, pCat + nGot, (size_t) len)) break;
-        nGot += len;
-    }
-    if (pCat != 0 && nGot == nCat && nBlessed != 0)
-    {
-        const unsigned nNode = PBe16 (pCat + 14 + 18);
-        unsigned long node = PBe32 (pCat + 14 + 10);	// firstLeafNode
-        for (int guard = 0; node != 0 && (unsigned long long) (node + 1) * nNode <= nCat && guard < 100000 && pData == 0; guard++)
-        {
-            const unsigned char *nd = pCat + (size_t) node * nNode;
-            const unsigned nRec = PBe16 (nd + 10);
-            for (unsigned r = 0; r < nRec && pData == 0; r++)
-            {
-                const unsigned off = PBe16 (nd + nNode - 2 * (r + 1));
-                const unsigned char *k = nd + off; const unsigned kl = PBe16 (k);
-                if (PBe32 (k + 2) != nBlessed) continue;
-                const unsigned char *d = k + 2 + kl; if ((d - nd) & 1) d++;
-                if (PBe16 (d) != 2 || memcmp (d + 48, "tbxi", 4) != 0) continue;	// a file record of type 'tbxi'
-                const unsigned long long sz = (unsigned long long) PBe32 (d + 88) << 32 | PBe32 (d + 92);
-                pData = (unsigned char *) malloc ((size_t) sz); unsigned long long got = 0;
-                for (int e = 0; e < 8 && pData != 0 && got < sz; e++)
-                {
-                    const unsigned long s = PBe32 (d + 104 + 8 * e), n = PBe32 (d + 108 + 8 * e);
-                    unsigned long long len = (unsigned long long) n * nBlock; if (len > sz - got) len = sz - got;
-                    if (n == 0 || !PRead (f, base + (unsigned long long) s * nBlock, pData + got, (size_t) len)) break;
-                    got += len;
-                }
-                if (got != sz) { free (pData); pData = 0; continue; }
-                *pSize = (unsigned long) sz;
-                const unsigned nl = PBe16 (k + 6); unsigned i = 0;	// the name, ASCII part of its UTF-16
-                for (; i < nl && i + 1 < nName; i++) pName[i] = k[9 + 2 * i] < 0x80 && k[8 + 2 * i] == 0 ? k[9 + 2 * i] : '?';
-                pName[i] = 0;
-            }
-            node = PBe32 (nd);	// fLink
-        }
-    }
-    free (pCat); fclose (f);
+    *pSize = n;
     return pData;
 }
 
 // The Apple partition map entry (1-based) of the first Apple_HFS partition, 0 for a volume without a map.
-static int ProbeHfsEntry (const char *pHostPath)
+static int HfsVolumeEntry (const char *pHostPath)
 {
     FILE *f = fopen (pHostPath, "rb");
     if (f == 0) return 0;
@@ -201,129 +125,216 @@ static int ProbeHfsEntry (const char *pHostPath)
     return nEntry;
 }
 
-static double ProbeNow (void) { struct timeval t; gettimeofday (&t, 0); return t.tv_sec + t.tv_usec / 1e6; }
+static double NowSeconds (void) { struct timeval t; gettimeofday (&t, 0); return t.tv_sec + t.tv_usec / 1e6; }
 
-static char s_LiveDev[32], s_LiveRom[1280], s_LiveProducts[1280], s_LiveLog[1280], s_LiveRomCard[256];
+static char   s_LiveDev[32], s_LiveRom[1280], s_LiveProducts[1280], s_LiveLog[1280], s_LiveRomCard[256];
 static double s_LiveT0;
 
-static void ProbeLiveGraft (void)
+// The startup volume's own ROM file, copied into the cache; what the Trampoline stage needs, remembered for
+// TrampolineStage (OKAPIA_TRAMPOLINE_ROM names the copy for the start that follows)
+static void VolumeRomLoad (void)
 {
-    if (getenv ("PROBE_LIVE") == 0 || getenv ("PROBE_TRAMP") != 0) return;
-    // A restart re-executes this process with its environment: the ROM the last startup volume grafted is still named
-    // there, and a volume with no ROM file of its own (8.5 installed here) started on it instead of on romppc.
-    if (getenv ("PROBE_LIVE_GRAFTED") != 0) { unsetenv ("PROBE_ROMPPC"); unsetenv ("PROBE_LIVE_GRAFTED"); }
-    const double t0 = ProbeNow ();
+    if (getenv ("OKAPIA_TRAMPOLINE") != 0)
+    {
+        return;     // the Trampoline stage itself: its parent named the ROM
+    }
+    // A restart re-executes this process with its environment: the ROM and the products the last startup volume
+    // grafted are still named there, and a volume with no ROM file of its own (8.5 installed here) started on them
+    // instead of on romppc.
+    if (getenv ("OKAPIA_TRAMPOLINE_GRAFTED") != 0)
+    {
+        unsetenv ("OKAPIA_TRAMPOLINE_ROM");
+        unsetenv ("OKAPIA_TRAMPOLINE_PRODUCTS");
+        unsetenv ("OKAPIA_TRAMPOLINE_GRAFTED");
+    }
+    const double t0 = NowSeconds ();
 
     // The startup volume: OKAPIA_BOOT=cd|disk, else the CD when bootdriver is the CD driver's, else the first disk
     const char *pWant = getenv ("OKAPIA_BOOT");
     bool bCd = pWant != 0 ? strcmp (pWant, "disk") != 0 : PrefsFindInt32 ("bootdriver") == -62;
     const char *pVolume = PrefsFindString (bCd ? "cdrom" : "disk");
-    if (pVolume == 0 && bCd) { bCd = false; pVolume = PrefsFindString ("disk"); }
-    if (pVolume == 0) { fprintf (stderr, "PROBE LIVE: no startup volume in the preferences\n"); return; }
-    char Volume[1024]; snprintf (Volume, sizeof Volume, "%s", CardPath (pVolume));
-
-    unsigned long nROM = 0; char Name[64] = "";
-    unsigned char *pROM = 0;
-    if (const char *pForce = getenv ("PROBE_LIVE_ROM"))	// a test: another ROM file than the volume's own
+    if (pVolume == 0 && bCd)
     {
-        FILE *f = fopen (pForce, "rb");
-        if (f != 0) { fseek (f, 0, SEEK_END); nROM = ftell (f); fseek (f, 0, SEEK_SET); pROM = (unsigned char *) malloc (nROM);
-                      if (fread (pROM, 1, nROM, f) != nROM) { free (pROM); pROM = 0; } fclose (f); }
-        const char *pBase = strrchr (pForce, '/'); snprintf (Name, sizeof Name, "%s (PROBE_LIVE_ROM)", pBase ? pBase + 1 : pForce);
+        bCd = false;
+        pVolume = PrefsFindString ("disk");
     }
-    else pROM = ProbeVolumeROM (Volume, &nROM, Name, sizeof Name);
-    if (pROM == 0 && getenv ("PROBE_LIVE_ROM") == 0) pROM = ProbeHfsPlusROM (Volume, &nROM, Name, sizeof Name);	// HFS+, wrapped or not
-    if (pROM == 0) { fprintf (stderr, "PROBE LIVE: %s has no \"Mac OS ROM\" (tbxi) in its System Folder\n", pVolume); return; }
-    unsigned long long h = 1469598103934665603ULL;	// FNV-1a 64 of the ROM file
-    for (unsigned long i = 0; i < nROM; i++) { h ^= pROM[i]; h *= 1099511628211ULL; }
+    if (pVolume == 0)
+    {
+        fprintf (stderr, "NK2 volume ROM: no startup volume in the preferences\n");
+        return;
+    }
+    char Volume[1024];
+    snprintf (Volume, sizeof Volume, "%s", CardPath (pVolume));
 
-    const int nEntry = ProbeHfsEntry (Volume);
+    unsigned long nROM = 0;
+    char Name[64] = "";
+    unsigned char *pROM = VolumeRomRead (Volume, &nROM, Name, sizeof Name);
+    if (pROM == 0)
+    {
+        fprintf (stderr, "NK2 volume ROM: %s has no \"Mac OS ROM\" (tbxi) in its System Folder\n", pVolume);
+        return;
+    }
+    unsigned long long h = 1469598103934665603ULL;     // FNV-1a 64 of the ROM file
+    for (unsigned long i = 0; i < nROM; i++)
+    {
+        h ^= pROM[i];
+        h *= 1099511628211ULL;
+    }
+
+    const int nEntry = HfsVolumeEntry (Volume);
     char Dev[32];
-    if (bCd) snprintf (Dev, sizeof Dev, "cd:%d", nEntry);
-    else if (nEntry) snprintf (Dev, sizeof Dev, "disk:%d", nEntry);
-    else snprintf (Dev, sizeof Dev, "disk");
+    if (bCd)
+    {
+        snprintf (Dev, sizeof Dev, "cd:%d", nEntry);
+    }
+    else if (nEntry)
+    {
+        snprintf (Dev, sizeof Dev, "disk:%d", nEntry);
+    }
+    else
+    {
+        snprintf (Dev, sizeof Dev, "disk");
+    }
 
     char Dir[1024], RomCard[256], RomHost[1280], Products[1280], Log[1280];
-    snprintf (Dir, sizeof Dir, "%s", CardPath ("/probe-cache"));
+    snprintf (Dir, sizeof Dir, "%s", CardPath ("/trampoline-cache"));
     mkdir (Dir, 0755);
-    snprintf (RomCard, sizeof RomCard, "/probe-cache/rom-%016llx.rom", h);
+    snprintf (RomCard, sizeof RomCard, "/trampoline-cache/rom-%016llx.rom", h);
     snprintf (RomHost, sizeof RomHost, "%s/rom-%016llx.rom", Dir, h);
-    char DevFile[32]; snprintf (DevFile, sizeof DevFile, "%s", Dev); for (char *c = DevFile; *c; c++) if (*c == ':') *c = '-';
+    char DevFile[32];
+    snprintf (DevFile, sizeof DevFile, "%s", Dev);
+    for (char *c = DevFile; *c; c++)
+    {
+        if (*c == ':')
+        {
+            *c = '-';
+        }
+    }
     // The products carry the device tree the fake Open Firmware gave the Trampoline: a change to that tree
-    // (probe_of.cpp) bumps PROBE_TREE, or the cards keep starting with the old one. The tree's memory node, the HTAB
-    // and where the Trampoline puts things follow the Mac RAM size: it is in the name too.
-    static const unsigned PROBE_TREE = 2;	// 2: the cpu node at 1 GHz (2026-12-03)
+    // (open_firmware.cpp) bumps TRAMPOLINE_TREE_VERSION, or the cards keep starting with the old one. The tree's memory
+    // node, the HTAB and where the Trampoline puts things follow the Mac RAM size: it is in the name too.
+    static const unsigned TRAMPOLINE_TREE_VERSION = 3;     // 2: the cpu node at 1 GHz (2026-12-03); 3: /okapia-console
     const unsigned nRamMB = (unsigned) (RAMSize >> 20);   // as allocated
-    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-%um-t%u.bin", Dir, h, DevFile, nRamMB, PROBE_TREE);
-    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-%um-t%u.log", Dir, h, DevFile, nRamMB, PROBE_TREE);
+    snprintf (Products, sizeof Products, "%s/products-%016llx-%s-%um-t%u.bin", Dir, h, DevFile, nRamMB,
+              TRAMPOLINE_TREE_VERSION);
+    snprintf (Log, sizeof Log, "%s/products-%016llx-%s-%um-t%u.log", Dir, h, DevFile, nRamMB,
+              TRAMPOLINE_TREE_VERSION);
     struct stat St;
     if (stat (RomHost, &St) != 0 || (unsigned long) St.st_size != nROM)
     {
-        FILE *f = fopen (RomHost, "wb"); if (f) { fwrite (pROM, 1, nROM, f); fclose (f); }
+        FILE *f = fopen (RomHost, "wb");
+        if (f != 0)
+        {
+            fwrite (pROM, 1, nROM, f);
+            fclose (f);
+        }
     }
     free (pROM);
-    fprintf (stderr, "PROBE LIVE: startup volume %s, its \"%s\" (%lu bytes, hash %016llx), boot device %s\n", pVolume, Name, nROM, h, Dev);
+    fprintf (stderr, "NK2 volume ROM: startup volume %s, its \"%s\" (%lu bytes, hash %016llx), boot device %s\n",
+             pVolume, Name, nROM, h, Dev);
 
-    setenv ("PROBE_ROMPPC", RomCard, 1);
-    setenv ("PROBE_LIVE_GRAFTED", "1", 1);
-    snprintf (s_LiveDev, sizeof s_LiveDev, "%s", Dev); snprintf (s_LiveRom, sizeof s_LiveRom, "%s", RomHost);
-    snprintf (s_LiveProducts, sizeof s_LiveProducts, "%s", Products); snprintf (s_LiveLog, sizeof s_LiveLog, "%s", Log);
-    snprintf (s_LiveRomCard, sizeof s_LiveRomCard, "%s", RomCard); s_LiveT0 = t0;
+    setenv ("OKAPIA_TRAMPOLINE_ROM", RomCard, 1);
+    setenv ("OKAPIA_TRAMPOLINE_GRAFTED", "1", 1);
+    snprintf (s_LiveDev, sizeof s_LiveDev, "%s", Dev);
+    snprintf (s_LiveRom, sizeof s_LiveRom, "%s", RomHost);
+    snprintf (s_LiveProducts, sizeof s_LiveProducts, "%s", Products);
+    snprintf (s_LiveLog, sizeof s_LiveLog, "%s", Log);
+    snprintf (s_LiveRomCard, sizeof s_LiveRomCard, "%s", RomCard);
+    s_LiveT0 = t0;
 }
 
 // The Trampoline stage, once the ROM is loaded and known to carry a NanoKernel 2 (a NanoKernel 1 ROM takes SheepShaver's
 // own route, which needs no Trampoline).
-static void ProbeLiveStage (void)
+static void TrampolineStage (void)
 {
-    extern uint32 probe_nk2;
-    if (s_LiveProducts[0] == '\0') return;
-    if (!probe_nk2) { fprintf (stderr, "PROBE LIVE: no NanoKernel 2 in this ROM: SheepShaver's route, no Trampoline\n"); return; }
-    const char *Dev = s_LiveDev, *RomHost = s_LiveRom, *Products = s_LiveProducts, *Log = s_LiveLog, *RomCard = s_LiveRomCard;
-    const double t0 = s_LiveT0; struct stat St;
-    const bool bCached = stat (Products, &St) == 0 && St.st_size >= 0x5780000 && getenv ("PROBE_LIVE_NOCACHE") == 0;
+    extern uint32 nk2_version;
+    if (s_LiveProducts[0] == '\0')
+    {
+        return;
+    }
+    if (!nk2_version)
+    {
+        fprintf (stderr, "NK2 Trampoline: no NanoKernel 2 in this ROM: SheepShaver's route, no Trampoline\n");
+        return;
+    }
+    const char *Products = s_LiveProducts, *Log = s_LiveLog;
+    struct stat St;
+    const bool bCached = stat (Products, &St) == 0 && St.st_size >= 0x5780000
+                         && getenv ("OKAPIA_TRAMPOLINE_NOCACHE") == 0;
     if (!bCached)
     {
-        char Exe[PATH_MAX]; uint32_t nExe = sizeof Exe;
-        if (_NSGetExecutablePath (Exe, &nExe) != 0) { fprintf (stderr, "PROBE LIVE: no executable path\n"); return; }
-        char Work[512]; snprintf (Work, sizeof Work, "%s/okapia-stage-%d", getenv ("TMPDIR") ? getenv ("TMPDIR") : "/tmp", (int) getpid ());
-        char Root[1024]; snprintf (Root, sizeof Root, "%s", CardPath ("/"));
+        char Exe[PATH_MAX];
+        uint32_t nExe = sizeof Exe;
+        if (_NSGetExecutablePath (Exe, &nExe) != 0)
+        {
+            fprintf (stderr, "NK2 Trampoline: no executable path\n");
+            return;
+        }
+        char Work[512];
+        snprintf (Work, sizeof Work, "%s/okapia-stage-%d", getenv ("TMPDIR") ? getenv ("TMPDIR") : "/tmp", (int) getpid ());
+        char Root[1024];
+        snprintf (Root, sizeof Root, "%s", CardPath ("/"));
         char *Argv[] = { Exe, (char *) "--headless", (char *) "--seconds", (char *) "60", (char *) "--work-dir", Work, Root, 0 };
-        static char E[16][1400];
-        snprintf (E[0], sizeof E[0], "PROBE_TRAMP=%s", RomHost);
-        snprintf (E[1], sizeof E[1], "PROBE_TRAMP_DUMP=%s.part", Products);
-        snprintf (E[2], sizeof E[2], "PROBE_OF_BOOTDEV=%s", Dev);
-        snprintf (E[3], sizeof E[3], "PROBE_ROMPPC=%s", RomCard);
-        snprintf (E[4], sizeof E[4], "PROBE_TRAMP_RAMSIZE=%u", (unsigned) RAMSize);
-        const char *Fixed[] = { "PROBE_TRAMP_NKSTOP=1", "PROBE_TRAMP_SPARSE=1", "PROBE_OF_CUDA=1", "PROBE_OF_NVRAM=1", "PROBE_OF_RTC=1",
-                                "PROBE_OF_PM11=1", "PROBE_OF_ADB=1", "PROBE_OF_SOUND=bw", "OKAPIA_MENU_ANSWERED=1", "PROBE_WATCHDOG=90" };
-        char *Env[512]; unsigned n = 0;
-        for (int i = 0; i < 5; i++) Env[n++] = E[i];
-        for (unsigned i = 0; i < sizeof Fixed / sizeof Fixed[0]; i++) Env[n++] = (char *) Fixed[i];
+
+        // The child's environment: the protocol, then this process's own without the protocol of an earlier start
+        // and without the boot menu's answer (the child answers it itself)
+        static char E[5][1400];
+        snprintf (E[0], sizeof E[0], "OKAPIA_TRAMPOLINE=%s", s_LiveRom);
+        snprintf (E[1], sizeof E[1], "OKAPIA_TRAMPOLINE_DUMP=%s.part", Products);
+        snprintf (E[2], sizeof E[2], "OKAPIA_TRAMPOLINE_BOOTDEV=%s", s_LiveDev);
+        snprintf (E[3], sizeof E[3], "OKAPIA_TRAMPOLINE_ROM=%s", s_LiveRomCard);
+        snprintf (E[4], sizeof E[4], "OKAPIA_TRAMPOLINE_RAMSIZE=%u", (unsigned) RAMSize);
+        char *Env[512];
+        unsigned n = 0;
+        for (unsigned i = 0; i < sizeof E / sizeof E[0]; i++)
+        {
+            Env[n++] = E[i];
+        }
+        Env[n++] = (char *) "OKAPIA_MENU_ANSWERED=1";
+        static const char *Drop[] = { "OKAPIA_TRAMPOLINE", "OKAPIA_MENU" };
         for (char **e = environ; *e != 0 && n < 510; e++)
         {
-            static const char *Drop[] = { "PROBE_LIVE", "PROBE_GRAFT", "PROBE_TRAMP", "PROBE_OF_", "PROBE_ROMPPC", "OKAPIA_MENU", "PROBE_WATCHDOG", "PROBE_SHOT" };
             bool bDrop = false;
-            for (unsigned k = 0; k < sizeof Drop / sizeof Drop[0]; k++) if (strncmp (*e, Drop[k], strlen (Drop[k])) == 0) bDrop = true;
-            if (!bDrop) Env[n++] = *e;
+            for (unsigned k = 0; k < sizeof Drop / sizeof Drop[0]; k++)
+            {
+                if (strncmp (*e, Drop[k], strlen (Drop[k])) == 0)
+                {
+                    bDrop = true;
+                }
+            }
+            if (!bDrop)
+            {
+                Env[n++] = *e;
+            }
         }
         Env[n] = 0;
-        posix_spawn_file_actions_t Fa; posix_spawn_file_actions_init (&Fa);
+
+        posix_spawn_file_actions_t Fa;
+        posix_spawn_file_actions_init (&Fa);
         posix_spawn_file_actions_addopen (&Fa, 1, Log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         posix_spawn_file_actions_adddup2 (&Fa, 1, 2);
         pid_t Pid;
-        fprintf (stderr, "PROBE LIVE: the Trampoline stage, in a child process (log %s)\n", Log);
-        if (posix_spawn (&Pid, Exe, &Fa, 0, Argv, Env) != 0) { fprintf (stderr, "PROBE LIVE: spawn failed\n"); return; }
-        int Status = 0; waitpid (Pid, &Status, 0);
+        fprintf (stderr, "NK2 Trampoline: the stage, in a child process (log %s)\n", Log);
+        if (posix_spawn (&Pid, Exe, &Fa, 0, Argv, Env) != 0)
+        {
+            posix_spawn_file_actions_destroy (&Fa);
+            fprintf (stderr, "NK2 Trampoline: spawn failed\n");
+            return;
+        }
+        int Status = 0;
+        waitpid (Pid, &Status, 0);
         posix_spawn_file_actions_destroy (&Fa);
-        char Part[1300]; snprintf (Part, sizeof Part, "%s.part", Products);
+        char Part[1300];
+        snprintf (Part, sizeof Part, "%s.part", Products);
         if (!(WIFEXITED (Status) && WEXITSTATUS (Status) == 5) || rename (Part, Products) != 0)
         {
-            fprintf (stderr, "PROBE LIVE: the Trampoline stage failed (status %d); see %s\n", Status, Log);
+            fprintf (stderr, "NK2 Trampoline: the stage failed (status %d); see %s\n", Status, Log);
             return;
         }
     }
-    setenv ("PROBE_GRAFT", Products, 1);
-    fprintf (stderr, "PROBE LIVE: products %s (%s), %.2f s\n", Products, bCached ? "cached" : "made now", ProbeNow () - t0);
+    setenv ("OKAPIA_TRAMPOLINE_PRODUCTS", Products, 1);
+    fprintf (stderr, "NK2 Trampoline: products %s (%s), %.2f s\n", Products, bCached ? "cached" : "made now",
+             NowSeconds () - s_LiveT0);
 }
 #endif
 
@@ -394,12 +405,14 @@ bool CKernelPPC::Initialize (void)
     // what the 68k engine does, and "jitppc" speaks for this one
     PrefsReplaceBool ("jit", PrefsFindBool ("jitppc"));
 
-    // PROBE: the Trampoline stage runs with the RAM its parent has, whatever the card's file says (the boot menu
-    // may have changed it in memory only): its products depend on it
-    if (const char *pTrampRam = getenv ("PROBE_TRAMP_RAMSIZE"))
+#ifdef OKAPIA_HOSTED
+    // The Trampoline stage runs with the RAM its parent has, whatever the card's file says (the boot menu may have
+    // changed it in memory only): its products depend on it
+    if (const char *pTrampRam = getenv ("OKAPIA_TRAMPOLINE_RAMSIZE"))
     {
         PrefsReplaceInt32 ("ramsize", (int32) strtoul (pTrampRam, 0, 0));
     }
+#endif
     uint32 nRAMSize = (uint32) PrefsFindInt32 ("ramsize");
     if (nRAMSize < MIN_MAC_RAM)
     {
@@ -488,13 +501,13 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     // Macintoshes, and they do not take the same ROM — SheepShaver runs a real
     // PowerMac one where Basilisk replaces the Toolbox.
 #ifdef OKAPIA_HOSTED
-    ProbeLiveGraft ();      // PROBE: the startup volume's own ROM file and the Trampoline's products, at each start
+    VolumeRomLoad ();      // the desktop: the startup volume's own ROM file first, at each start
 #endif
     const char *pROM = PrefsFindString ("romppc");
 #ifdef OKAPIA_HOSTED
-    if (const char *pLive = getenv ("PROBE_ROMPPC"))
+    if (const char *pLive = getenv ("OKAPIA_TRAMPOLINE_ROM"))
     {
-        pROM = pLive;       // PROBE: a copy on the card, NanoKernel 2 included
+        pROM = pLive;       // its copy in the card's /trampoline-cache
     }
 #endif
     bool bROM = false;
@@ -523,7 +536,7 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         return OkapiaHalt;
     }
 #ifdef OKAPIA_HOSTED
-    ProbeLiveStage ();      // PROBE: the Trampoline's products for a NanoKernel 2 ROM, made or cached
+    TrampolineStage ();      // the Trampoline's products for a NanoKernel 2 ROM, made or cached
 #endif
 
     // The processor the Macintosh is told it has, before InitAll: PatchROM,

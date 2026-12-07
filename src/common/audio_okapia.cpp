@@ -57,8 +57,6 @@ static unsigned s_nAsked;
 static unsigned s_nAnswered;
 static unsigned s_nEmpty;
 static unsigned s_nStalls;
-static unsigned s_nLoudBlocks;  // PROBE: blocks with a non-zero sample
-static int      s_nPeak;        // PROBE: the largest sample magnitude written
 
 // "discard": no device at all. Blocks are pulled at the pace a device would
 // take them and thrown away, which is the only way to exercise the Macintosh's
@@ -75,7 +73,7 @@ static unsigned FramesWaiting (void)
     return s_pSound != 0 ? s_pSound->GetQueueFramesAvail () : s_nDiscardQueued;
 }
 
-unsigned AudioProbeWaiting (void);	// PROBE (sound model): the frames the host still holds, ~0u without a device
+unsigned AudioFramesWaiting (void);	// the Burgundy model: the frames the host still holds, ~0u without a device
 static unsigned FramesHeld (void)
 {
     return s_pSound != 0 ? s_pSound->GetQueueSizeFrames () : QUEUE_FRAMES;
@@ -269,18 +267,6 @@ void AudioInterrupt (void)
         }
     }
 
-    // PROBE: proof that what reaches the device is not silence (headless runs have no ear).
-    {
-        int nPeak = 0;
-        for (uint32 i = 0; i < nFrames * 2; i++)
-        {
-            const int v = s_Block[i] < 0 ? -s_Block[i] : s_Block[i];
-            if (v > nPeak) nPeak = v;
-        }
-        if (nPeak != 0) s_nLoudBlocks++;
-        if (nPeak > s_nPeak) s_nPeak = nPeak;
-    }
-
     int nWritten = s_pSound->Write (s_Block, nFrames * 2 * sizeof (int16));
     if (nWritten < (int) (nFrames * 2 * sizeof (int16)))
     {
@@ -299,7 +285,7 @@ void AudioInterrupt (void)
     }
 }
 
-// PROBE+JIT: from system6 (679dfd4), for the NK2 probe's Burgundy model (probe_of.cpp)
+// From system6 (679dfd4), for the NanoKernel 2 route's Burgundy model (burgundy.cpp)
 /*
  *  Frames a model of the old Macintoshes' sound hardware made (patches/macemu,
  *  asc.cpp), 44.1 kHz 16-bit stereo, from the emulation's context. What does not
@@ -413,9 +399,9 @@ void AudioReport (unsigned nSeconds)
     s_nSaidAsked = s_nAsked;
     CLogger::Get ()->Write (FROM, LogNotice,
                             "sound: %u sources, %u asked, %u answered (%u empty), "
-                            "%u blocks (%u not silent, peak %d), %u short writes, %u stalls, queue %u of %u frames",
+                            "%u blocks, %u short writes, %u stalls, queue %u of %u frames",
                             AudioStatus.num_sources, s_nAsked, s_nAnswered, s_nEmpty,
-                            s_nBlocks, s_nLoudBlocks, s_nPeak, s_nUnderruns, s_nStalls, FramesWaiting (),
+                            s_nBlocks, s_nUnderruns, s_nStalls, FramesWaiting (),
                             FramesHeld ());
 }
 
@@ -513,8 +499,8 @@ void audio_set_main_volume (uint32 vol)      { s_nMainVolume = vol; UpdateGain (
 void audio_set_speaker_mute (bool mute)      { s_bSpeakerMute = mute; UpdateGain (); }
 void audio_set_speaker_volume (uint32 vol)   { s_nSpeakerVolume = vol; UpdateGain (); }
 
-// PROBE (sound model): what the host output still holds, to see silence inserted when it runs dry
-unsigned AudioProbeWaiting (void)
+// The Burgundy model (burgundy.cpp): what the host output still holds, to see silence inserted when it runs dry
+unsigned AudioFramesWaiting (void)
 {
     return (s_bOpen && !s_bDiscard && s_pSound != 0) ? FramesWaiting () : ~0u;
 }

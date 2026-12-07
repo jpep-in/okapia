@@ -193,7 +193,7 @@ be challenged again against the translator ([Decisions](../project/decisions.md#
   its "monitor" is `-global bcm2835-fb.xres=/yres=`. It validates the mailbox path, not the negotiation.
 - **Pi 5**: the resolution cannot be set by the application nor by `config.txt`. Print what the firmware returned.
 - **A driver opened in 256 colours kept Mac OS 8 and 9 there.** They switch only to a depth they saved; a card whose
-  PRAM had none (new, or `PROBE_XPRAM_NOVIDEO`) started in 256 colours every time, until the Monitors control panel
+  PRAM had none (new, or reset by the NanoKernel 2 route's XPRAM reset) started in 256 colours every time, until the Monitors control panel
   was visited. Checked headless on 8.5, 8.6, 9.0, 9.1 and 9.2.2 (Finder in 16 bits) and on 7.0.1 and 8.1 (68k).
 - **Sizes that fill the display at ×2 or ×3** were once added automatically, including 912×492 and 853×480.
   One crashed a Pi through an unaligned write. The custom editor checks width alignment and the compositor's

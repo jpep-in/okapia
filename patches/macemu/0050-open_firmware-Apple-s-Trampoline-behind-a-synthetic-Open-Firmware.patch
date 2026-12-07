@@ -1,0 +1,664 @@
+open_firmware: Apple's Trampoline behind a synthetic Open Firmware
+
+A New World Mac's "Mac OS ROM" file is started by Open Firmware: its
+BOOT-SCRIPT loads an ELF, the Trampoline, which reads the device tree,
+builds the NanoKernel's tables and hands over. open_firmware.cpp does
+the BOOT-SCRIPT's work natively (the ELF at its p_vaddr, the compressed
+parcels at a 4 MB boundary, /rom/macos AAPL,toolbox-image,lzss), then
+answers every IEEE 1275 client-interface call from a synthetic device
+tree in the shape of a Blue & White G3's (Grackle, Paddington mac-io,
+Heathrow PIC, Cuda, ADB, RTC, NVRAM, davbus with a Burgundy), and logs
+it.
+
+The Trampoline runs once per ROM file and boot device, in a child
+process the port starts with OKAPIA_TRAMPOLINE set to the ROM file
+(OKAPIA_TRAMPOLINE_DUMP, _BOOTDEV, _RAMSIZE alongside). At the
+NanoKernel's entry the child writes the products (the kernel, the 68k
+emulator, the ROM image, the tree, the page map) to a sparse file and
+exits; a watchdog ends it after 90 s. The port grafts the products into
+SheepShaver's memory (0052) and caches them. RTAS, which the Mac OS
+calls later, is answered here too.
+
+sheepshaver_glue.cpp: the NanoKernel 2's registers at entry, the
+Trampoline's entry in the child, no translator for the child, no v1
+interrupt entry under NanoKernel 2 (interrupts reach it through the 0x500
+exception), and open_firmware.cpp, heathrow.cpp and burgundy.cpp
+included.
+
+diff --git a/SheepShaver/src/kpx_cpu/open_firmware.cpp b/SheepShaver/src/kpx_cpu/open_firmware.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/kpx_cpu/open_firmware.cpp
+@@ -0,0 +1,520 @@
++/*
++ *  open_firmware.cpp - Open Firmware for Apple's Trampoline, on the NanoKernel 2 route
++ *
++ *  Copyright (C) 2026  Okapia contributors
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ *  Included from sheepshaver_glue.cpp, before heathrow.cpp and burgundy.cpp. Natively what the ROM file's
++ *  BOOT-SCRIPT does (the ELF at its p_vaddr, the compressed parcels at a 4 MB boundary, /rom/macos
++ *  AAPL,toolbox-image,lzss), then every IEEE 1275 client-interface call answered from a synthetic device tree
++ *  and logged; the Trampoline's products written for the graft; RTAS, which the Mac OS calls later.
++ */
++
++#include <unistd.h>
++#include <stdarg.h>
++#include <algorithm>
++#include <string>
++#include <vector>
++#include <map>
++#include "diagnostics.h"
++
++extern uint32 nk2_version;	// the NanoKernel 2 route when not 0: the devices below exist only then
++
++
++
++
++uint8 gGraft64[0x180000];	// the Trampoline's tree segment (logical 0x64000000), from its products
++uint32 trampoline_stage, trampoline_stub, trampoline_nk = 0x00f10000;
++static uint32 of_calls;
++static std::map<std::string, unsigned> of_count;
++
++struct OFProp { std::string name; std::vector<uint8> val; };
++struct OFNode { std::string name; int parent; std::vector<int> kids; std::vector<OFProp> props; };
++static std::vector<OFNode> of_nodes;
++struct OFInst { int node; std::string path; };
++static std::vector<OFInst> of_insts;
++static uint32 of_ms;
++
++static const uint32 PH_BASE = 0xff100000, IH_BASE = 0xff200000;
++static uint32 ph_of(int n) { return PH_BASE + n * 8; }
++static int node_of_ph(uint32 ph) { if (ph < PH_BASE || ph >= PH_BASE + of_nodes.size() * 8 || (ph & 7)) return -1; return (ph - PH_BASE) / 8; }
++static uint32 ih_of(int i) { return IH_BASE + i * 8; }
++static int inst_of_ih(uint32 ih) { if (ih < IH_BASE || ih >= IH_BASE + of_insts.size() * 8 || (ih & 7)) return -1; return (ih - IH_BASE) / 8; }
++
++static std::string of_str(uint32 a, uint32 max = 512) { std::string s; for (uint32 i = 0; i < max; i++) { char c = ReadMacInt8(a + i); if (!c) break; s += c; } return s; }
++
++static int of_add(int parent, const char *name)
++{
++	OFNode n; n.name = name; n.parent = parent; of_nodes.push_back(n);
++	int i = of_nodes.size() - 1;
++	if (parent >= 0) of_nodes[parent].kids.push_back(i);
++	OFProp p; p.name = "name"; p.val.assign(name, name + strlen(name) + 1);
++	const char *at = strchr(name, '@'); if (at) p.val.assign(name, at), p.val.push_back(0);
++	of_nodes[i].props.push_back(p);
++	return i;
++}
++static OFProp *of_find_prop(int n, const std::string &name) { for (auto &p : of_nodes[n].props) if (p.name == name) return &p; return 0; }
++static void of_set(int n, const char *name, const std::vector<uint8> &v) { OFProp *p = of_find_prop(n, name); if (p) { p->val = v; return; } OFProp q; q.name = name; q.val = v; of_nodes[n].props.push_back(q); }
++static void of_str_prop(int n, const char *name, const char *s, size_t len = 0) { if (!len) len = strlen(s) + 1; of_set(n, name, std::vector<uint8>(s, s + len)); }
++static void of_int_prop(int n, const char *name, std::initializer_list<uint32> cells) { std::vector<uint8> v; for (uint32 c : cells) { v.push_back(c >> 24); v.push_back(c >> 16); v.push_back(c >> 8); v.push_back(c); } of_set(n, name, v); }
++static void of_empty_prop(int n, const char *name) { of_set(n, name, std::vector<uint8>()); }
++
++static std::string of_node_name(int n) { std::string s = of_nodes[n].name; return s; }
++static std::string of_path(int n) { if (n == 0) return "/"; std::string p; while (n > 0) { p = "/" + of_node_name(n) + p; n = of_nodes[n].parent; } return p; }
++
++static int of_lookup(const std::string &path0)
++{
++	std::string path = path0;
++	if (path.empty()) return -1;
++	if (path[0] != '/') {	// an alias
++		std::string head = path.substr(0, path.find('/')), rest = path.find('/') == std::string::npos ? "" : path.substr(path.find('/'));
++		int al = of_lookup("/aliases"); if (al < 0) return -1;
++		OFProp *p = of_find_prop(al, head); if (!p) return -1;
++		path = std::string((const char *)p->val.data()) + rest;
++	}
++	int n = 0; size_t pos = 1;
++	while (pos < path.size()) {
++		size_t e = path.find('/', pos); std::string comp = path.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
++		pos = e == std::string::npos ? path.size() : e + 1;
++		if (comp.empty()) continue;
++		std::string cn = comp.substr(0, comp.find(':'));
++		int found = -1;
++		for (int k : of_nodes[n].kids) {
++			const std::string &kn = of_nodes[k].name;
++			if (kn == cn) { found = k; break; }
++			if (cn.find('@') == std::string::npos && kn.substr(0, kn.find('@')) == cn) { found = k; break; }
++			if (cn[0] == '@' && kn.find('@') != std::string::npos && kn.substr(kn.find('@')) == cn) { found = k; break; }
++		}
++		if (found < 0) return -1;
++		n = found;
++	}
++	return n;
++}
++
++// Claim: free ranges of physical = virtual memory
++static std::vector<std::pair<uint32, uint32>> of_free;	// [start, end)
++static bool of_take(uint32 start, uint32 size)
++{
++	for (size_t i = 0; i < of_free.size(); i++) {
++		uint32 s = of_free[i].first, e = of_free[i].second;
++		if (start >= s && start + size <= e) {
++			of_free.erase(of_free.begin() + i);
++			if (start + size < e) of_free.insert(of_free.begin() + i, std::make_pair(start + size, e));
++			if (s < start) of_free.insert(of_free.begin() + i, std::make_pair(s, start));
++			return true;
++		}
++	}
++	return false;
++}
++static uint32 of_claim(uint32 virt, uint32 size, uint32 align)
++{
++	size = (size + 0xfff) & ~0xfff;
++	if (align == 0) return of_take(virt & ~0xfff, size) ? virt : (uint32)-1;
++	for (auto r : of_free) {
++		uint32 a = (r.first + align - 1) & ~(align - 1);
++		if (a + size <= r.second && a + size > a) { of_take(a, size); return a; }
++	}
++	return (uint32)-1;
++}
++static void of_release(uint32 virt, uint32 size)
++{
++	size = (size + 0xfff) & ~0xfff;
++	of_free.push_back(std::make_pair(virt & ~0xfff, (virt & ~0xfff) + size));
++	std::sort(of_free.begin(), of_free.end());
++}
++
++static int of_open_node(int n, const std::string &path) { OFInst i; i.node = n; i.path = path; of_insts.push_back(i); return of_insts.size() - 1; }
++
++static int N_nvram, N_rtas, N_macio, N_pic, N_root, N_chosen, N_memory, N_cpu, N_options, N_aliases, N_openprom, N_rom, N_macos;
++static int I_stdout, I_memory, I_mmu;
++
++static uint32 of_lzss_phys;
++
++static void of_build_tree(uint32 ram)
++{
++	of_nodes.clear(); of_insts.clear();
++	N_root = of_add(-1, "device-tree");
++	// A G3 Blue & White: Grackle, Paddington, its Heathrow interrupt controller, Cuda and ADB
++	of_str_prop(N_root, "model", "PowerMac1,1");
++	of_str_prop(N_root, "compatible", "PowerMac1,1\0MacRISC\0Power Macintosh", sizeof("PowerMac1,1\0MacRISC\0Power Macintosh"));	// every string NUL-terminated
++	of_str_prop(N_root, "device_type", "bootrom");
++	of_int_prop(N_root, "#address-cells", {1});
++	of_int_prop(N_root, "#size-cells", {1});
++	of_int_prop(N_root, "clock-frequency", {100000000});
++	of_str_prop(N_root, "copyright", "Copyright 1983-1999 Apple Computer, Inc. All Rights Reserved");
++
++	N_chosen = of_add(N_root, "chosen");
++	N_aliases = of_add(N_root, "aliases");
++	N_options = of_add(N_root, "options");
++	N_openprom = of_add(N_root, "openprom");
++	of_str_prop(N_openprom, "model", "OpenFirmware 3");
++	of_empty_prop(N_openprom, "supports-bootinfo");
++
++	N_memory = of_add(N_root, "memory@0");
++	of_str_prop(N_memory, "device_type", "memory");
++	of_int_prop(N_memory, "reg", {0, ram});
++
++	int cpus = of_add(N_root, "cpus");
++	of_int_prop(cpus, "#address-cells", {1});
++	of_int_prop(cpus, "#size-cells", {0});
++	N_cpu = of_add(cpus, "PowerPC,750@0");
++	of_str_prop(N_cpu, "device_type", "cpu");
++	of_int_prop(N_cpu, "reg", {0});
++	of_int_prop(N_cpu, "cpu-version", {0x00080202});
++	of_int_prop(N_cpu, "clock-frequency", {1000000000});	// 1 GHz, as main_okapia.cpp's CPUClockSpeed (a label: the timebase drives the clocks)
++	of_int_prop(N_cpu, "bus-frequency", {66000000});
++	of_int_prop(N_cpu, "timebase-frequency", {16600000});
++	of_int_prop(N_cpu, "d-cache-size", {0x8000});
++	of_int_prop(N_cpu, "i-cache-size", {0x8000});
++	of_int_prop(N_cpu, "d-cache-sets", {128});
++	of_int_prop(N_cpu, "i-cache-sets", {128});
++	of_int_prop(N_cpu, "d-cache-block-size", {32});
++	of_int_prop(N_cpu, "i-cache-block-size", {32});
++	of_int_prop(N_cpu, "reservation-granule-size", {32});
++	of_int_prop(N_cpu, "tlb-size", {128});
++	of_int_prop(N_cpu, "tlb-sets", {64});
++	of_empty_prop(N_cpu, "603-translation");
++	int l2 = of_add(N_cpu, "l2-cache");
++	of_str_prop(l2, "device_type", "cache");
++	of_int_prop(l2, "d-cache-size", {0x80000});
++	of_int_prop(l2, "i-cache-size", {0x80000});
++	of_int_prop(l2, "d-cache-sets", {0x2000});
++	of_int_prop(l2, "i-cache-sets", {0x2000});
++	of_empty_prop(l2, "cache-unified");
++
++	// RTAS: the emulator's interface for NVRAM, clock, power and PCI configuration
++	N_rtas = of_add(N_root, "rtas");
++	of_str_prop(N_rtas, "device_type", "rtas");
++	of_int_prop(N_rtas, "rtas-size", {0x1000});
++	of_int_prop(N_rtas, "rtas-version", {1});
++	{ static const char *tok[] = {"nvram-fetch", "nvram-store", "get-time-of-day", "set-time-of-day", "system-reboot", "power-off",
++		"set-time-for-power-on", "get-time-for-power-on", "event-scan", "check-exception", "read-pci-config", "write-pci-config", 0};
++	  for (int i = 0; tok[i]; i++) of_int_prop(N_rtas, tok[i], {(uint32)(i + 1)}); }
++	// Grackle PCI, Paddington mac-io and its Heathrow-style interrupt controller (iMac,1)
++	int pci = of_add(N_root, "pci@80000000");
++	of_str_prop(pci, "device_type", "pci");
++	of_str_prop(pci, "compatible", "grackle");
++	of_int_prop(pci, "#address-cells", {3});
++	of_int_prop(pci, "#size-cells", {2});
++	of_int_prop(pci, "reg", {0x80000000, 0x7f000000});
++	of_int_prop(pci, "bus-range", {0, 0});
++	of_int_prop(pci, "ranges", {0x01000000, 0, 0, 0xfe000000, 0, 0x00c00000, 0x02000000, 0, 0x80000000, 0x80000000, 0, 0x7d000000});
++	N_macio = of_add(pci, "mac-io@10");
++	of_str_prop(N_macio, "device_type", "mac-io");
++	of_str_prop(N_macio, "compatible", "paddington\0heathrow", 20);
++	// As Apple's firmware: reg names BAR 0x10 (relocatable), ranges are BAR-relative, assigned-addresses places the BAR
++	of_int_prop(N_macio, "reg", {0x00008000, 0, 0, 0, 0, 0x02008010, 0, 0, 0, 0x00080000});
++	of_int_prop(N_macio, "assigned-addresses", {0x82008010, 0, 0xf3000000, 0, 0x00080000});
++	of_int_prop(N_macio, "#address-cells", {1});
++	of_int_prop(N_macio, "#size-cells", {1});
++	of_int_prop(N_macio, "ranges", {0, 0x02008010, 0, 0, 0x00080000});
++	N_pic = of_add(N_macio, "interrupt-controller@10");
++	of_str_prop(N_pic, "device_type", "interrupt-controller");
++	of_str_prop(N_pic, "compatible", "heathrow");
++	of_int_prop(N_pic, "reg", {0x10, 0x20});
++	of_empty_prop(N_pic, "interrupt-controller");
++	of_int_prop(N_pic, "#interrupt-cells", {1});
++	int via = of_add(N_macio, "via-cuda@16000");
++	of_str_prop(via, "device_type", "via-cuda");
++	of_str_prop(via, "compatible", "cuda");
++	of_int_prop(via, "reg", {0x16000, 0x2000});
++	of_int_prop(via, "interrupts", {18});
++	of_int_prop(via, "interrupt-parent", {ph_of(N_pic)});
++	int adb = of_add(via, "adb");
++	of_str_prop(adb, "device_type", "adb");
++	of_str_prop(adb, "compatible", "adb");
++	of_int_prop(adb, "#address-cells", {1});
++	int rtc = of_add(via, "rtc");	// [via-cuda][rtc]
++	of_str_prop(rtc, "device_type", "rtc");
++	of_str_prop(rtc, "compatible", "rtc");
++	// Heathrow/Paddington NVRAM, matched by the [mac-io][nvram] parcel
++	N_nvram = of_add(N_macio, "nvram@60000");
++	of_str_prop(N_nvram, "device_type", "nvram");
++	of_str_prop(N_nvram, "compatible", "nvram");
++	of_int_prop(N_nvram, "reg", {0x60000, 0x20000});
++	of_int_prop(N_nvram, "#bytes", {0x2000});
++	// davbus and its Burgundy, as Apple's Open Firmware 3.1.1f4 builds them on the B&W G3 (read from a DingusPPC RAM dump)
++	int bus = of_add(N_macio, "davbus@14000");
++	of_str_prop(bus, "device_type", "davbus");
++	of_int_prop(bus, "reg", {0x14000, 0x1000, 0x8800, 0x100, 0x8900, 0x100});
++	of_int_prop(bus, "interrupts", {0x11, 0x08, 0x09});
++	of_int_prop(bus, "interrupt-parent", {ph_of(N_pic)});
++	of_int_prop(bus, "clock-frequency", {0x02b11000});
++	int chip = of_add(bus, "sound");
++	of_str_prop(chip, "device_type", "sound");
++	of_str_prop(chip, "model", "343S0177");
++	of_int_prop(chip, "vendor-id", {0x106b}); of_int_prop(chip, "device-id", {4});
++	of_str_prop(chip, "compatible", "burgundy\0awacs", sizeof("burgundy\0awacs"));
++	of_int_prop(chip, "#input-channels", {15}); of_int_prop(chip, "#output-channels", {8});
++	of_int_prop(chip, "sample-precisions", {16}); of_int_prop(chip, "sample-frame-size", {32});
++	of_int_prop(chip, "input-frame-rates", {44100}); of_int_prop(chip, "output-frame-rates", {44100});
++	of_str_prop(chip, "input-encoding-types", "16bit-BE-signed-linear"); of_str_prop(chip, "output-encoding-types", "16bit-BE-signed-linear");
++	of_int_prop(chip, "sub-frame", {0});
++	static char of_bootpath[96]; of_bootpath[0] = 0;
++	if (const char *bd = getenv("OKAPIA_TRAMPOLINE_BOOTDEV")) {	// the boot device as a New World Mac's firmware names it (cd:<map entry>)
++		// A PCI node of its own that no Apple driver claims; SheepShaver's CD driver answers DriverGestalt for it
++		// ('nmrg' = this node, 'intf' scsi, 'dvrf' target = the unit address 3, 'ofpt' = the map entry), as Blue does
++		int cd = of_add(pci, "okapia,cd@3");
++		of_str_prop(cd, "device_type", "block");
++		of_str_prop(cd, "compatible", "okapia,cdrom");
++		of_int_prop(cd, "reg", {0x00001800, 0, 0, 0, 0});
++		int dk = of_add(pci, "okapia,disk@4");	// the first disk, the same way (unit address 4)
++		of_str_prop(dk, "device_type", "block");
++		of_str_prop(dk, "compatible", "okapia,disk");
++		of_int_prop(dk, "reg", {0x00002000, 0, 0, 0, 0});
++		const bool disk = !strncmp(bd, "disk", 4); const char *colon = strchr(bd, ':');
++		const unsigned entry = colon ? (unsigned)atoi(colon + 1) : 0;
++		const char *node = disk ? "okapia,disk@4" : "okapia,cd@3";
++		if (entry) snprintf(of_bootpath, sizeof of_bootpath, "/pci@80000000/%s:%u,\\\\:tbxi", node, entry);
++		else snprintf(of_bootpath, sizeof of_bootpath, "/pci@80000000/%s:,\\\\:tbxi", node);
++		of_str_prop(N_options, "boot-device", of_bootpath);
++		fprintf(stderr, "NK2 OF: boot device %s\n", of_bootpath);
++	}
++	N_rom = of_add(N_root, "rom@ff800000");
++	of_int_prop(N_rom, "reg", {0xff800000, 0x800000});
++	N_macos = of_add(N_rom, "macos");
++
++	int stdout_n = of_add(N_root, "okapia-console");
++	of_str_prop(stdout_n, "device_type", "serial");
++	I_stdout = of_open_node(stdout_n, "/okapia-console");
++	I_memory = of_open_node(N_memory, "/memory@0");
++	I_mmu = of_open_node(N_cpu, "/cpus/PowerPC,750@0");
++	of_str_prop(N_chosen, "bootpath", of_bootpath[0] ? of_bootpath : "/pci/mac-io/ata-4@1f000/@0:3,\\\\:tbxi");
++	of_int_prop(N_chosen, "stdout", {ih_of(I_stdout)});
++	of_int_prop(N_chosen, "nvram", {ih_of(of_open_node(N_nvram, "/pci/mac-io/nvram@60000"))});
++	of_int_prop(N_chosen, "stdin", {ih_of(I_stdout)});
++	of_int_prop(N_chosen, "memory", {ih_of(I_memory)});
++	of_int_prop(N_chosen, "mmu", {ih_of(I_mmu)});
++}
++
++static void of_log_line(const char *pfx, const uint8 *s, uint32 n)
++{
++	static std::string line;
++	for (uint32 i = 0; i < n; i++) {
++		char c = s[i];
++		if (c == '\n' || c == '\r') { if (!line.empty()) fprintf(stderr, "%s%s\n", pfx, line.c_str()); line.clear(); }
++		else if (c >= 32 && c < 127) line += c; else { char b[8]; snprintf(b, sizeof b, "\\x%02x", (uint8)c); line += b; }
++	}
++}
++
++// Called from the 0xA05 opcode: r3 = the 1275 argument array. Returns r3.
++uint32 of_client_call(uint32 a)
++{
++	const std::string svc = of_str(ReadMacInt32(a));
++	const uint32 nargs = ReadMacInt32(a + 4), nret = ReadMacInt32(a + 8);
++	auto arg = [&](unsigned i) { return ReadMacInt32(a + 12 + 4 * i); };
++	auto ret = [&](unsigned i, uint32 v) { if (i < nret) WriteMacInt32(a + 12 + 4 * nargs + 4 * i, v); };
++	char desc[1024]; desc[0] = 0; int dl = 0;
++	auto OFD = [&](const char *fmt, ...) { va_list ap; va_start(ap, fmt); dl += vsnprintf(desc + dl, sizeof(desc) - dl > 0 ? sizeof(desc) - dl : 0, fmt, ap); va_end(ap); };
++	of_calls++; of_count[svc]++;
++	uint32 status = 0;
++	const bool quiet = (svc == "write" || svc == "milliseconds");
++	if (svc == "finddevice") {
++		std::string p = of_str(arg(0)); int n = of_lookup(p);
++		ret(0, n < 0 ? (uint32)-1 : ph_of(n)); OFD("\"%s\" -> %s", p.c_str(), n < 0 ? "-1" : of_path(n).c_str());
++	} else if (svc == "getproplen" || svc == "getprop") {
++		int n = node_of_ph(arg(0)); std::string pn = of_str(arg(1));
++		OFProp *p = n < 0 ? 0 : of_find_prop(n, pn);
++		if (!p) { ret(0, (uint32)-1); OFD("%s \"%s\" -> MISSING", n < 0 ? "?bad-ph" : of_path(n).c_str(), pn.c_str()); }
++		else {
++			uint32 len = p->val.size();
++			if (svc == "getprop") { uint32 m = arg(3) < len ? arg(3) : len; for (uint32 i = 0; i < m; i++) WriteMacInt8(arg(2) + i, p->val[i]); }
++			ret(0, len);
++			OFD("%s \"%s\" -> %u", of_path(n).c_str(), pn.c_str(), len);
++			if (svc == "getprop") { OFD(" ["); for (uint32 i = 0; i < len && i < 24; i++) OFD("%02x", p->val[i]); OFD(len > 24 ? "...]" : "]"); }
++		}
++	} else if (svc == "nextprop") {
++		int n = node_of_ph(arg(0)); std::string prev = arg(1) ? of_str(arg(1)) : "";
++		if (n < 0) { ret(0, (uint32)-1); OFD("bad ph"); }
++		else {
++			auto &ps = of_nodes[n].props; size_t i = 0;
++			if (!prev.empty()) { for (i = 0; i < ps.size() && ps[i].name != prev; i++); i = i < ps.size() ? i + 1 : ps.size(); }
++			if (i >= ps.size()) { ret(0, 0); WriteMacInt8(arg(2), 0); }
++			else { for (size_t k = 0; k <= ps[i].name.size(); k++) WriteMacInt8(arg(2) + k, ps[i].name.c_str()[k]); ret(0, 1); }
++			OFD("%s after \"%s\" -> \"%s\"", of_path(n).c_str(), prev.c_str(), i < ps.size() ? ps[i].name.c_str() : "");
++		}
++	} else if (svc == "setprop") {
++		int n = node_of_ph(arg(0)); std::string pn = of_str(arg(1)); uint32 len = arg(3);
++		std::vector<uint8> v(len); for (uint32 i = 0; i < len; i++) v[i] = ReadMacInt8(arg(2) + i);
++		if (n >= 0) of_set(n, pn.c_str(), v);
++		ret(0, len); OFD("%s \"%s\" len %u [", n < 0 ? "?" : of_path(n).c_str(), pn.c_str(), len); for (uint32 i = 0; i < len && i < 24; i++) OFD("%02x", v[i]); OFD("]");
++	} else if (svc == "peer" || svc == "child" || svc == "parent") {
++		int n = arg(0) ? node_of_ph(arg(0)) : -2; int r = -1;
++		if (svc == "peer") {
++			if (n == -2) r = 0;
++			else if (n > 0) { auto &k = of_nodes[of_nodes[n].parent].kids; for (size_t i = 0; i < k.size(); i++) if (k[i] == n && i + 1 < k.size()) r = k[i + 1]; }
++		} else if (svc == "child") { if (n >= 0 && !of_nodes[n].kids.empty()) r = of_nodes[n].kids[0]; }
++		else if (n >= 0) r = of_nodes[n].parent;
++		ret(0, r < 0 ? 0 : ph_of(r)); OFD("%s -> %s", n >= 0 ? of_path(n).c_str() : (n == -2 ? "0" : "?"), r < 0 ? "0" : of_path(r).c_str());
++	} else if (svc == "instance-to-package") {
++		int i = inst_of_ih(arg(0)); ret(0, i < 0 ? (uint32)-1 : ph_of(of_insts[i].node)); OFD("%08x -> %s", arg(0), i < 0 ? "-1" : of_path(of_insts[i].node).c_str());
++	} else if (svc == "package-to-path" || svc == "instance-to-path" || svc == "canon") {
++		std::string p;
++		if (svc == "canon") { int n = of_lookup(of_str(arg(0))); p = n < 0 ? of_str(arg(0)) : of_path(n); }
++		else if (svc == "package-to-path") { int n = node_of_ph(arg(0)); if (n >= 0) p = of_path(n); }
++		else { int i = inst_of_ih(arg(0)); if (i >= 0) p = of_insts[i].path; }
++		uint32 m = p.size() + 1 < arg(2) ? p.size() + 1 : arg(2); for (uint32 i = 0; i < m; i++) WriteMacInt8(arg(1) + i, p.c_str()[i]);
++		ret(0, p.empty() ? (uint32)-1 : p.size()); OFD("%08x -> \"%s\"", arg(0), p.c_str());
++	} else if (svc == "open") {
++		std::string p = of_str(arg(0)); int n = of_lookup(p);
++		int i = n < 0 ? -1 : of_open_node(n, p); ret(0, i < 0 ? 0 : ih_of(i)); OFD("\"%s\" -> %s", p.c_str(), i < 0 ? "0 (no node)" : "ihandle");
++	} else if (svc == "close") {
++		OFD("%08x", arg(0));
++	} else if (svc == "write") {
++		int i = inst_of_ih(arg(0)); std::vector<uint8> b(arg(2)); for (uint32 k = 0; k < arg(2); k++) b[k] = ReadMacInt8(arg(1) + k);
++		if (i == I_stdout) of_log_line("OF-OUT| ", b.data(), b.size());
++		else { fprintf(stderr, "OF write to ih %08x: ", arg(0)); of_log_line("", b.data(), b.size()); fprintf(stderr, "\n"); }
++		ret(0, arg(2));
++	} else if (svc == "read") {
++		int i = inst_of_ih(arg(0)); uint32 r = i == I_stdout ? (uint32)-2 : 0;
++		if (i >= 0 && of_insts[i].node == N_nvram) {	// a blank NVRAM
++			for (uint32 k = 0; k < arg(2); k++) WriteMacInt8(arg(1) + k, 0);
++			r = arg(2); }
++		ret(0, r); OFD("%s len %u -> %d", i < 0 ? "?" : of_insts[i].path.c_str(), arg(2), (int)r);
++	} else if (svc == "seek") {
++		int i = inst_of_ih(arg(0));
++		ret(0, 0); OFD("%s %08x:%08x", i < 0 ? "?" : of_insts[i].path.c_str(), arg(1), arg(2));
++	} else if (svc == "claim") {
++		uint32 r = of_claim(arg(0), arg(1), arg(2)); ret(0, r); OFD("virt %08x size %08x align %x -> %08x", arg(0), arg(1), arg(2), r);
++	} else if (svc == "release") {
++		of_release(arg(0), arg(1)); OFD("%08x size %08x", arg(0), arg(1));
++	} else if (svc == "milliseconds") {
++		of_ms += 1; ret(0, of_ms);
++	} else if (svc == "call-method") {
++		std::string m = of_str(arg(0)); int i = inst_of_ih(arg(1));
++		const std::string who = i < 0 ? "?" : of_insts[i].path;
++		OFD("\"%s\" on %s (", m.c_str(), who.c_str()); for (uint32 k = 2; k < nargs; k++) OFD(k > 2 ? " %08x" : "%08x", arg(k)); OFD(")");
++		uint32 cr = 0;
++		if (m == "claim" && i == I_mmu && arg(4) == 0) {	// virtual space only: above RAM
++			static uint32 vpool = 0xe0000000; uint32 al = arg(2) ? arg(2) : 0x1000; vpool = (vpool + al - 1) & ~(al - 1);
++			uint32 r = vpool; vpool += (arg(3) + 0xfff) & ~0xfff; ret(1, r); OFD(" -> %08x (virtual)", r); }
++		else if (m == "claim" && (i == I_memory || i == I_mmu)) { uint32 r = of_claim(arg(4), arg(3), arg(2)); ret(1, r); OFD(" -> %08x", r); if (r == (uint32)-1) cr = (uint32)-1; }
++		else if (m == "release" && (i == I_memory || i == I_mmu)) { if (i == I_memory) of_release(arg(3), arg(2)); }
++		else if (m == "instantiate-rtas" && of_insts[i].node == N_rtas) {
++			const uint32 base = arg(2); WriteMacInt32(base, 0x00000a02); WriteMacInt32(base + 4, 0x4e800020);
++			ret(1, base); OFD(" -> RTAS entry %08x (opcode 0xA02)", base); }
++		else if (m == "size" && i >= 0 && of_insts[i].node == N_nvram) { ret(1, 0x2000); OFD(" -> 0x2000"); }
++		else if (m == "map" || m == "unmap") { }
++		else if (m == "translate") { ret(1, (uint32)-1); ret(2, 0x10); ret(3, arg(2)); OFD(" -> identity"); }
++		else { cr = (uint32)-1; OFD(" -> UNHANDLED METHOD"); }
++		ret(0, cr);
++	} else if (svc == "interpret") {
++		OFD("\"%s\" (", of_str(arg(0), 2048).c_str()); for (uint32 k = 1; k < nargs; k++) OFD(k > 1 ? " %08x" : "%08x", arg(k)); OFD(") -> UNHANDLED");
++		ret(0, (uint32)-1);
++	} else if (svc == "quiesce") {
++		OFD("(last call before the Mac OS)");
++	} else if (svc == "exit") {
++		fprintf(stderr, "OF exit after %u calls\n", of_calls); exit(3);
++	} else {
++		OFD("UNKNOWN service (nargs %u nret %u)", nargs, nret); status = (uint32)-1;
++	}
++	if (!quiet) fprintf(stderr, "OF #%u %s %s\n", of_calls, svc.c_str(), desc);
++	return status;
++}
++
++void of_summary(void)
++{
++	fprintf(stderr, "OF summary: %u calls\n", of_calls);
++	for (auto &c : of_count) fprintf(stderr, "  %-22s %u\n", c.first.c_str(), c.second);
++}
++
++// The BOOT-SCRIPT's work: returns the Trampoline's entry point
++uint32 trampoline_load(const char *file, uint32 ram)
++{
++	FILE *f = fopen(file, "rb"); if (!f) { fprintf(stderr, "NK2 TRAMP: cannot open %s\n", file); exit(1); }
++	std::vector<uint8> d; { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n); fread(d.data(), 1, n, f); fclose(f); }
++	auto num = [&](const char *key) { const char *s = strstr((const char *)d.data(), key); return s ? (uint32)strtoul(s - 7, 0, 16) : 0u; };
++	uint32 elf_off = num("constant elf-offset"), elf_size = num("constant elf-size"), lz_off = num("constant lzss-offset"), lz_size = num("constant lzss-size");
++	// ROM files from 7.x on carry the toolbox as uncompressed parcels: "parcels-offset"/"parcels-size", published as
++	// /rom/macos "AAPL,toolbox-parcels" instead of "AAPL,toolbox-image,lzss" (the 8.8 boot script)
++	const bool parcels = !lz_size && num("constant parcels-size");
++	if (parcels) { lz_off = num("constant parcels-offset"); lz_size = num("constant parcels-size"); }
++	fprintf(stderr, "NK2 TRAMP: elf %06x+%06x lzss %06x+%06x\n", elf_off, elf_size, lz_off, lz_size);
++	of_free.clear();
++	of_free.push_back(std::make_pair(0x00004000u, ram));	// OF itself is not in RAM here; vectors below 0x4000 kept
++	of_take(0x40000, 0x40000);	// the initial stack
++	of_build_tree(ram);
++	const uint8 *e = d.data() + elf_off;
++	auto be32 = [](const uint8 *p) { return (uint32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; };
++	auto be16 = [](const uint8 *p) { return (uint32)p[0] << 8 | p[1]; };
++	const uint32 entry = be32(e + 24), phoff = be32(e + 28), phnum = be16(e + 44);
++	for (uint32 i = 0; i < phnum; i++) {
++		const uint8 *ph = e + phoff + 32 * i;
++		if (be32(ph) != 1) continue;
++		const uint32 off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16), msz = be32(ph + 20);
++		for (uint32 k = 0; k < msz; k++) WriteMacInt8(va + k, k < fsz ? e[off + k] : 0);
++		of_take(va & ~0xfff, (msz + (va & 0xfff) + 0xfff) & ~0xfff);
++		fprintf(stderr, "NK2 TRAMP: segment %08x filesz %x memsz %x\n", va, fsz, msz);
++	}
++	// rom-phys: lzss-pages claimed with 4 MB alignment; logical = physical
++	const uint32 lz_pages = (lz_size + 0xfff) & ~0xfff;
++	of_lzss_phys = of_claim(0, lz_pages, 0x400000);
++	for (uint32 k = 0; k < lz_pages; k++) WriteMacInt8(of_lzss_phys + k, k < lz_size ? d[lz_off + k] : 0);
++	of_int_prop(N_macos, parcels ? "AAPL,toolbox-parcels" : "AAPL,toolbox-image,lzss", {of_lzss_phys, lz_size});
++	fprintf(stderr, "NK2 TRAMP: %s at %08x, %u bytes\n", parcels ? "AAPL,toolbox-parcels" : "AAPL,toolbox-image,lzss", of_lzss_phys, lz_size);
++	// The client-interface entry: opcode 0xA05, then blr
++	trampoline_stub = of_claim(0x00080000, 0x1000, 0);
++	WriteMacInt32(trampoline_stub, 0x00000a05); WriteMacInt32(trampoline_stub + 4, 0x4e800020);
++	fprintf(stderr, "NK2 TRAMP: parcels at %08x, CI entry %08x, entry %08x\n", of_lzss_phys, trampoline_stub, entry);
++	trampoline_stage = 1;
++	return entry;
++}
++
++// The Trampoline's products, at its entry into the NanoKernel: only what the graft reads, in a sparse file
++void trampoline_dump(powerpc_cpu *cpu)
++{
++	const char *f = getenv("OKAPIA_TRAMPOLINE_DUMP"); if (!f) return;
++	FILE *o = fopen(f, "wb"); if (!o) return;
++	extern uint32 nk2_ram_size;
++	// The products file has a fixed layout, whatever the RAM size: the page the Trampoline maps at logical 0x68fef000
++	// at +0x3000, its HWInfo at +0x8000, its tree segment (logical 0x64000000) at +0x5600000: where a 128 MB
++	// Trampoline puts them. Elsewhere they are where its ConfigInfo (r3) page map says (segment 6) and r9 points.
++	const uint32 ci = cpu ? cpu->get_register(powerpc_registers::GPR(3)).i : 0x3000;
++	const uint32 hw = cpu ? cpu->get_register(powerpc_registers::GPR(9)).i : 0x8000;
++	uint32 page = 0x3000, tree = 0x05600000, tree_pages = 0x180;
++	if (ci + 0x1000 <= nk2_ram_size) {
++		const uint32 pmo = ReadMacInt32(ci + 0xbc), pms = ReadMacInt32(ci + 0xb8);
++		for (uint32 q = ReadMacInt32(ci + 0xcc + 8 * 6); q + 8 <= pms && pmo + q + 8 <= 0x1000; q += 8) {
++			const uint32 l = ReadMacInt32(ci + pmo + q), p = ReadMacInt32(ci + pmo + q + 4);
++			if (l == 0x0000ffff) break;	// a full-segment PMDT ends the segment's list
++			if ((l >> 16) == 0x4000) { tree = p & ~0xfff; tree_pages = (l & 0xffff) + 1; }
++			if ((l >> 16) == 0x8fef) page = p & ~0xfff;
++		}
++	}
++	if (tree_pages > 0x180) { fprintf(stderr, "NK2 TRAMP: tree segment of %#x pages, the products keep 0x180\n", tree_pages); tree_pages = 0x180; }
++	const uint32 part[3][3] = {{0x3000, page, 0x1000}, {0x8000, hw, 0x1000}, {0x05600000, tree, tree_pages << 12}};
++	for (int k = 0; k < 3; k++) {
++		if (part[k][1] + part[k][2] > nk2_ram_size) { fprintf(stderr, "NK2 TRAMP: product at %08x outside RAM\n", part[k][1]); continue; }
++		fseek(o, part[k][0], SEEK_SET);
++		for (uint32 a = 0; a < part[k][2]; a += 0x1000) fwrite(Mac2HostAddr(part[k][1] + a), 1, 0x1000, o);
++	}
++	fprintf(stderr, "NK2 TRAMP: products from RAM %u MB: page 68fef000 at %08x, HWInfo at %08x, tree at %08x (%#x pages)\n",
++		nk2_ram_size >> 20, page, hw, tree, tree_pages);
++	fflush(o); if (ftruncate(fileno(o), 0x05780000) != 0) fprintf(stderr, "NK2 TRAMP: ftruncate failed\n");
++	fclose(o); fprintf(stderr, "NK2 TRAMP: products written to %s\n", f);
++}
++
++// RTAS, tokens as our Open Firmware numbered them (nvram-fetch 1, nvram-store 2, get-time-of-day 3, set-time-of-day 4,
++// system-reboot 5, power-off 6, set/get-time-for-power-on 7/8, event-scan 9, check-exception 10, read/write-pci-config 11/12)
++static uint8 rtas_nvram[0x2000];
++uint32 rtas_call(uint32 a, uint32)
++{
++	const uint32 tok = ReadMacInt32(a), nargs = ReadMacInt32(a + 4), nret = ReadMacInt32(a + 8);
++	auto arg = [&](unsigned i) { return ReadMacInt32(a + 12 + 4 * i); };
++	auto ret = [&](unsigned i, uint32 v) { if (i < nret) WriteMacInt32(a + 12 + 4 * nargs + 4 * i, v); };
++	int32 st = 0;
++	switch (tok) {
++	case 1: case 2: {	// nvram-fetch/store (index, buffer, length) -> status, count
++		uint32 idx = arg(0), buf = arg(1), len = arg(2), k = 0;
++		for (; k < len && idx + k < sizeof(rtas_nvram); k++) { if (tok == 1) WriteMacInt8(buf + k, rtas_nvram[idx + k]); else rtas_nvram[idx + k] = ReadMacInt8(buf + k); }
++		ret(1, k); break; }
++	case 3: {	// get-time-of-day -> status, year, month, day, hour, minute, second, nanoseconds
++		time_t t = time(0); struct tm g; localtime_r(&t, &g);
++		ret(1, g.tm_year + 1900); ret(2, g.tm_mon + 1); ret(3, g.tm_mday); ret(4, g.tm_hour); ret(5, g.tm_min); ret(6, g.tm_sec); ret(7, 0); break; }
++	case 9: case 10: st = 1; break;	// event-scan, check-exception: no event
++	case 11: ret(1, 0xffffffff); break;	// read-pci-config: nothing there
++	default: break;
++	}
++	ret(0, st);
++	return 0;
++}
+diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+--- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
++++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
+@@ -39,6 +39,7 @@
+ #include "serial.h"
+ #include "ether.h"
+ #include "timer.h"
++#include "diagnostics.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -182,6 +183,16 @@ public:
+ 	void sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
+ 		{ *p_pc = pc(); *p_r24 = gpr(24); *p_depth = get_execute_depth(); }
+ 
++	// The whole register file, for a port's stall sampler
++	void sample_regs(uint32 *p_gpr, uint32 *p_pc, uint32 *p_lr, uint32 *p_ctr)
++	{
++		for (int i = 0; i < 32; i++)
++			p_gpr[i] = gpr(i);
++		*p_pc = pc();
++		*p_lr = lr();
++		*p_ctr = ctr();
++	}
++
+ 	// Make sure the SIGSEGV handler can access CPU registers
+ 	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
+ };
+@@ -204,8 +215,12 @@ sheepshaver_cpu::sheepshaver_cpu()
+ 		enable_jit();
+ #endif
+ #if PPC_ENABLE_JIT_ARM64
+-	if (PrefsFindBool("jit"))
++	// Not in the Trampoline stage (the child process that runs Apple's Trampoline, OKAPIA_TRAMPOLINE): it ends at
++	// the NanoKernel's entry, which only the interpreter's per-block hooks see; it runs once per ROM, products cached
++	if (PrefsFindBool("jit") && getenv("OKAPIA_TRAMPOLINE") == NULL)
+ 		enable_jit_arm64();
++	else if (PrefsFindBool("jit"))
++		fprintf(stderr, "ppc-jit: not for the Trampoline stage: the interpreter runs it\n");
+ 	ppc_jit_arm64_irq_hook = jit_test_irq;
+ #endif
+ }
+@@ -940,6 +955,15 @@ void init_emul_ppc(void)
+ 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
+ 	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
+ 
++	// NanoKernel 2: enter it as a Trampoline would, with the registers it leaves
++	extern uint32 nk2_version, nk2_boot_gpr[32];
++	extern void nk2_setup(void);
++	if (nk2_version) {
++		nk2_setup();
++		for (int i = 0; i < 32; i++)
++			ppc_cpu->set_register(powerpc_registers::GPR(i), any_register(nk2_boot_gpr[i]));
++	}
++
+ #if ENABLE_MON
+ 	// Install "regs" command in cxmon
+ 	mon_add_command("regs", dump_registers, "regs                     Dump PowerPC registers\n");
+@@ -965,6 +989,15 @@ bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
+ 	return true;
+ }
+ 
++// The registers as the seam sees them, for a port's stall sampler
++bool ppc_sample_regs(uint32 *p_gpr, uint32 *p_pc, uint32 *p_lr, uint32 *p_ctr)
++{
++	if (ppc_cpu == NULL)
++		return false;
++	ppc_cpu->sample_regs(p_gpr, p_pc, p_lr, p_ctr);
++	return true;
++}
++
+ // And how often each GPR was read or written since the last call (32
+ // counts, then zeroed): false unless built with PPC_PROFILE_REGS_USE.
+ bool ppc_regs_use(uint64 *p_counts)
+@@ -1040,6 +1073,17 @@ void emul_ppc(uint32 entry)
+ 	ppc_cpu->start_log();
+ #endif
+ 	// start emulation loop and enable code translation or caching
++	if (const char *trampoline = getenv("OKAPIA_TRAMPOLINE")) {	// Apple's Trampoline behind our Open Firmware
++		extern uint32 trampoline_load(const char *, uint32), trampoline_stub, nk2_msr;
++		entry = trampoline_load(trampoline, RAMSize);
++		for (int i = 0; i < 32; i++)
++			ppc_cpu->set_register(powerpc_registers::GPR(i), any_register((uint32)0));
++		ppc_cpu->set_register(powerpc_registers::GPR(1), any_register((uint32)0x0007f000));
++		ppc_cpu->set_register(powerpc_registers::GPR(5), any_register(trampoline_stub));
++		// ME and FP, real mode, as the boot script asks. FP: Open Firmware's PowerPC binding starts a client with
++		// MSR[FP] set (8.2.1), and the Trampoline uses the FPU without setting it
++		nk2_msr = 0x00003000;
++	}
+ 	ppc_cpu->execute(entry);
+ }
+ 
+@@ -1066,6 +1110,11 @@ void HandleInterrupt(powerpc_registers *r)
+ 	SDL_PumpEvents();
+ #endif
+ 
++	// NanoKernel 2 has no v1 interrupt entry: interrupts reach it through the 0x500 exception
++	extern uint32 nk2_version;
++	if (nk2_version)
++		return;
++
+ 	// An interrupt the Mac cannot take now stays asserted until it can, as a VIA's level does. TriggerInterrupt()
+ 	// is one edge, and an edge that met a nested interrupt, the nanokernel on its own stack or an EMUL_OP under a
+ 	// raised 68k mask was dropped while its source stayed set in InterruptFlags: the next one merged with it, and
+@@ -1368,3 +1417,7 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
+ 	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
+ 	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
+ }
++
++#include "open_firmware.cpp"
++#include "heathrow.cpp"
++#include "burgundy.cpp"

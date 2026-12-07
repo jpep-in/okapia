@@ -226,8 +226,16 @@ static void *TickThread (void *)
     Uint64 nNext = SDL_GetTicksNS ();
     for (;;)
     {
-        { static unsigned n, d; if (d == 0) GuestClockScale (&n, &d);   // PROBE_CLOCK
-          nNext += (Uint64) s_nTickPeriod * 1000 * d / n / s_nTickSpeed; }
+#if OKAPIA_DIAGNOSTICS
+        static unsigned s_nClockNum, s_nClockDen;      // OKAPIA_DIAG_CLOCK (guest_clock.cpp)
+        if (s_nClockDen == 0)
+        {
+            GuestClockScale (&s_nClockNum, &s_nClockDen);
+        }
+        nNext += (Uint64) s_nTickPeriod * 1000 * s_nClockDen / s_nClockNum / s_nTickSpeed;
+#else
+        nNext += (Uint64) s_nTickPeriod * 1000 / s_nTickSpeed;
+#endif
         const Uint64 nNow = SDL_GetTicksNS ();
         if (nNext > nNow)
         {

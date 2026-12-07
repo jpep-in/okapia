@@ -211,7 +211,7 @@ bool VideoInit (bool classic)
     // at; then 640x480 the same way, the size every Macintosh of this era
     // starts in. Opened in 256 colours, Mac OS 8 and 9 stayed there until the
     // Monitors control panel was visited, and a PRAM that says nothing (a new
-    // card, PROBE_XPRAM_NOVIDEO) said nothing every time.
+    // card, or one whose saved display mode was forgotten) said nothing every time.
     // Not below the 32-bit clean ROMs: 32-Bit QuickDraw is in those and in
     // System 7, and a Mac II ROM under System 6 has neither, so a direct
     // depth there is a screen nobody can draw.

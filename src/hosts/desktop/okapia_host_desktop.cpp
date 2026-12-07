@@ -972,7 +972,7 @@ void DesktopPressUsage (unsigned char ucUsage, unsigned nModifiers, unsigned nCh
         return;
     }
     if (nModifiers & ModCommand) HidKey (0xE3, true);
-    if (nModifiers & ModOption) HidKey (0xE2, true);	// PROBE: Option for scripted shortcuts
+    if (nModifiers & ModOption) HidKey (0xE2, true);	// Option for scripted shortcuts
     if (ucUsage == 0 && nChar >= 'a' && nChar <= 'z')
         ucUsage = (unsigned char) (0x04 + nChar - 'a');
     if (ucUsage != 0)

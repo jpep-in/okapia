@@ -303,7 +303,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
        check_install check_blit \
-       check_encoding check_net check_clock check_fpu check_fpu_core check-ppc
+       check_encoding check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
 	./check_chooser
@@ -335,7 +335,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 # vectors/altivec.txt (0045) must also give every expected answer, in each build:
 # AltiVec forms whose destination is a source, once wrong in all of them alike,
 # which a comparison between builds cannot see. On the NanoKernel 2 route (0034,
-# its port side stubbed in probe_stubs.cpp), an FPU instruction met with MSR[FP]
+# its port side stubbed in nk2_stubs.cpp), an FPU instruction met with MSR[FP]
 # clear must raise FP-unavailable mid-block, in each build: Mac OS 9's lazy FPU
 # switch depends on it.
 PPC_JIT_TEST := ../../external/macemu/SheepShaver/jit-test

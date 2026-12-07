@@ -372,3 +372,29 @@ bool RomLabel (const char *pHostPath, char *pName, size_t nNameSize,
     RomLabelBytes (Header, nGot, Nanokernel, pName, nNameSize, pVersion, nVersionSize);
     return true;
 }
+
+unsigned RomNanoKernel2 (const unsigned char *pImage, unsigned long nBytes, unsigned long *pOffset)
+{
+    const unsigned long CONFIG_INFO = 0x30d000;
+    if (nBytes < CONFIG_INFO + 0x50)
+    {
+        return 0;
+    }
+    const unsigned long nCode = Be32 (pImage + CONFIG_INFO + 0x4c);
+    // Checked before it is added: a damaged image's offset must not wrap.
+    if (nCode > nBytes - CONFIG_INFO || nBytes - CONFIG_INFO - nCode < 6)
+    {
+        return 0;
+    }
+    const unsigned long nKernel = CONFIG_INFO + nCode;
+    const unsigned nVersion = (unsigned) pImage[nKernel + 4] << 8 | pImage[nKernel + 5];
+    if ((Be32 (pImage + nKernel) >> 26) != 18 || (nVersion >> 8) != 2)
+    {
+        return 0;
+    }
+    if (pOffset != 0)
+    {
+        *pOffset = nKernel;
+    }
+    return nVersion;
+}

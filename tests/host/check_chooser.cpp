@@ -972,7 +972,7 @@ int main (void)
         s_Model.bVolumeRomFirst = true;
         Operate (FindPopup ());
         Expect (strstr (RomLine (), Str (StrRomOfVolume)) != 0,
-                "PROBE_LIVE: the volume's own before romppc, as ProbeLiveGraft takes it");
+                "on the desktop, the volume's own before romppc, as VolumeRomLoad takes it");
         s_Model.bVolumeRomFirst = false;
         s_Model.RomPowerPC[0] = '\0';
         s_Model.Rom68k[0] = '\0';

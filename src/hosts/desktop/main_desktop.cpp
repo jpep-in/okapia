@@ -25,6 +25,9 @@
 //   --mac-move DX,DY,MS     from MS, move the Mac's mouse by DX,DY, one point
 //                           every 20 ms: slower than any Mouse setting's
 //                           acceleration, so that a test can aim at a menu
+//   --mac-fast DX,DY,MS     the same, 8 counts a step, to pin the pointer to an edge
+//   --mac-at X,Y,MS         the Mac's pointer put at X,Y (PowerPC engine only;
+//                           the 68k engine logs it and ignores it)
 //   --mac-button 1|0,MS     press (1) or release (0) the Mac's mouse button
 //   --screenshot FILE       a PNG of the screen when the run ends
 //   --screenshot-at MS      and another at MS, FILE with -MS before .png
@@ -99,11 +102,11 @@ struct TStep
     bool      bDone;
 };
 
-void (*g_pProbeMouseAt) (int, int);	// PROBE: --mac-at, set by the PowerPC engine (input_okapia.cpp)
+void (*g_pMouseAt) (int, int);	// --mac-at, set by the PowerPC engine (input_okapia.cpp)
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
 static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
-static int      s_nFastX, s_nFastY;       // PROBE: what --mac-fast has still to go, 8 counts a step (to reach an edge)
+static int      s_nFastX, s_nFastY;       // what --mac-fast has still to go, 8 counts a step (to reach an edge)
 static Uint64   s_nGlideMs;
 static unsigned s_nMacButtons;
 static char     s_Screenshot[1024];
@@ -199,11 +202,11 @@ static void TypeSequence (const char *p)
                 break;
             }
             const size_t nLen = (size_t) (pEnd - p - 1);
-            if (nLen == 8 && strncmp (p + 1, "optcmd-", 7) == 0)	// PROBE: Option-Command and a letter
+            if (nLen == 8 && strncmp (p + 1, "optcmd-", 7) == 0)	// Option-Command and a letter
             {
                 DesktopPressUsage (0, ModCommand | ModOption, (unsigned char) p[8]);
             }
-            else if (nLen > 8 && strncmp (p + 1, "optcmd-", 7) == 0 && UsageNamed (p + 8, nLen - 7))	// PROBE: {optcmd-escape}
+            else if (nLen > 8 && strncmp (p + 1, "optcmd-", 7) == 0 && UsageNamed (p + 8, nLen - 7))	// {optcmd-escape}
             {
                 DesktopPressUsage (UsageNamed (p + 8, nLen - 7), ModCommand | ModOption, 0);
             }
@@ -273,7 +276,12 @@ void DesktopScriptStep (void)
         case StepMacMove:
             HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d%s", p->nX, p->nY, p->Text[0] == 'F' ? " (fast)" : "");
             if (p->Text[0] == 'F') { s_nFastX += p->nX; s_nFastY += p->nY; break; }
-            if (p->Text[0] == 'A') { if (g_pProbeMouseAt) g_pProbeMouseAt (p->nX, p->nY); break; }	// PROBE: --mac-at
+            if (p->Text[0] == 'A')	// --mac-at: the PowerPC engine's absolute mode only
+            {
+                if (g_pMouseAt) g_pMouseAt (p->nX, p->nY);
+                else HostLog (FROM, HostLogWarning, "Script: --mac-at %d,%d ignored: only the PowerPC engine places the pointer", p->nX, p->nY);
+                break;
+            }
             s_nGlideX += p->nX;
             s_nGlideY += p->nY;
             break;
@@ -285,7 +293,7 @@ void DesktopScriptStep (void)
             break;
         }
     }
-    if ((s_nFastX != 0 || s_nFastY != 0) && nNow >= s_nGlideMs + 20)	// PROBE: --mac-fast first
+    if ((s_nFastX != 0 || s_nFastY != 0) && nNow >= s_nGlideMs + 20)	// --mac-fast first
     {
         const int nX = s_nFastX > 8 ? 8 : (s_nFastX < -8 ? -8 : s_nFastX);
         const int nY = s_nFastY > 8 ? 8 : (s_nFastY < -8 ? -8 : s_nFastY);
@@ -604,14 +612,15 @@ void reboot (void)
     }
     char *Args[64] = { Exe, (char *) (bHeadless ? "--headless" : "--quiet") };
     unsigned nArgs = 2;
-    // PROBE: a test of restarts gives each new process its own script: PROBE_REBOOT_ARGS_<n> for the n-th restart,
+    // A test of restarts gives each new process its own script: OKAPIA_RESTART_ARGS_<n> for the n-th restart,
     // words split on spaces, before the folder.
     {
         static char Gen[16], Name[32], Words[2048];
-        const int nGen = (getenv ("PROBE_GEN") ? atoi (getenv ("PROBE_GEN")) : 0) + 1;
+        const char *pGen = getenv ("OKAPIA_RESTART_GEN");
+        const int nGen = (pGen != 0 ? atoi (pGen) : 0) + 1;
         snprintf (Gen, sizeof Gen, "%d", nGen);
-        setenv ("PROBE_GEN", Gen, 1);
-        snprintf (Name, sizeof Name, "PROBE_REBOOT_ARGS_%d", nGen);
+        setenv ("OKAPIA_RESTART_GEN", Gen, 1);
+        snprintf (Name, sizeof Name, "OKAPIA_RESTART_ARGS_%d", nGen);
         if (const char *pArgs = getenv (Name))
         {
             snprintf (Words, sizeof Words, "%s", pArgs);
@@ -619,8 +628,8 @@ void reboot (void)
             {
                 Args[nArgs++] = w;
             }
+            fprintf (stderr, "Restart test: process generation %d, %u extra argument(s)\n", nGen, nArgs - 2);
         }
-        fprintf (stderr, "PROBE reboot: process generation %d, %u extra argument(s)\n", nGen, nArgs - 2);
     }
     Args[nArgs++] = (char *) DesktopRoot ();
     Args[nArgs] = 0;
@@ -821,7 +830,8 @@ static void Usage (void)
     fprintf (stderr,
              "usage: okapia [--headless] [--size WxH] [--work-dir DIR] [--option]\n"
              "              [--keys MS,SEQ]... [--click X,Y,MS]... [--resize W,H,MS]... [--screenshot FILE]\n"
-             "              [--mac-move DX,DY,MS]... [--mac-button 1|0,MS]...\n"
+             "              [--mac-move DX,DY,MS]... [--mac-fast DX,DY,MS]... [--mac-at X,Y,MS]...\n"
+             "              [--mac-button 1|0,MS]...\n"
              "              [--screenshot-at MS]... [--datetime \"YYYY-MM-DD HH:MM:SS\"]\n"
              "              [--seconds N] [--quiet] [--sound-file FILE] [--welcome]\n"
              "              [--pick PATH]... [folder]\n");
@@ -900,7 +910,7 @@ int main (int argc, char **argv)
             p->nY = y;
             i++;
         }
-        else if (strcmp (a, "--mac-fast") == 0 && v)	// PROBE: like --mac-move, 8 counts a step, to pin the pointer to an edge
+        else if (strcmp (a, "--mac-fast") == 0 && v)	// like --mac-move, 8 counts a step, to pin the pointer to an edge
         {
             int x, y;
             unsigned long long nMs;
@@ -911,7 +921,7 @@ int main (int argc, char **argv)
             p->Text[0] = 'F';
             i++;
         }
-        else if (strcmp (a, "--mac-at") == 0 && v)	// PROBE: the Mac's pointer put at X,Y (SheepShaver's absolute mode)
+        else if (strcmp (a, "--mac-at") == 0 && v)	// the Mac's pointer put at X,Y (SheepShaver's absolute mode)
         {
             int x, y;
             unsigned long long nMs;

@@ -1,0 +1,1113 @@
+ppc-jit: the translator on the NanoKernel 2 route
+
+The PowerPC translator (0027) on the NanoKernel 2 route (0049 to 0053),
+only when nk2_version is set:
+
+- Mac RAM at logical 0, a second window for the port's block and a
+  third for the kernel bank; the second window falls back to the block
+  above the RAM's other name when the whole block's bounds make no
+  immediate (256 MB).
+- Cold stores go through vm.hpp's writer, so that the device models
+  (0051) see them.
+- dss and isync translated; the blocks where the interpreter runs a
+  hook that changes what the Macintosh does (the USB shims') are run by
+  the interpreter (nk2_jit_hooked).
+- FP-unavailable: a block ends before its first FPU instruction, and a
+  block that opens with one tests MSR[FP] at its entry.
+- The decrementer and the interrupt controller polled at the translator's
+  own poll.
+- PPC_JIT_BLOCK_BITS sets the number of translation slots: 2^16 by
+  default (16 MB of code); a 9.1 boot makes about 118 K translations,
+  so a port with the memory builds with 18.
+
+With PPC_DIAGNOSTICS: OKAPIA_DIAG_JIT_COLDHIST, _PCHIST and _XLATE
+(where cold accesses, hot PCs and translation time go),
+OKAPIA_DIAG_WATCH_APNAME, and PPC_JIT_CHECK=lo-hi, which runs each block
+in the range through the interpreter first, its stores logged and
+undone, then translated, and compares.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -42,10 +42,12 @@
+ #include "sysdeps.h"
+ #include "cpu/vm.hpp"
+ #include "cpu/ppc/ppc-cpu.hpp"
++#include "diagnostics.h"
+ 
+ #if PPC_ENABLE_JIT_ARM64
+ 
+ void (*ppc_jit_arm64_irq_hook)(void);
++extern uint8 gKernelBank[];		// main_okapia.cpp: NanoKernel 2's kernel bank (vm.hpp)
+ 
+ #include <cstddef>
+ #include <cstdio>
+@@ -69,11 +71,77 @@ void (*ppc_jit_arm64_irq_hook)(void);
+ // The block the port placed (vm.hpp): the only memory translated accesses
+ // reach without a call
+ extern uint32 gGuestLow, gGuestSize;
+-static inline uint32 guest_low(void) { return gGuestLow; }
+-static inline uint32 guest_size(void) { return gGuestSize; }
++// NanoKernel 2 (src/common/sheepshaver/main_okapia.cpp): Mac OS RAM is at
++// logical 0, backed by the block's RAM (nk2_ram_base), and vm.hpp routes it
++// before anything else. The direct window is then that RAM alone; everything else
++// (ROM through its BATs, the kernel bank, the graft, the device models) is the
++// cold path, which asks vm.hpp, and every cold store goes through vm.hpp's
++// writer, so that the device models see it.
++extern uint32 nk2_version, nk2_ram_size, nk2_ram_base;
++static inline uint32 guest_low(void) { return nk2_version ? 0 : gGuestLow; }
++static inline uint32 guest_size(void) { return nk2_version ? nk2_ram_size : gGuestSize; }
++static inline uintptr guest_base(void) { return nk2_version ? (uintptr)VMBaseDiff + nk2_ram_base : (uintptr)VMBaseDiff; }
+ #else
+ static inline uint32 guest_low(void) { return 0; }
+ static inline uint32 guest_size(void) { return 0; }
++static inline uintptr guest_base(void) { return (uintptr)VMBaseDiff; }
++static const uint32 nk2_version = 0;
++#endif
++// The MSR the NanoKernel 2 route models (ppc-execute.cpp), and the flag a
++// block that holds an FPU instruction sets when it leaves at its entry because
++// MSR[FP] is clear: the loop then runs it by single steps (nk2_step_block_fp_unavailable),
++// which raises FP-unavailable as a real PowerPC does
++extern uint32 nk2_msr;
++uint32 jit_fp_off;
++// jit_ppc_host_poll ran powerpc_check_ticks: the loop then does what the
++// interpreter's loop does at the same seam (NanoKernel 2)
++bool jit_polled;
++#if PPC_DIAGNOSTICS
++// Counters for the report
++unsigned long jit_cold_stores, jit_cold_loads, jit_interp_blocks, jit_poll_exc, jit_polls;
++// OKAPIA_DIAG_JIT_COLDHIST=1: cold accesses by megabyte of guest address, one in
++// 256, and by page near the kernel bank
++bool jit_coldhist_on;
++uint32 jit_coldhist[4096], jit_coldhist_st[4096], jit_coldhist_kb[0x300];
++// OKAPIA_DIAG_JIT_PCHIST=1: the guest PC (4 KB pages) and the 68k PC (r24,
++// 256-byte lines) at each poll, the top ten of each every five seconds of polls
++bool jit_pchist_on;
++const unsigned PCH = 4096;
++uint32 pch_key[2][PCH], pch_n[2][PCH];
++unsigned pch_polls;
++void pch_add(int k, uint32 key)
++{
++	unsigned h = (key * 2654435761u) >> 20 & (PCH - 1);
++	for (unsigned i = 0; i < PCH; i++, h = (h + 1) & (PCH - 1))
++		if (pch_n[k][h] == 0 || pch_key[k][h] == key) {
++			pch_key[k][h] = key;
++			pch_n[k][h]++;
++			return;
++		}
++}
++void jit_pchist_sample(uint32 pc, uint32 r24)
++{
++	pch_add(0, pc & ~0xfffu);
++	pch_add(1, r24 & ~0xffu);
++	if (++pch_polls < 5000)
++		return;
++	pch_polls = 0;
++	for (int k = 0; k < 2; k++) {
++		fprintf(stderr, "ppc-jit: %s Ticks %u:", k ? "r24 lines" : "pc pages", vm_read_memory_4(0x16a));
++		for (int n = 0; n < 10; n++) {
++			unsigned best = PCH;
++			for (unsigned i = 0; i < PCH; i++)
++				if (pch_n[k][i] && (best == PCH || pch_n[k][i] > pch_n[k][best]))
++					best = i;
++			if (best == PCH)
++				break;
++			fprintf(stderr, " %08x:%u", pch_key[k][best], pch_n[k][best]);
++			pch_n[k][best] = 0;
++		}
++		fprintf(stderr, "\n");
++		memset(pch_n[k], 0, sizeof pch_n[k]);
++	}
++}
+ #endif
+ 
+ // What the translator reads in the CPU
+@@ -92,6 +160,10 @@ struct ppc_jit_access {
+ 	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
+ 	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
+ 	static void trigger_interrupt(powerpc_cpu *cpu) { cpu->trigger_interrupt(); }
++	static void *cache_range(powerpc_cpu *cpu) { return &cpu->cache_range; }	// isync's pending icbi range
++#if PPC_DIAGNOSTICS
++	static void run(powerpc_cpu *cpu, const instr_info_t *ii, uint32 op) { ii->execute(cpu, op); }	// PPC_JIT_CHECK's interpreter run
++#endif
+ };
+ typedef ppc_jit_access::instr_info_t instr_info_t;
+ typedef void (*handler_fn)(powerpc_cpu *, uint32);
+@@ -427,6 +499,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
+ uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
+ uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
+ uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
++uint32 *mem_store_thunk;			// x16 = offset | form << 32, x17 = value: the store through vm.hpp's writer
++uint32 *mem_store_fp_thunk;			// the same, d16-d31 kept as well
+ uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
+ uint32 *fsave_thunk, *frestore_thunk;	// d16-d31 to fcache_save and back (a stub's call to C)
+ uint64 fcache_save[16];
+@@ -436,11 +510,40 @@ uint64 fcache_save[16];
+ uint64 mem_cold_offset(uint32 off)
+ {
+ 	const uint32 ea = off + guest_low();
+-	return (uint64)((uintptr)vm_do_get_real_address(ea) - (uintptr)VMBaseDiff);
++#if PPC_DIAGNOSTICS
++	if ((++jit_cold_loads & 255) == 0 && jit_coldhist_on) {
++		jit_coldhist[ea >> 20]++;
++		if (ea - 0x68f00000u < 0x300000u)
++			jit_coldhist_kb[(ea - 0x68f00000u) >> 12]++;
++	}
++#endif
++	return (uint64)((uintptr)vm_do_get_real_address(ea) - guest_base());
+ }
++// NanoKernel 2: a store outside the direct window, through vm.hpp's writer
++// (the device models hook it there). x0 = the offset from the window's low
++// end, with the form (M_*) in bits 32-39; x1 = the value as translate_mem has
++// it: memory order for stw, sth, stfs, stfd, register order for stb and the
++// byte-reversed forms.
++void mem_cold_store(uint64 off_kind, uint64 v);
+ // Whether the fast path holds: the block above the zero page and below both
+ // Kernel Data windows, so that one compare routes as vm.hpp does
+ bool mem_fast_ok;
++// NanoKernel 2: the second window, the port's own block [gGuestLow, +gGuestSize)
++// (ROM, frame buffer, the RAM's other name), which vm.hpp maps at VMBaseDiff
++// with no device model in front of it. Checked in a load or store's
++// stub before the cold thunk, without flags (NZCV may hold a CR field):
++// (EA - low) >> shift, minus the size in those units, negative inside.
++// Also the kernel bank [0x68FB0000, 0x69400000) (KDP, PSA, EDP, HTAB), which vm.hpp
++// serves from gKernelBank and no device model hooks: the third window.
++struct xwin_t {
++	uint32 low;
++	int shift;
++	uint32 units;			// size >> shift, an ADD/SUB immediate
++	uint64 delta;			// host - guest - X_BASE
++};
++xwin_t xwin[2];
++unsigned n_xwin;
++bool win2_ok;				// the port's block is xwin[0]
+ 
+ typedef uint64 (*enter_fn)(void *code);
+ enter_fn jit_enter;
+@@ -476,8 +579,50 @@ void emit_poison(void)
+ void build_thunks(powerpc_cpu *cpu)
+ {
+ 	powerpc_registers *regs = ppc_jit_access::regs(cpu);
+-	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
++	mem_fast_ok = guest_size() != 0 && (nk2_version || guest_low() >= 0x3000)
+ 		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
++	win2_ok = false;
++	n_xwin = 0;
++#ifdef VM_PORT_PLACES_GUEST
++	if (nk2_version && gGuestSize && (uint64)gGuestLow + gGuestSize <= 0x5fffe000 && gGuestLow >= nk2_ram_size) {
++		// The whole block if its bounds make immediates (128 MB: [10000000, 19590000)), else the part
++		// above the RAM's other name, which this route's Mac never uses: ROM, frame buffer (256 MB:
++		// [20000000, 21590000), the whole block's 0x1159 units of 64 KB being no immediate)
++		for (int part = 0; part < 2 && !win2_ok; part++) {
++			if (part && nk2_ram_size >= gGuestSize) break;
++			const uint32 low = part ? gGuestLow + nk2_ram_size : gGuestLow;
++			const uint32 size = part ? gGuestSize - nk2_ram_size : gGuestSize;
++			const int sh = __builtin_ctz(low | size);
++			const uint32 units = size >> (sh < 31 ? sh : 31);
++			if (units <= 0xfff || (!(units & 0xfff) && units <= 0xfff000)) {
++				win2_ok = true;
++				xwin_t &w = xwin[n_xwin++];
++				w.low = low;
++				w.shift = sh;
++				w.units = units;
++				w.delta = (uint64)((uintptr)VMBaseDiff - guest_base());
++			}
++		}
++	}
++	if (nk2_version) {
++		xwin_t &w = xwin[n_xwin++];
++		// As vm.hpp routes it: one fixed bank [0x68fb0000, 0x69400000) in gKernelBank,
++		// 0x450000 bytes, whatever part of it the kernel at hand reserves (sized from the
++		// ROM and the RAM by nk2_setup): the mapping does not move with it
++		w.low = 0x68fb0000;
++		w.shift = 16;					// 64 KB units: 0x45 of them
++		w.units = 0x450000 >> 16;
++		w.delta = (uint64)((uintptr)gKernelBank - 0x68fb0000u - guest_base());
++		static bool told;
++		if (!told) {
++			told = true;
++			fprintf(stderr, "ppc-jit: NanoKernel 2: direct window [0, %08x) at the RAM; second window [%08x, %08x) %s; kernel bank [68fb0000, 69400000) in the stubs\n",
++				guest_size(), win2_ok ? xwin[0].low : gGuestLow,
++				win2_ok ? xwin[0].low + (xwin[0].units << xwin[0].shift) : gGuestLow + gGuestSize,
++				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
++		}
++	}
++#endif
+ 	write_begin();
+ 	uint32 *start = code_ptr;
+ 
+@@ -490,7 +635,7 @@ void build_thunks(powerpc_cpu *cpu)
+ 	STP_x(25, 26, SP, 64);
+ 	STP_x(27, 28, SP, 80);
+ 	MOV_ximm(X_REGS, (uintptr)regs);
+-	MOV_ximm(X_BASE, (uintptr)VMBaseDiff);
++	MOV_ximm(X_BASE, guest_base());
+ 	MOV_ximm(X_SIZE, guest_size());
+ 	move_pinned(false);
+ 	LDR_wi(W_CR, X_REGS, OFF_CR);
+@@ -632,6 +777,39 @@ void build_thunks(powerpc_cpu *cpu)
+ 	ADD_xi(SP, SP, 144);
+ 	RET();
+ 
++	// NanoKernel 2: a cold store, done by C through vm.hpp's writer (the
++	// device models see it there). Keeps what mem_cold_thunk keeps.
++	mem_store_thunk = code_ptr;
++	STP_x_pre(0, 1, SP, -160);
++	for (int r = 2; r < 16; r += 2)
++		STP_x(r, r + 1, SP, 8 * r);
++	emit(0xd53b4200 | 0);			// MRS x0, NZCV
++	STP_x(30, 0, SP, 128);
++	MOV_xx(0, IP0);
++	MOV_xx(1, IP1);
++	MOV_ximm(2, (uintptr)&mem_cold_store);
++	BLR(2);
++	if (sw.poison & POISON_SCRATCH)
++		for (int v = 16; v < 32; v++)
++			emit(0x9e670000 | (2 << 5) | v);
++	LDP_x(30, 0, SP, 128);
++	emit(0xd51b4200 | 0);			// MSR NZCV, x0
++	for (int r = 14; r >= 2; r -= 2)
++		LDP_x(r, r + 1, SP, 8 * r);
++	LDP_x_post(0, 1, SP, 160);
++	RET();
++	mem_store_fp_thunk = code_ptr;
++	SUB_xi(SP, SP, 144);
++	for (int i = 0; i < 8; i++)
++		emit(0x6d000000 | ((2 * i) << 15) | ((17 + 2 * i) << 10) | (SP << 5) | (16 + 2 * i));	// STP d16+2i, d17+2i
++	STR_xi(30, SP, 128);
++	BL_to(mem_store_thunk);
++	LDR_xi(30, SP, 128);
++	for (int i = 0; i < 8; i++)
++		emit(0x6d400000 | ((2 * i) << 15) | ((17 + 2 * i) << 10) | (SP << 5) | (16 + 2 * i));	// LDP d16+2i, d17+2i
++	ADD_xi(SP, SP, 144);
++	RET();
++
+ 	// The cached FPRs (d16-d31) around a stub's call to C, which may
+ 	// clobber them, while the block goes on with them afterwards. Kept in
+ 	// memory, not on the stack: a handler that leaves exits from inside
+@@ -730,7 +908,15 @@ struct block_entry {
+ 	uint32 head;			// its entry's own first word, while it is marked
+ 	bool marked;
+ };
+-const unsigned BLOCK_BITS = 16;
++// 2^16 slots, 32 K translations, by default: 4 MB of table, 2 MB of source words,
++// 16 MB of code. A Mac OS 9.1 boot under NanoKernel 2 makes about 118 K and, with
++// 2^16, flushes everything 6-7 times on the way to the Finder: a port with the
++// memory builds with -DPPC_JIT_BLOCK_BITS=18 (16 MB of table, 8 MB of source words;
++// the code buffer's default grows with it, PPC_JIT_CODE_SIZE).
++#ifndef PPC_JIT_BLOCK_BITS
++#define PPC_JIT_BLOCK_BITS 16
++#endif
++const unsigned BLOCK_BITS = PPC_JIT_BLOCK_BITS;
+ const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
+ const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
+ block_entry *block_table;
+@@ -948,6 +1134,8 @@ struct stub_t {
+ 	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
+ 	bool fcached;			// d16-d31 hold FPRs there
+ 	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
++	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
++	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
+ };
+ stub_t stubs[MAX_STUBS];
+ unsigned n_stubs;
+@@ -984,6 +1172,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+ 	t->fprf = cx.fprf;
+ 	t->fprf_single = cx.fprf_single;
+ 	t->fcached = false;
++	t->store_kind = -1;
++	t->store_reg = -1;
+ 	for (int k = 0; k < 16; k++)
+ 		if (cx.host_fpr[k] >= 0)
+ 			t->fcached = true;
+@@ -1406,11 +1596,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
+ 	switch (op >> 26) {
+ 	case 6: case 17: case 46: case 47:
+ 		return false;
++	case 3:		// twi, which the NanoKernel 2 route vectors through 0x700
++		return false;
+ 	case 19:
+ 		return ((op >> 1) & 0x3ff) != 50;
+ 	case 31:
+ 		switch ((op >> 1) & 0x3ff) {
+ 		case 533: case 597: case 661: case 725:
++		case 4:		// tw, as twi
+ 			return false;
+ 		}
+ 	}
+@@ -2217,6 +2410,28 @@ int translate_dcbz(uint32 op)
+ enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
+        M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
+ 
++// What the interpreter's handler would call for this store
++void mem_cold_store(uint64 off_kind, uint64 v)
++{
++	const uint32 ea = (uint32)off_kind + guest_low();
++#if PPC_DIAGNOSTICS
++	if ((++jit_cold_stores & 255) == 0 && jit_coldhist_on) {
++		jit_coldhist_st[ea >> 20]++;
++		if (ea - 0x68f00000u < 0x300000u)
++			jit_coldhist_kb[(ea - 0x68f00000u) >> 12]++;
++	}
++#endif
++	switch ((int)((off_kind >> 32) & 0xff)) {
++	case M_STW: case M_STFS: vm_write_memory_4(ea, __builtin_bswap32((uint32)v)); break;
++	case M_STH: vm_write_memory_2(ea, __builtin_bswap16((uint16)v)); break;
++	case M_STB: vm_write_memory_1(ea, (uint8)v); break;
++	case M_STWBR: vm_write_memory_4_reversed(ea, (uint32)v); break;
++	case M_STHBR: vm_write_memory_2_reversed(ea, (uint16)v); break;
++	case M_STFD: vm_write_memory_8(ea, __builtin_bswap64(v)); break;
++	default: fprintf(stderr, "ppc-jit: cold store of form %u\n", (unsigned)(off_kind >> 32)); abort();
++	}
++}
++
+ // The value stfs stores, as fp_store_single_convert computes it, from FPR r
+ // into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
+ // as the host's FPCR stands, as the handler's C conversion) inside. No flag.
+@@ -2305,6 +2520,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+ 	emit(word ^ UXTW);
+ 	cold->access = word;
+ 	cold->back = code_ptr;
++	if (store && nk2_version) {
++		cold->store_kind = kind;
++		cold->store_reg = (kind == M_STFD || kind == M_STFS) ? 3 : v;
++	}
+ 	switch (kind) {
+ 	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
+ 		if (kind == M_LWZ) REV_w(t, t);
+@@ -2637,6 +2856,26 @@ int translate_fp(uint32 op)
+ 	return r;
+ }
+ 
++// NanoKernel 2: isync is kpx's flush of the icbi range still pending
++// (execute_isync): the handler only when there is one, so translations stay
++// coherent as before
++int translate_isync(uint32 op)
++{
++	if (!nk2_version)
++		return T_NONE;
++	materialise();
++	MOV_ximm(IP0, (uintptr)ppc_jit_access::cache_range(cx.cpu));
++	LDR_xi(IP1, IP0, 0);
++	LDR_xi(IP0, IP0, 8);
++	logic_reg(true, 2, false, IP1, IP1, IP0);		// EOR x17: start != end, a range is pending
++	emit(0xb5000000 | IP1);							// CBNZ x17
++	stub_t *t = add_stub(STUB_HANDLER, code_ptr - 1, false);
++	t->opcode = op;
++	t->ii = ppc_jit_access::decode(cx.cpu, op);
++	t->back = code_ptr;
++	return T_NEXT;
++}
++
+ int translate_native(uint32 op)
+ {
+ 	switch (op >> 26) {
+@@ -2669,6 +2908,7 @@ int translate_native(uint32 op)
+ 		case 33: return translate_crop(op, 1, false, true);			// crnor
+ 		case 193: return translate_crop(op, 2, false, false);		// crxor
+ 		case 289: return translate_crop(op, 2, true, false);		// creqv
++		case 150: return translate_isync(op);
+ 		}
+ 		return T_NONE;
+ 	}
+@@ -2738,6 +2978,8 @@ int translate_native(uint32 op)
+ 		case 150: return translate_stwcx(op);
+ 		case 19: return translate_mfcr(op);
+ 		case 144: return translate_mtcrf(op);
++		case 822:										// dss: kpx's nop (NanoKernel 2's idle loop)
++			return nk2_version ? T_NEXT : T_NONE;
+ 		case 598: case 854:								// sync, eieio
+ 		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
+ 			return T_NEXT;								// kpx's nop
+@@ -2812,6 +3054,30 @@ void emit_stubs(void)
+ 		else fix19(t.branch, code_ptr);
+ 		switch (t.kind) {
+ 		case STUB_MEM:
++			for (unsigned k = 0; k < n_xwin; k++) {
++				// NanoKernel 2: x16 = EA (the direct window's low end is 0). In the
++				// port's block or the kernel bank: [x20, EA + delta], the access, back.
++				const xwin_t &w = xwin[k];
++				MOV_wimm(IP1, w.low);
++				addsub_reg(false, true, false, IP1, IP0, IP1);	// w17 = EA - low (below low wraps high)
++				LSR_wi(IP1, IP1, w.shift);
++				if (w.units <= 0xfff) SUB_xi(IP1, IP1, w.units);
++				else addsub_imm(true, true, false, IP1, IP1, w.units >> 12, true);
++				uint32 *outside = TBZ_fwd(false, IP1, 63);		// TBZ: not negative, outside
++				MOV_ximm(IP1, w.delta);
++				addsub_reg(true, false, false, IP1, IP0, IP1);	// x17 = EA + delta: x16 keeps EA for the next window
++				emit((t.access & ~(0x1fu << 16) & ~0xe000u) | (IP1 << 16) | 0x6000);
++				B_to(t.back);
++				fix14(outside, code_ptr);
++			}
++			if (t.store_kind >= 0) {
++				// NanoKernel 2: the store through vm.hpp's writer, in C
++				MOV_xx(IP1, t.store_reg);
++				movw(3, true, IP0, t.store_kind, 2);		// MOVK x16, #kind, LSL #32
++				BL_to(t.fcached ? mem_store_fp_thunk : mem_store_thunk);
++				B_to(t.back);
++				break;
++			}
+ 			// The access again, as vm.hpp routes it: [x20, x16], x16 the
+ 			// thunk's offset; the block goes on after its own access
+ 			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
+@@ -2881,15 +3147,137 @@ void emit_stubs(void)
+ 	n_stubs = 0;
+ }
+ 
++#if PPC_DIAGNOSTICS
++// OKAPIA_DIAG_JIT_XLATE=1: what translation costs (for the question of a
++// persistent translation cache). Host time in compile_block (block formation,
++// emission, and any flush it starts) and in the loop's linking; blocks and guest
++// instructions by origin (the ROM image at 0x18000000, Mac RAM, the rest) and by
++// history (first translation of that PC, again after an invalidation changed its
++// source, again for another reason: a flush); and why each block ended.
++enum { XO_ROM, XO_RAM, XO_OTHER, XO_N };
++enum { XH_FIRST, XH_INVAL, XH_FLUSH, XH_N };
++enum { XE_MAX, XE_SPACE, XE_B, XE_BCLR, XE_BCCTR, XE_RFI, XE_SC, XE_TW, XE_MTMSR, XE_SHEEP, XE_NK2OP,
++       XE_OTHER, XE_N };
++const char *const xe_name[XE_N] = { "length", "code-space", "b", "bclr", "bcctr", "rfi", "sc", "tw/twi", "mtmsr",
++	"sheep-op", "nk2-op", "other" };
++struct xlate_t {
++	bool on;
++	bool inval_next;			// set by resolve: the next compile_block replaces a changed source
++	uint64 ns[XO_N], link_ns;
++	unsigned long blocks[XO_N][XH_N], insns[XO_N][XH_N], ends[XE_N], links;
++	uint8 *seen_rom, *seen_ram;	// a bit per word: a translation began there once
++	int last_end;
++	uint64 t0;
++} xl;
++uint32 *compile_block_impl(powerpc_cpu *cpu, uint32 pc);
++uint64 poll_now(void);
++// The emulation thread's CPU time, ns: what translation costs, whatever else the host runs
++uint64 xl_cpu(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
++	return (uint64)ts.tv_sec * 1000000000u + ts.tv_nsec;
++}
++uint64 xl_ns(uint64 dt)
++{
++#ifdef __APPLE__
++	static mach_timebase_info_data_t tb;
++	if (!tb.denom)
++		mach_timebase_info(&tb);
++	return dt * tb.numer / tb.denom;
++#else
++	return dt;
++#endif
++}
++uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
++{
++	if (!xl.on)
++		return compile_block_impl(cpu, pc);
++	const bool inval = xl.inval_next;
++	xl.inval_next = false;
++	const uint64 t = xl_cpu();
++	uint32 * const code = compile_block_impl(cpu, pc);
++	const uint64 dt = xl_cpu() - t;
++	const int o = pc - 0x18000000u < 0x400000u ? XO_ROM : pc < 0x08000000u ? XO_RAM : XO_OTHER;
++	int h = XH_FIRST;
++	uint8 *bits = o == XO_ROM ? xl.seen_rom : o == XO_RAM ? xl.seen_ram : NULL;
++	const uint32 w = o == XO_ROM ? (pc - 0x18000000u) >> 2 : pc >> 2;
++	if (bits) {
++		if (bits[w >> 3] & (1 << (w & 7)))
++			h = inval ? XH_INVAL : XH_FLUSH;
++		bits[w >> 3] |= 1 << (w & 7);
++	} else if (inval)
++		h = XH_INVAL;
++	xl.ns[o] += dt;
++	xl.blocks[o][h]++;
++	block_entry *e = block_find(pc);
++	xl.insns[o][h] += e ? e->n : 0;
++	xl.ends[xl.last_end]++;
++	return code;
++}
++void xl_report(const char *when)
++{
++	if (!xl.on)
++		return;
++	unsigned long b = 0, n = 0;
++	uint64 ns = 0;
++	for (int o = 0; o < XO_N; o++) {
++		ns += xl.ns[o];
++		for (int h = 0; h < XH_N; h++) {
++			b += xl.blocks[o][h];
++			n += xl.insns[o][h];
++		}
++	}
++	fprintf(stderr, "ppc-jit xlate %s at %.1f s wall, thread CPU %.3f s, Ticks %u: translate %.3f s + link %.3f s CPU (%lu links), %lu blocks, %lu insns (%.1f per block)",
++		when, xl_ns(poll_now() - xl.t0) / 1e9, xl_cpu() / 1e9, vm_read_memory_4(0x16a), ns / 1e9, xl.link_ns / 1e9, xl.links, b, n, b ? (double)n / b : 0.0);
++	static const char *const on[XO_N] = { "rom", "ram", "other" };
++	for (int o = 0; o < XO_N; o++)
++		fprintf(stderr, " | %s %.3f s: first %lu/%lu inval %lu/%lu flush %lu/%lu", on[o], xl.ns[o] / 1e9,
++			xl.blocks[o][XH_FIRST], xl.insns[o][XH_FIRST], xl.blocks[o][XH_INVAL], xl.insns[o][XH_INVAL],
++			xl.blocks[o][XH_FLUSH], xl.insns[o][XH_FLUSH]);
++	fprintf(stderr, " | ends");
++	for (int k = 0; k < XE_N; k++)
++		if (xl.ends[k])
++			fprintf(stderr, " %s=%lu", xe_name[k], xl.ends[k]);
++	fprintf(stderr, "\n");
++}
++void xl_report_exit(void) { xl_report("exit"); }
++#else
++#define compile_block_impl compile_block		// no timing around it
++#endif
++
+ // Translates the block at pc, into its entry if it has one; everything is
+ // forgotten first if any table is short of room (flush_generation then moves)
+-uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
++uint32 *compile_block_impl(powerpc_cpu *cpu, uint32 pc)
+ {
+ 	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
+ 		flush_all(cpu);
++#if PPC_DIAGNOSTICS
++	xl.last_end = XE_MAX;
++#endif
+ 
+ 	write_begin();
+ 	uint32 *start = code_ptr;
++	const bool fp_tested = nk2_version && powerpc_cpu::is_fp_opcode(vm_read_memory_4(pc));
++	if (fp_tested) {
++		// FP-unavailable. NanoKernel 2 saves a task's FPRs at a switch only
++		// if its MSR[FP] is set, clears it, and restores them when the task next
++		// meets an FPU instruction, through the FP-unavailable exception. On this
++		// route a block that does not open with one ends before its first (below):
++		// a block that does tests MSR[FP] at its entry and, when it is clear,
++		// leaves for the interpreter, which raises the exception there. MSR
++		// changes inside a block only by mtmsr, which ends it, so the test holds
++		// for every FPU instruction further on
++		MOV_ximm(IP0, (uintptr)&nk2_msr);
++		LDR_wi(IP1, IP0, 0);
++		uint32 * const on = TBZ_fwd(true, IP1, 13);	// TBNZ: MSR[FP] (0x2000) set, go on
++		MOV_ximm(IP0, (uintptr)&jit_fp_off);
++		MOV_wimm(IP1, 1);
++		STR_wi(IP1, IP0, 0);
++		MOV_wimm(0, pc);
++		B_to(exit_via[EXIT_TABLE]);
++		fix14(on, code_ptr);
++	}
+ 	cx.cpu = cpu;
+ 	cx.pc = pc;
+ 	blk_pc = pc;
+@@ -2907,9 +3295,15 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 	unsigned n = 0;
+ 	bool ended = false;
+ 	while (n < sw.block_max) {
+-		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS)
++		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS) {
++#if PPC_DIAGNOSTICS
++			xl.last_end = XE_SPACE;
++#endif
+ 			break;
++		}
+ 		const uint32 opcode = vm_read_memory_4(cx.pc);
++		if (nk2_version && !fp_tested && powerpc_cpu::is_fp_opcode(opcode))
++			break;	// FP-unavailable: the first FPU instruction opens the next block (above)
+ 		src_words[n_src + n] = opcode;
+ 		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
+ 		gslot_before(opcode);
+@@ -2940,6 +3334,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 		}
+ 		if (r == T_END) {
+ 			ended = true;
++#if PPC_DIAGNOSTICS
++			if (xl.on) {
++				const uint32 po = opcode >> 26, xo = (opcode >> 1) & 0x3ff;
++				xl.last_end = po == 18 || po == 16 ? XE_B : po == 19 && xo == 16 ? XE_BCLR : po == 19 && xo == 528 ? XE_BCCTR
++					: po == 19 && xo == 50 ? XE_RFI : po == 17 ? XE_SC : po == 3 || (po == 31 && xo == 4) ? XE_TW
++					: po == 31 && xo == 146 ? XE_MTMSR : po == 6 ? XE_SHEEP : po == 0 ? XE_NK2OP : XE_OTHER;
++			}
++#endif
+ 			break;
+ 		}
+ 		cx.pc += 4;
+@@ -3072,10 +3474,16 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
+ 		if (e->src + e->n == n_src)
+ 			n_src = e->src;
+ 		stats.in_place++;
++#if PPC_DIAGNOSTICS
++		xl.inval_next = true;
++#endif
+ 		return compile_block(cpu, e->pc);
+ 	}
+ 	const uint32 versions = e->versions + 1;
+ 	const unsigned long generation = flush_generation;
++#if PPC_DIAGNOSTICS
++	xl.inval_next = true;
++#endif
+ 	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
+ 	if (generation == flush_generation) {
+ 		write_begin();
+@@ -3115,12 +3523,296 @@ void print_stats(void)
+ 	char line[1024];
+ 	ppc_jit_arm64_report(line, sizeof line);
+ 	fprintf(stderr, "ppc-jit: %s\n", line);
++#if PPC_DIAGNOSTICS
++	if (jit_coldhist_on) {
++		for (int k = 0; k < 2; k++) {
++			uint32 *h = k ? jit_coldhist_st : jit_coldhist;
++			fprintf(stderr, "ppc-jit: cold %s by MB (x256):", k ? "stores" : "loads");
++			for (int n = 0; n < 8; n++) {
++				int best = -1;
++				for (int i = 0; i < 4096; i++)
++					if (h[i] && (best < 0 || h[i] > h[best]))
++						best = i;
++				if (best < 0)
++					break;
++				fprintf(stderr, " %03x00000:%u", best, h[best]);
++				h[best] = 0;
++			}
++			fprintf(stderr, "\n");
++		}
++		fprintf(stderr, "ppc-jit: cold loads+stores by page in [68f00000, 69200000) (x256):");
++		for (int n = 0; n < 10; n++) {
++			int best = -1;
++			for (int i = 0; i < 0x300; i++)
++				if (jit_coldhist_kb[i] && (best < 0 || jit_coldhist_kb[i] > jit_coldhist_kb[best]))
++					best = i;
++			if (best < 0)
++				break;
++			fprintf(stderr, " %08x:%u", 0x68f00000u + (best << 12), jit_coldhist_kb[best]);
++			jit_coldhist_kb[best] = 0;
++		}
++		fprintf(stderr, "\n");
++	}
++#endif
+ 	if (forms_report(line, sizeof line, 30))
+ 		fprintf(stderr, "ppc-jit: interpreted %s\n", line);
+ }
+ 
+ } // namespace
+ 
++#if PPC_DIAGNOSTICS
++/*
++ *  PPC_JIT_CHECK=lo-hi: lockstep checking (bisection with no person in the loop).
++ *  Every block starting in [lo, hi) runs twice from the same state: first through
++ *  the interpreter's handlers, its stores logged (vm.hpp, VM_STORE_LOG) and then
++ *  undone, then translated. The registers and the stored bytes are compared and
++ *  the differences logged with the block's source. Run with PPC_JIT_CHAIN=0 and
++ *  PPC_JIT_LUT=0, so that translated code leaves after one block. Blocks with a
++ *  form whose effect is outside the registers and guest memory (emulator calls,
++ *  sc, rfi, mtmsr, the time base, reservations, icbi) are not checked.
++ */
++bool vm_store_log_on;
++// OKAPIA_DIAG_WATCH_APNAME: every store that changes CurApName ($910) logged with the host time (the Process
++// Manager's switches, exact, with the interpreter or with PPC_JIT_MEM=0); shares VM_STORE_LOG with the checker
++static bool watch_apname, chk_logging, apname_dirty;
++static struct watch_init {
++	watch_init()
++	{
++		watch_apname = DIAG_GETENV("OKAPIA_DIAG_WATCH_APNAME") != NULL;
++		if (watch_apname)
++			vm_store_log_on = true;
++	}
++} watch_init_now;
++extern void DiagChains(const char *);					// cpu_ticks_okapia.cpp
++extern void DiagTrapAt(uint32, const uint32 *);		// cpu_ticks_okapia.cpp
++
++#include <fenv.h>
++
++namespace {
++
++struct chk_store { uint8 *m; uint32 addr; unsigned n; uint8 old[32], neu[32]; };
++struct chk_state { uint32 gpr[32]; uint64 fpr[32]; uint32 cr, xer, fpscr, lr, ctr, pc; };
++const unsigned CHK_STORES = 256;
++chk_store chk_log[CHK_STORES];
++unsigned chk_nlog;
++bool chk_overflow;
++bool chk_on;
++uint32 chk_lo, chk_hi;
++unsigned long chk_blocks, chk_skipped, chk_diffs;
++unsigned chk_reports;
++uint32 chk_reported[256];
++unsigned chk_nreported;
++chk_state chk_s0, chk_si;
++chk_state chk_step[65];		// the interpreter's state after each instruction
++unsigned chk_step_log[65];	// and how many stores it had made by then
++unsigned chk_nsteps;
++
++void chk_save(const powerpc_registers *r, chk_state &s)
++{
++	memcpy(s.gpr, r->gpr, sizeof s.gpr);
++	for (int i = 0; i < 32; i++)
++		memcpy(&s.fpr[i], &r->fpr[i], 8);
++	s.cr = r->cr.get();
++	s.xer = r->xer.get();
++	s.fpscr = r->fpscr;
++	s.lr = r->lr;
++	s.ctr = r->ctr;
++	s.pc = r->pc;
++}
++
++void chk_load(powerpc_registers *r, const chk_state &s)
++{
++	memcpy(r->gpr, s.gpr, sizeof s.gpr);
++	for (int i = 0; i < 32; i++)
++		memcpy(&r->fpr[i], &s.fpr[i], 8);
++	r->cr.set(s.cr);
++	r->xer.set(s.xer);
++	r->fpscr = s.fpscr;
++	r->lr = s.lr;
++	r->ctr = s.ctr;
++	r->pc = s.pc;
++}
++
++// Whether a form's whole effect is in the registers and guest memory
++bool chk_form_ok(uint32 op)
++{
++	const int po = op >> 26, xo = (op >> 1) & 0x3ff, spr = ((op >> 16) & 31) | (((op >> 11) & 31) << 5);
++	switch (po) {
++	case 0: case 2: case 3: case 6: case 17: return false;
++	case 19: return xo != 50 && xo != 150 && xo != 18;
++	case 31:
++		switch (xo) {
++		case 146: case 83: case 371: case 20: case 150: case 982: case 4: case 210: case 242: case 306: case 566:
++		case 595: case 659: case 470: case 498: case 854:
++			return false;
++		case 339: case 467: return spr == 1 || spr == 8 || spr == 9;
++		}
++		return true;
++	}
++	return true;
++}
++
++// Before the block's translated code: the interpreter's run, recorded, undone
++bool chk_before(powerpc_cpu *cpu, uint32 pc)
++{
++	block_entry *e = block_find(pc);
++	if (!e)
++		return false;
++	const uint32 *w = src_words + e->src;
++	for (uint32 i = 0; i < e->n; i++)
++		if (!chk_form_ok(w[i])) {
++			chk_skipped++;
++			return false;
++		}
++	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
++	chk_save(regs, chk_s0);
++	const int round = fegetround();		// the host's rounding mode, which an mtfsf in the block changes
++	chk_nlog = 0;
++	chk_overflow = false;
++	vm_store_log_on = true;
++	chk_logging = true;
++	chk_nsteps = 0;
++	for (uint32 i = 0; i < e->n && i < 64; i++) {
++		const uint32 at = regs->pc, op = vm_read_memory_4(at);
++		const instr_info_t *ii = ppc_jit_access::decode(cpu, op);
++		ppc_jit_access::run(cpu, ii, op);
++		chk_save(regs, chk_step[chk_nsteps]);
++		chk_step_log[chk_nsteps++] = chk_nlog;
++		if (regs->pc != at + 4)		// a branch taken; one not taken goes on, as translated code does
++			break;
++	}
++	vm_store_log_on = watch_apname;
++	chk_logging = false;
++	chk_save(regs, chk_si);
++	for (unsigned i = 0; i < chk_nlog; i++)
++		memcpy(chk_log[i].neu, chk_log[i].m, chk_log[i].n);
++	for (unsigned i = chk_nlog; i-- > 0; )
++		memcpy(chk_log[i].m, chk_log[i].old, chk_log[i].n);
++	chk_load(regs, chk_s0);
++	fesetround(round);
++	if (chk_overflow) {
++		chk_skipped++;
++		return false;
++	}
++	chk_blocks++;
++	return true;
++}
++
++// After it: the two results compared
++void chk_after(powerpc_cpu *cpu, uint32 pc)
++{
++	powerpc_registers * const regs = ppc_jit_access::regs(cpu);
++	chk_state sj;
++	chk_save(regs, sj);
++	// Translated code may leave early (a handler that asks to, an interrupt):
++	// the interpreter's state at the same PC is the one to compare with
++	unsigned nlog = chk_nlog;
++	if (sj.pc != chk_si.pc)
++		for (unsigned i = 0; i < chk_nsteps; i++)
++			if (chk_step[i].pc == sj.pc) {
++				chk_si = chk_step[i];
++				nlog = chk_step_log[i];
++				break;
++			}
++	char line[2048];
++	size_t k = 0;
++	#define CHK_ADD(...) do { if (k < sizeof line) k += snprintf(line + k, sizeof line - k, __VA_ARGS__); } while (0)
++	for (int i = 0; i < 32; i++)
++		if (sj.gpr[i] != chk_si.gpr[i])
++			CHK_ADD(" r%d %08x/%08x(was %08x)", i, chk_si.gpr[i], sj.gpr[i], chk_s0.gpr[i]);
++	for (int i = 0; i < 32; i++)
++		if (sj.fpr[i] != chk_si.fpr[i])
++			CHK_ADD(" f%d %016llx/%016llx", i, (unsigned long long)chk_si.fpr[i], (unsigned long long)sj.fpr[i]);
++	if (sj.cr != chk_si.cr) CHK_ADD(" cr %08x/%08x(was %08x)", chk_si.cr, sj.cr, chk_s0.cr);
++	if (sj.xer != chk_si.xer) CHK_ADD(" xer %08x/%08x(was %08x)", chk_si.xer, sj.xer, chk_s0.xer);
++	if (sj.fpscr != chk_si.fpscr) CHK_ADD(" fpscr %08x/%08x", chk_si.fpscr, sj.fpscr);
++	if (sj.lr != chk_si.lr) CHK_ADD(" lr %08x/%08x", chk_si.lr, sj.lr);
++	if (sj.ctr != chk_si.ctr) CHK_ADD(" ctr %08x/%08x", chk_si.ctr, sj.ctr);
++	if (sj.pc != chk_si.pc) CHK_ADD(" pc %08x/%08x", chk_si.pc, sj.pc);
++	for (unsigned i = 0; i < nlog; i++)
++		if (memcmp(chk_log[i].m, chk_log[i].neu, chk_log[i].n)) {
++			uint32 a = 0, b = 0;
++			memcpy(&a, chk_log[i].neu, chk_log[i].n < 4 ? chk_log[i].n : 4);
++			memcpy(&b, chk_log[i].m, chk_log[i].n < 4 ? chk_log[i].n : 4);
++			CHK_ADD(" mem %08x/%u %08x/%08x", chk_log[i].addr, chk_log[i].n, a, b);
++		}
++	if (k == 0)
++		return;
++	CHK_ADD(" at pc %08x", sj.pc);
++	#undef CHK_ADD
++	chk_diffs++;
++	for (unsigned i = 0; i < chk_nreported; i++)
++		if (chk_reported[i] == pc)
++			return;
++	if (chk_nreported < 256)
++		chk_reported[chk_nreported++] = pc;
++	if (chk_reports >= 64)
++		return;
++	chk_reports++;
++	fprintf(stderr, "ppc-jit: CHECK %08x (interp/jit):%s\n", pc, line);
++	block_entry *e = block_find(pc);
++	if (e) {
++		fprintf(stderr, "ppc-jit: CHECK %08x source:", pc);
++		for (uint32 i = 0; i < e->n; i++)
++			fprintf(stderr, " %08x", src_words[e->src + i]);
++		fprintf(stderr, "\nppc-jit: CHECK %08x before: cr %08x xer %08x lr %08x ctr %08x gpr", pc, chk_s0.cr, chk_s0.xer, chk_s0.lr, chk_s0.ctr);
++		for (int i = 0; i < 32; i++)
++			fprintf(stderr, " %08x", chk_s0.gpr[i]);
++		fprintf(stderr, "\n");
++	}
++}
++
++} // namespace
++
++void vm_store_log(vm_addr_t addr, uint8 *m, unsigned n)
++{
++	if (!chk_logging) {
++		if (!watch_apname)
++			return;
++		if (addr < 0x930 && addr + n > 0x910) {
++			apname_dirty = true;
++			return;
++		}
++		if (!apname_dirty)
++			return;
++		apname_dirty = false;
++		static char last[33];
++		static unsigned printed;
++		char name[33];
++		const unsigned len = vm_read_memory_1(0x910) < 32 ? vm_read_memory_1(0x910) : 31;
++		for (unsigned i = 0; i < len; i++) {
++			const char c = vm_read_memory_1(0x911 + i);
++			name[i] = c >= 32 && c < 127 ? c : '?';
++		}
++		name[len] = 0;
++		if (strcmp(name, last) == 0 || printed >= 200000)
++			return;
++		static unsigned chains;
++		if (chains < 400 && (strcmp(last, "Installer Engine") == 0 || strcmp(name, "Installer Engine") == 0)) {
++			chains++;
++			char why[80];
++			snprintf(why, sizeof why, "\"%s\" -> \"%s\"", last, name);
++			DiagChains(why);
++		}
++		strcpy(last, name);
++		printed++;
++		struct timespec ts;
++		clock_gettime(CLOCK_MONOTONIC, &ts);
++		fprintf(stderr, "NK2 SWITCH %llu us Ticks %u \"%s\"\n", (unsigned long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, vm_read_memory_4(0x16a), name);
++		return;
++	}
++	if (chk_nlog >= CHK_STORES || n > 32) {
++		chk_overflow = true;
++		return;
++	}
++	chk_store &s = chk_log[chk_nlog++];
++	s.m = m;
++	s.addr = addr;
++	s.n = n;
++	memcpy(s.old, m, n);
++}
++#endif
++
+ #ifndef JIT_PPC_OWN_MEMORY
+ void *jit_ppc_host_alloc_code(size_t size)
+ {
+@@ -3140,21 +3832,23 @@ void *jit_ppc_host_alloc_code(size_t size)
+ #ifndef JIT_PPC_OWN_POLL
+ // The seam by the clock: powerpc_check_ticks once a millisecond at most,
+ // however often translated code comes back
++extern unsigned GuestClockSpeed(void);		// guest_clock.cpp: the rate guest time runs at, 1 normally
+ void jit_ppc_host_poll(void)
+ {
+ #if PPC_CHECK_TICKS
+ 	const uint64 now = poll_now();
+ 	if (now < poll_next)
+ 		return;
+-	poll_next = now + poll_period;
++	poll_next = now + poll_period / GuestClockSpeed();	// fast start: the seam keeps up with guest time
+ 	powerpc_check_ticks();
++	jit_polled = true;
+ #endif
+ }
+ #endif
+ 
+ int ppc_jit_arm64_report(char *buf, size_t size)
+ {
+-	return snprintf(buf, size,
++	int n = snprintf(buf, size,
+ 		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
+ 		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
+ 		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
+@@ -3165,6 +3859,12 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+ 		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
+ 		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
+ 		stats.gslot_blocks, stats.gslot_loads);
++#if PPC_DIAGNOSTICS
++	if (n >= 0 && (size_t)n < size)
++		n += snprintf(buf + n, size - n, " cold_loads=%lu cold_stores=%lu polls=%lu poll_exc=%lu interp_blocks=%lu",
++			jit_cold_loads, jit_cold_stores, jit_polls, jit_poll_exc, jit_interp_blocks);
++#endif
++	return n;
+ }
+ 
+ bool ppc_jit_arm64_init(void)
+@@ -3209,12 +3909,33 @@ bool ppc_jit_arm64_init(void)
+ 			sw.decline[sw.n_decline++] = opcd | (xo << 16);
+ 			d = *end ? end + 1 : end;
+ 		}
+-	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
++	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", (size_t)16 * 1024 * 1024 << (BLOCK_BITS - 16)) & ~(size_t)4095;	// grows with the table
+ 	if (sw.code_size < 256 * 1024)
+ 		sw.code_size = 256 * 1024;
++#if PPC_DIAGNOSTICS
++	jit_coldhist_on = DIAG_GETENV("OKAPIA_DIAG_JIT_COLDHIST") != NULL;
++	jit_pchist_on = DIAG_GETENV("OKAPIA_DIAG_JIT_PCHIST") != NULL;
++	if ((xl.on = DIAG_GETENV("OKAPIA_DIAG_JIT_XLATE") != NULL)) {
++		fprintf(stderr, "ppc-jit xlate: %u slots for %u translations, %zu MB of table, %zu MB of source words, %zu MB of code\n",
++			BLOCK_SLOTS, BLOCK_MAX, (size_t)BLOCK_SLOTS * sizeof(block_entry) >> 20, SRC_MAX * 4 >> 20, sw.code_size >> 20);
++		xl.seen_rom = (uint8 *)calloc(1, 0x400000 / 32);
++		xl.seen_ram = (uint8 *)calloc(1, 0x08000000 / 32);
++		xl.t0 = poll_now();
++		atexit(xl_report_exit);
++	}
++#endif
+ 	if (const char *d = getenv("PPC_JIT_DUMP"))
+ 		sw.dump = fopen(d, "w");
+ 	sw.paranoid = env_ulong("PPC_JIT_PARANOID", 0) != 0;
++#if PPC_DIAGNOSTICS
++	if (const char *c = getenv("PPC_JIT_CHECK")) {	// lockstep checking
++		char *q;
++		chk_lo = strtoul(c, &q, 16);
++		chk_hi = *q == '-' ? strtoul(q + 1, NULL, 16) : 0xffffffff;
++		chk_on = true;
++		fprintf(stderr, "ppc-jit: CHECK blocks in [%08x, %08x) run twice and compared\n", chk_lo, chk_hi);
++	}
++#endif
+ 	sw.poison = 0;
+ 	if (const char *p = getenv("PPC_JIT_POISON")) {
+ 		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
+@@ -3346,24 +4067,85 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+ 		if (flush_pending)
+ 			flush_all(cpu);
+ 		const uint32 pc = regs->pc;
+-		block_entry *e = block_find(pc);
+-		uint32 *code;
+-		if (e) {
+-			code = resolve(cpu, e, &site);
+-			lut_set(pc, code);		// whatever sent us here may look this PC up again
+-		} else
+-			code = compile_block(cpu, pc);
+-		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
+-			// Its exit branches straight here from now on
+-			write_begin();
+-			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
+-			write_end(site, site + 1);
+-			stats.links++;
++		if (jit_fp_off) {
++			// The block left at its entry, MSR[FP] clear: by single steps
++			jit_fp_off = 0;
++			cpu->nk2_step_block_fp_unavailable();
++#if PPC_DIAGNOSTICS
++			jit_interp_blocks++;
++#endif
++			site = NULL;
++		} else if (nk2_version && cpu->nk2_jit_hooked(pc)) {
++			// PCs where the interpreter's loop runs a NanoKernel 2 hook at a
++			// block's start are never translated, so nothing translated reaches
++			// them: the interpreter runs that block here, hook first
++			cpu->nk2_jit_interp_block();
++#if PPC_DIAGNOSTICS
++			jit_interp_blocks++;
++#endif
++			site = NULL;
++		} else {
++			block_entry *e = block_find(pc);
++			uint32 *code;
++			if (e) {
++				code = resolve(cpu, e, &site);
++				lut_set(pc, code);		// whatever sent us here may look this PC up again
++			} else
++				code = compile_block(cpu, pc);
++			if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
++				// Its exit branches straight here from now on
++#if PPC_DIAGNOSTICS
++				const uint64 lt = xl.on ? xl_cpu() : 0;
++#endif
++				write_begin();
++				*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
++				write_end(site, site + 1);
++				stats.links++;
++#if PPC_DIAGNOSTICS
++				if (xl.on) {
++					xl.link_ns += xl_cpu() - lt;
++					xl.links++;
++				}
++#endif
++			}
++#if PPC_DIAGNOSTICS
++			if (DIAG_GETENV("OKAPIA_DIAG_TRAPS"))		// with PPC_JIT_LUT=0
++				DiagTrapAt(pc, regs->gpr);
++			const bool chk = chk_on && pc - chk_lo < chk_hi - chk_lo && chk_before(cpu, pc);	// PPC_JIT_CHECK
++#endif
++			site_generation = flush_generation;
++			site = (uint32 *)(uintptr)jit_enter(code);
++			stats.entries++;
++#if PPC_DIAGNOSTICS
++			if (chk) {
++				chk_after(cpu, pc);
++				if ((chk_blocks & 0xfffff) == 0)
++					fprintf(stderr, "ppc-jit: CHECK %lu blocks checked, %lu skipped, %lu with differences\n", chk_blocks, chk_skipped, chk_diffs);
++			}
++#endif
+ 		}
+-		site_generation = flush_generation;
+-		site = (uint32 *)(uintptr)jit_enter(code);
+-		stats.entries++;
+ 		jit_ppc_host_poll();
++		if (jit_polled && nk2_version) {
++			jit_polled = false;
++			// NanoKernel 2: what the interpreter's loop does at the same seam
++			// (ppc-cpu.cpp): the decrementer, the Heathrow line, the sound DMA.
++			// An exception moves the PC: the exit just taken must not be linked to it.
++			const uint32 before = regs->pc;
++#if PPC_DIAGNOSTICS
++			jit_polls++;
++			if (jit_pchist_on)
++				jit_pchist_sample(regs->pc, regs->gpr[24]);
++			if (xl.on && (jit_polls % 1000) == 0)
++				xl_report("poll");
++#endif
++			cpu->nk2_check_decrementer();
++			if (regs->pc != before) {
++				site = NULL;
++#if PPC_DIAGNOSTICS
++				jit_poll_exc++;
++#endif
++			}
++		}
+ 		if (sw.irq && ++test_count[0] >= sw.irq) {
+ 			// As a port's tick does: its flag, then the trigger
+ 			test_count[0] = 0;

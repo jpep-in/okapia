@@ -186,10 +186,21 @@ PPCEXTRA ?=
 # and started by the card's `jitppc`; experimental, so off by default. A change
 # of value needs a clean OUT, as PPCEXTRA's.
 ifeq ($(OKAPIA_JIT_PPC),1)
-PPCFLAGS += -DPPC_ENABLE_JIT_ARM64=1
+# 2^18 translations: Mac OS 9's NanoKernel 2 route makes about 118 K on the way
+# to the Finder. The Pi keeps the default, 2^16: its 16 MB arena is shared with
+# the 68k translator, which claims it first.
+PPCFLAGS += -DPPC_ENABLE_JIT_ARM64=1 -DPPC_JIT_BLOCK_BITS=18
 # The boot menu's second JIT box, offered rather than grey
 CXXFLAGS += -DOKAPIA_TRANSLATOR_PPC=1
 PPC_JIT_SRCS = $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+endif
+# OKAPIA_DIAGNOSTICS=1: the NanoKernel 2 route's diagnostics, read from
+# OKAPIA_DIAG_* variables at run time (docs/contributing/testing-and-debugging.md):
+# Okapia's side (okapia_diagnostics.h) and kpx's (patches/macemu/0049 to 0053,
+# diagnostics.h). Off, they are not compiled. A change of value needs a clean OUT.
+ifeq ($(OKAPIA_DIAGNOSTICS),1)
+CXXFLAGS += -DOKAPIA_DIAGNOSTICS=1
+PPCFLAGS += -DOKAPIA_DIAGNOSTICS=1 -DPPC_DIAGNOSTICS=1
 endif
 PPC_CORE  = $(filter-out $(SS)/bincue.cpp,$(wildcard $(SS)/*.cpp))
 PPC_CPU   = $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \

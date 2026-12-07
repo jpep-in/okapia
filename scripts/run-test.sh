@@ -165,6 +165,29 @@ else
     printf 'volume    : not named in the log, falling back to the first *.image\n'
 fi
 
+# The volume's session bits: VOL_KIND (hfs or hfsplus) and VOL_FLAG in hex,
+# HFS's drAtrb or the HFS+ header's attributes. The HFS+ header is found as
+# hfs_volume_okapia.cpp's PlusVolumeHeader() finds it: behind the wrapper at
+# drAlBlSt x 512 + drEmbedExtent.startBlock x drAlBlkSiz, or at 1024 when bare.
+read_hex() { { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null || true; } | xxd -p; }
+volume_flag() {
+    local sig base
+    VOL_KIND="hfs"
+    VOL_FLAG="$(read_hex "$1" 1034 2)"
+    sig="$(read_hex "$1" 1024 2)"
+    base=""
+    if [ "$sig" = "4244" ] && [ "$(read_hex "$1" $((1024 + 0x7C)) 2)" = "482b" ]; then
+        base=$(( 16#$(read_hex "$1" $((1024 + 0x1C)) 2) * 512
+               + 16#$(read_hex "$1" $((1024 + 0x7E)) 2) * 16#$(read_hex "$1" $((1024 + 0x14)) 4) ))
+    elif [ "$sig" = "482b" ]; then
+        base=0
+    fi
+    if [ -n "$base" ] && [ "$(read_hex "$1" $((base + 1024)) 2)" = "482b" ]; then
+        VOL_KIND="hfsplus"
+        VOL_FLAG="$(read_hex "$1" $((base + 1024 + 4)) 4)"
+    fi
+}
+
 # What a full fsck_hfs finds, one line per kind of finding, the numbers in
 # brackets dropped. Not -q: that only reads the MDB's clean flag ("QUICKCHECK
 # ONLY") and passes a structure it never looked at. A full check finds things
@@ -248,7 +271,10 @@ inspect_card() {
     # Bit 11 (0800) means the opposite and is what Mac OS 7.6 and later set on
     # the boot volume while it is mounted, leaving bit 8 alone (TN1150's
     # kHFSBootVolumeInconsistentBit): 0900 is a volume in use, not a clean one.
-    VOL_FLAG="$( { dd if="$GUEST_IMAGE" bs=1 skip=1034 count=2 2>/dev/null || true; } | xxd -p)"
+    # An HFS+ volume keeps the same two bits in its own header, behind the HFS
+    # wrapper Mac OS never mounts: that wrapper's drAtrb (8200, locked) says
+    # nothing about the session.
+    volume_flag "$GUEST_IMAGE"
     VOL_INUSE="yes"
     if [ -n "$VOL_FLAG" ] && (( (16#$VOL_FLAG & 0x0100) != 0 && (16#$VOL_FLAG & 0x0800) == 0 )); then
         VOL_INUSE="no"
@@ -280,7 +306,7 @@ inspect_card() {
 # the verdict comes after the recovery below.
 inspect_card || exit 1
 KILL_INUSE="$VOL_INUSE"
-printf '\nafter kill: flag %s (%s), fsck says %s\n' "$VOL_FLAG" \
+printf '\nafter kill: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
     "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11, as expected' ;; *) echo 'in use, as expected' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
@@ -312,7 +338,14 @@ kill -9 $RPID 2>/dev/null || true
 wait $RPID 2>/dev/null || true
 
 RESULT=0
-if grep -q "repaired and marked clean" "$RECOVER_LOG" 2>/dev/null; then
+PLUS_LEFT="no"
+if grep -q "an HFS+ volume, not repaired here" "$RECOVER_LOG" 2>/dev/null; then
+    # By design (HfsRepair, hfs_volume_okapia.cpp): libhfs's scavenge knows HFS
+    # only, so an HFS+ volume reaches Mac OS still marked in use and Mac OS
+    # checks it at mount, as after a pulled plug on a real Mac.
+    echo "recovery  : an HFS+ volume, not scavenged by design: Mac OS checks it at mount"
+    PLUS_LEFT="yes"
+elif grep -q "repaired and marked clean" "$RECOVER_LOG" 2>/dev/null; then
     echo "recovery  : the volume was scavenged and remounted clean"
 elif grep -q "repaired, still marked inconsistent" "$RECOVER_LOG" 2>/dev/null; then
     echo "recovery  : the volume was scavenged; bit 11 is left for Mac OS's own check at mount"
@@ -331,14 +364,14 @@ rm -f "$RECOVER_LOG"
 # This is the property that matters. A hard kill may leave the volume marked in
 # use; what it must never leave is structural damage that survives the repair.
 inspect_card || exit 1
-printf 'after repair: flag %s (%s), fsck says %s\n' "$VOL_FLAG" \
+printf 'after repair: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
     "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11' ;; *) echo 'in use' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 if [ "$VOL_FSCK" = "bad" ]; then
     echo "VERDICT   : FAILED — the volume is still damaged after repair" >&2
     RESULT=1
-elif [ "$VOL_INUSE" = "yes" ]; then
+elif [ "$VOL_INUSE" = "yes" ] && [ "$PLUS_LEFT" != "yes" ]; then
     # Bit 8 still clear: the repair saw a volume in use and did not scavenge it.
     echo "VERDICT   : FAILED — the volume is still marked in use after the repair" >&2
     RESULT=1
@@ -359,7 +392,12 @@ elif [ "$BOOTED" = "no" ]; then
 elif [ "$RESULT" -eq 0 ]; then
     NOTE=""; [ "$BOOTED" = "untimed" ] && NOTE=" (boot not timed: no idle patch)"
     [ "$VOL_FSCK" = "minor" ] && NOTE="${NOTE} (minor findings only: stale MDB counts, which the scavenge does not recount, or what Mac OS leaves itself)"
-    if [ "$VOL_INUSE" = "bit11" ]; then
+    if [ "$PLUS_LEFT" = "yes" ]; then
+        # The structure is what is judged: fsck_hfs reads the HFS+ volume
+        # through its wrapper and found nothing new.
+        echo "VERDICT   : OK — HFS+, no structural damage; left marked in use for Mac OS's own"
+        echo "            check at mount${NOTE}"
+    elif [ "$VOL_INUSE" = "bit11" ]; then
         # Bit 8 set and bit 11 set: scavenged (patches/hfsutils/0001), bit 11
         # left as it was, so Mac OS 7.6 and later check the volume at mount
         # as well (docs/topics/storage.md).

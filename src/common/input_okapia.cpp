@@ -28,6 +28,7 @@
 #include <string.h>
 #include "okapia_circle.h"
 #include "guest_clock.h"
+#include "okapia_diagnostics.h"
 #include "okapia_card.h"
 #include <circle/usb/usbkeyboard.h>
 #include <circle/input/mouse.h>
@@ -467,8 +468,8 @@ static int Advance (int nDelta, int *pCarry, unsigned nElapsedUsec, int nTrackin
 #endif
 
 #ifdef SHEEPSHAVER
-// PROBE: the pointer put at X,Y on the Mac's screen (the desktop host's --mac-at), to aim a scripted click
-void InputProbeMouseAt (int nX, int nY)
+// The pointer put at X,Y on the Mac's screen (the desktop host's --mac-at), to aim a scripted click
+void InputMouseAt (int nX, int nY)
 {
     s_nMouseX = nX;
     s_nMouseY = nY;
@@ -478,16 +479,37 @@ void InputProbeMouseAt (int nX, int nY)
 }
 #ifdef OKAPIA_HOSTED
 // The engine's partial link keeps only OkapiaRunPowerPC global: the host reaches this through a pointer
-extern void (*g_pProbeMouseAt) (int, int);
-static struct TProbeMouseAtHook { TProbeMouseAtHook () { g_pProbeMouseAt = InputProbeMouseAt; } } s_ProbeMouseAtHook;
+extern void (*g_pMouseAt) (int, int);
+static struct TMouseAtHook { TMouseAtHook () { g_pMouseAt = InputMouseAt; } } s_MouseAtHook;
 #endif
+#endif
+
+#if OKAPIA_DIAGNOSTICS && defined (SHEEPSHAVER)
+// OKAPIA_DIAG_INPUTLOG: the mouse reports, the drains and the moves posted to adb.cpp
+static bool InputLogWanted (void)
+{
+    static int s_nOn = -1;
+    if (s_nOn < 0)
+    {
+        s_nOn = getenv ("OKAPIA_DIAG_INPUTLOG") != 0;
+    }
+    return s_nOn != 0;
+}
 #endif
 
 static void MouseStatusHandler (unsigned nButtons, int nDeltaX,
                                 int nDeltaY, int nWheelMove)
 {
-#ifdef SHEEPSHAVER
-    if (getenv ("PROBE_INPUTLOG")) { static unsigned n; if (n++ < 10 || !(n % 50)) fprintf (stderr, "PROBE INPUT mouse handler %u %d,%d -> %d,%d\n", nButtons, nDeltaX, nDeltaY, s_nMouseX, s_nMouseY); }
+#if OKAPIA_DIAGNOSTICS && defined (SHEEPSHAVER)
+    if (InputLogWanted ())
+    {
+        static unsigned s_nLogged;
+        if (s_nLogged++ < 10 || (s_nLogged % 50) == 0)
+        {
+            fprintf (stderr, "DIAG INPUT mouse handler %u %d,%d -> %d,%d\n",
+                     nButtons, nDeltaX, nDeltaY, s_nMouseX, s_nMouseY);
+        }
+    }
 #endif
 
     (void) nWheelMove;
@@ -792,8 +814,12 @@ void TellMacTheMouseResolution (void)
 void InputDrain (void)
 {
     s_nDrains++;
-#ifdef SHEEPSHAVER
-    if (getenv ("PROBE_INPUTLOG") && (s_nDrains % 20000) == 1) fprintf (stderr, "PROBE INPUT drain %u (%p) queue r%u w%u posted %d\n", s_nDrains, (void *) &s_nDrains, s_nQueueRead, s_nQueueWrite, s_bPostedMove);
+#if OKAPIA_DIAGNOSTICS && defined (SHEEPSHAVER)
+    if (InputLogWanted () && (s_nDrains % 20000) == 1)
+    {
+        fprintf (stderr, "DIAG INPUT drain %u queue r%u w%u posted %d\n",
+                 s_nDrains, s_nQueueRead, s_nQueueWrite, s_bPostedMove);
+    }
 #endif
     ReadMouseSettings ();
 
@@ -821,7 +847,12 @@ void InputDrain (void)
     {
         ADBMouseMoved (s_nPostedX, s_nPostedY);
         s_nMotionDrains++;
-        if (getenv ("PROBE_INPUTLOG") && s_nMotionDrains < 20) fprintf (stderr, "PROBE INPUT move %d,%d (drain %u)\n", s_nPostedX, s_nPostedY, s_nDrains);
+#if OKAPIA_DIAGNOSTICS
+        if (InputLogWanted () && s_nMotionDrains < 20)
+        {
+            fprintf (stderr, "DIAG INPUT move %d,%d (drain %u)\n", s_nPostedX, s_nPostedY, s_nDrains);
+        }
+#endif
     }
 #else
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);

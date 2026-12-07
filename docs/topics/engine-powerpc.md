@@ -16,8 +16,9 @@
   and the retail Mac OS 8.5 CD (691-2157-A) from its 1.1.2, reached the Finder that way (2026-12-03). A System
   installed elsewhere has no such file (the retail 8.1 volume staged here has none) and needs `romppc`.
   A PRAM whose Memory Manager byte (`$8A`, 0x25 in a new one) is 0 stops the 8.5 CD on 1.1.2 at once, Ticks never
-  counting; 8.6 on 1.4 and 9.x do not mind. The probe's `PROBE_XPRAM_NOVIDEO` cleared it with the display mode
-  until 2026-12-03 (`xpram_okapia.cpp`), and a card it ran on keeps the 0 until the byte is set back.
+  counting; 8.6 on 1.4 and 9.x do not mind. The research route's XPRAM reset cleared it with the display mode
+  until 2026-12-03 (`xpram_okapia.cpp`), and a card it ran on keeps the 0 until the byte is set back. That reset now
+  runs on the NanoKernel 2 route only, and leaves the byte alone.
   HFS+ volumes, the 8.5 installer's default, are read too, bare or behind their HFS wrapper
   ([Storage](storage.md#hfs-volumes)).
 
@@ -291,16 +292,16 @@ setting from `SPVolCtl` — see [Input](input.md).
   real Mac shipped: a System and the file in its own System Folder.
 - **The identity chooses the sound driver.** The Sound Manager opens the `sdev` component of the machine it is told
   it runs on, not the first one registered. Upstream renames the System's `sing` to `awgc` because its 9500 identity
-  expects AWACS on Grand Central; under the iMac identity (`PROBE_IMAC`, a New World "Mac OS ROM" with its boxFlag
+  expects AWACS on Grand Central; under the iMac identity (`newworld_is_imac()`, a New World "Mac OS ROM" with its boxFlag
   `0x190` kept) 8.5 registers that `awgc` and never opens it, but opens `awac`, the Heathrow AWACS singer. Patch
-  0034 then sends `awac`'s code to SheepShaver's dispatch too, and 8.5 on ROM 1.1.2 has sound (2026-12-03). Two
-  traps on the way: the NanoKernel 2 route's `PROBE_RSRC_OFF` list (it undoes `thng`/`sift -16497`, upstream's sound
+  0052 then sends `awac`'s code to SheepShaver's dispatch too, and 8.5 on ROM 1.1.2 has sound (2026-12-03). Two
+  traps on the way: the NanoKernel 2 route's list of unpatched resources (`nk2_unpatched_rsrc`, patch 0052; it undoes `thng`/`sift -16497`, upstream's sound
   patch) silenced 8.5 until it was limited to that route; and the same identity is what makes the 8.5 installer put a
   "Mac OS ROM" on the disk, which the 9500 identity never does.
 - **One identity per ROM kind, not one for all.** Upstream tells every ROM it accepts that it is a Power Macintosh
   9500 (UniversalInfo and boxFlag `0x3d`, device tree "Power Macintosh"). Okapia keeps that for the Power Macintosh
   ROM file only; a New World "Mac OS ROM" on SheepShaver's route (NanoKernel 1, 8.5 to 9.0.4) gets the iMac it was
-  made for by default (`probe_imac()` in `main_okapia.cpp`; `PROBE_IMAC=0` or `1` forces it), and the NanoKernel 2
+  made for (`newworld_is_imac()` in `main_okapia.cpp`), and the NanoKernel 2
   route keeps its own. Before it was the default, an 8.6 install from a CD under the 9500 identity left no "Mac OS
   ROM" on the disk, which then started on the 9500's ROM file (2026-12-03). 8.5 on 1.1.2 and 8.6 on its CD's file
   reach the Finder under it (4 s and 8 s, desktop host).
@@ -344,7 +345,7 @@ setting from `SPVolCtl` — see [Input](input.md).
   waits for ever for the SCC SheepShaver does not have (`tst.b $3a6(a2); bne.s`, the Mac frozen, the processor
   either in that loop or idle). `0046` sends every `'ltlk'` through the patterns, which pick the code; `'ltlk'` 10 and
   11 match none. Found with the zero-divide trap and the stall sampler
-  ([Testing](../contributing/testing-and-debugging.md#the-powerpc-stall-sampler-and-zero-divide-trap), 2026-12-03).
+  ([Testing](../contributing/testing-and-debugging.md#the-powerpc-diagnostics-stall-sampler-zero-divide-trap-and-the-nanokernel-2-route), 2026-12-03).
 - **`ExitAll()` hangs after `exit_emul_ppc()`** — see [Startup and shutdown](startup-and-shutdown.md).
 - **A symbol the PowerPC half references cannot be defined in the shared half** — see
   [Architecture](../project/architecture.md#what-exists-once-and-what-exists-twice).
@@ -375,28 +376,38 @@ setting from `SPVolCtl` — see [Input](input.md).
   paths while a flag is pending, as Basilisk II's 68k core does when the mask falls (`MakeFromSR`): 61 Ticks a second.
   Measure Ticks with the `perfreport true` preference, never with a stopwatch on a loaded host.
 - **The NanoKernel 2 route's sound DMA moved at the VBL only** (9.0 to 9.2.2 on their own ROM, emulated Burgundy and
-  DBDMA in `probe_of.cpp`, research patch 0034). `probe_snd_poll()` let one call in 64 through, a filter written for a
+  DBDMA in `burgundy.cpp`, patch 0051). Its poll let one call in 64 through, a filter written for a
   call per instruction; it is called from the interrupt check, about 1 kHz, so the DMA ran in bursts of 12 to 17 ms.
   9.0's ring is 24 ms in two halves: a burst passed both half-ring interrupts, they coalesced, and the DMA met an
   unflipped STOP — 9.0 sounded chopped, 9.1 and 9.2.2 lost 22 ms every other buffer of a synchronous sound. The
   filter is gone (2026-12-05: tones whole on 9.0, 9.1, 9.2.2). Two older measures stay because they still measure:
   `snd_prime`'s 90 ms lead (CoreAudio holes per 75 s session: 45 with none, 1–2 at 30 ms, 0 at 90) and
-  `PROBE_SND_IRQACK`, the DMA interrupt held until the driver's clear (without it sounds are cut). SheepShaver's own
-  route (8.x, any ROM file) plays through its sound component, not this chip, and needs neither. `PROBE_SND_TRACE=<n>`
-  prints the DMA's timeline. 9.0's ROM loads its PIH level table through `r5`, not `r25`: a Heathrow graft that
+  the DMA interrupt held until the driver's clear (without it sounds are cut). SheepShaver's own
+  route (8.x, any ROM file) plays through its sound component, not this chip, and needs neither. `OKAPIA_DIAG_SND_TRACE=<n>`
+  prints the DMA's timeline (a diagnostics build). 9.0's ROM loads its PIH level table through `r5`, not `r25`: a Heathrow graft that
   matched only `r25` booted 9.0 to the Finder with no sound after the chime.
 - **kpx never raised FP-unavailable, and NanoKernel 2 switches the FPU lazily.** At a task switch the kernel saves the
   outgoing task's FPRs only if its MSR[FP] is set, clears the bit, and restores the incoming task's FPRs in its 0x800
   handler, at that task's first FPU instruction. Without the exception a task computed with another task's FPRs:
   OkapiaBench's `fp_matrix`, `fp_whet`, `fp_fft` and `app_raytrace` gave a different check from run to run on 9.0 to
-  9.2.2, interpreted or translated, and stable ones on 8.x (SheepShaver's route has no such kernel). Research patch
-  0034 raises it (2026-12-06): the interpreter runs a decoded block that holds an FPU instruction by single steps
+  9.2.2, interpreted or translated, and stable ones on 8.x (SheepShaver's route has no such kernel). Patch
+  0049 raises it (2026-12-06): the interpreter runs a decoded block that holds an FPU instruction by single steps
   while MSR[FP] is clear; the translator ends a block before its first FPU instruction, so that one opens a block and
   is tested at its entry. Two wrong forms cost dearly: testing a whole translated block slowed everything tenfold
   (its FPU code past a branch never ran, so MSR[FP] never came on), and a split before every FPU instruction rather
   than the first made the FPU tests three times slower. Apple's Trampoline uses the FPU without setting MSR[FP]: Open
-  Firmware starts a client with it set, and the probe's fake one must too. `make -C tests/host check-ppc` holds the
+  Firmware starts a client with it set, and the synthetic one (`open_firmware.cpp`, patch 0050) does too. `make -C tests/host check-ppc` holds the
   exception to each build (`testppc --fp-unavailable`).
+- **The translator's table is a build constant.** `PPC_JIT_BLOCK_BITS` sizes it: 2^16 translations by default, which
+  the Pi keeps because its 16 MB code arena is shared with the 68k translator, and 2^18 on the desktop
+  (`src/hosts/desktop/Makefile`), because the NanoKernel 2 route makes about 118,000 on the way to the Finder. The code
+  arena grows with the table (`PPC_JIT_CODE_SIZE`, patch 0053).
+- **A ROM patch site not found stops SheepShaver's route, not the NanoKernel 2 route.** `PatchROM` tries every site;
+  one it misses writes to `ROM_PATCH_SCRATCH` and is logged (`ROM patch site missed at rom_patches.cpp:<line>`). On
+  NanoKernel 1 (8.x, any ROM file) a single miss then fails the start, as upstream's early returns did. The
+  NanoKernel 2 route expects some: 13 on 9.0, 14 on 9.1, 15 on 9.2.2 (2026-12-06), sites of code the ROM 6.x/7.x/8.x
+  file no longer has. The whole-image search that finds a moved site stays on every route: the 8.5 CD's ROM 1.1.2
+  needs it for two (patch 0052).
 
 ## Development notes
 

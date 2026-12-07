@@ -45,7 +45,7 @@ measurements are part of the build.
 | `check_install` | release JSON, SHA-256, archive checks and installation across releases into temporary folders; a real removable-card test remains separate |
 | `check_fpu_core` | `fpu_softfloat.cpp` itself, built for the host with the few symbols of the 68k core it reaches: a million random FPU instructions (every operation and operand format, packed decimal, `FMOVECR`, every FPCR mode and precision, zeros, infinities, NaNs, denormals, unnormals), the FPU state hashed after each and the hash pinned; each instruction under a five-second watchdog; the `FSIN` of an unnormal that once never returned |
 | `check_fpu` | the 68K softfloat under `fpu_softfloat.cpp`: sixteen answers computed independently (FPCR precision, directed rounding to integers, ties, overflow, exponents a double cannot hold), the fast paths against softfloat over six million operations, and the digest of 60,000 operations that the traced kernel must reproduce on the board. `./check_fpu digest` prints it, to pin a deliberate change |
-| `check-ppc` | the PowerPC core alone (`testppc`, `patches/macemu/0017`), built here outside the submodule with the decode cache and without: every vector of `SheepShaver/jit-test/vectors/` must agree between the two builds, with the known answers of `extra.txt` (from the architecture and the memory model) and the code changes of `selfmod.txt`; the digests of 2,000 blocks of random integer and of FP instructions pinned; two threads racing on one `spcflags` word must lose nothing; on the NanoKernel 2 route (`0034`, its port side stubbed in `probe_stubs.cpp`), an FPU instruction met with MSR[FP] clear must raise FP-unavailable mid-block in each build (`--fp-unavailable`) |
+| `check-ppc` | the PowerPC core alone (`testppc`, `patches/macemu/0017`), built here outside the submodule with the decode cache and without: every vector of `SheepShaver/jit-test/vectors/` must agree between the two builds, with the known answers of `extra.txt` (from the architecture and the memory model) and the code changes of `selfmod.txt`; the digests of 2,000 blocks of random integer and of FP instructions pinned; two threads racing on one `spcflags` word must lose nothing; on the NanoKernel 2 route (`0049`, its port side stubbed in `nk2_stubs.cpp`), an FPU instruction met with MSR[FP] clear must raise FP-unavailable mid-block in each build (`--fp-unavailable`) |
 
 The firmware's screens are pure (handed values, answering values; everything knowing about files or frame buffers
 stays behind `okapia_host.h` in each host), which is what makes them measurable here. A fixed reproducible bug comes with a test,
@@ -200,11 +200,12 @@ next visit of the seam), at Shut Down and when the engine stops; a run ended by 
 nothing. Level 2 is a build: `make -C src/hosts/desktop PPCEXTRA=-DPPC_FLIGHT_RECORDER=2` into a clean `OUT`. In
 `testppc`, `TESTPPC_FLIGHT=PATH` does the same for one vector.
 
-### The PowerPC stall sampler and zero-divide trap
+### The PowerPC diagnostics: stall sampler, zero-divide trap and the NanoKernel 2 route
 
 For a Macintosh that hangs or quits with no illegal instruction to show for it, the desktop PowerPC engine has two
-probes in its seam (`src/common/sheepshaver/cpu_ticks_okapia.cpp`, hosted only, reading the CPU through the
-probe's `ppc_probe_regs()`):
+diagnostics in its seam (`src/common/sheepshaver/cpu_ticks_okapia.cpp`, reading the CPU through
+`ppc_sample_regs()`). They are compiled only into a diagnostics build, `make -C src/hosts/desktop OKAPIA_DIAGNOSTICS=1`
+into a clean `OUT`, with the NanoKernel 2 route's others (below):
 
 - **`kill -USR1 <pid>`** (the log says the pid: `STALL sampler ready`) dumps the registers once — PowerPC, back
   chain, and the 68k state when the ROM's emulator runs (68k PC in r24, D0–D7 in r8–r15, A0–A6 in r16–r22, A7 in
@@ -212,10 +213,26 @@ probe's `ppc_probe_regs()`):
   frequent 68k ones with their registers, code and stack. A loop shows as two or three PCs; a processor idle in the
   NanoKernel's doze loop (`MSR[POW]`) as two RAM addresses near `0x202c00` on the NK2 route. The user can drive the
   Mac by hand meanwhile, which scripted mouse moves on this engine cannot.
-- **`PROBE_DIV0=1`** puts a 68k stub in front of vector 5 (and again whenever the System replaces it) that records
-  the exception frame and chains to the handler it found: `PROBE DIV0 #n` gives the faulting instruction's address,
+- **`OKAPIA_DIAG_DIV0=1`** puts a 68k stub in front of vector 5 (and again whenever the System replaces it) that records
+  the exception frame and chains to the handler it found: `DIAG DIV0 #n` gives the faulting instruction's address,
   `CurApName` and the code around it, while Mac OS goes on to its own "error of type 4".
-- **`PROBE_TIMEDBRA=n`** holds `TimeDBRA` and its three siblings at `n`, for code that times DBRAs against them.
+
+The same build reads, each once at start:
+
+| Variable | What it does |
+|---|---|
+| `OKAPIA_DIAG_TRAPS` | Process Manager, event and Apple Event traps as the 68k emulator dispatches them, with the host time |
+| `OKAPIA_DIAG_APNAMES`, `OKAPIA_DIAG_WATCH_APNAME` | Each change of `CurApName` ($910), seen from the seam; every store to it, exact (patch 0053) |
+| `OKAPIA_DIAG_PULSE` | A line per host second: guest time, Ticks, the current application, seams run, the event queue's length |
+| `OKAPIA_DIAG_INPUTLOG` | Every key and button event on its way to ADB |
+| `OKAPIA_DIAG_CLOCK=N/D` | Guest time at N/D of the host's for the whole run, the 60 Hz tick included |
+| `OKAPIA_DIAG_SPEED` | Each second, guest MIPS, Ticks per second and Burgundy's frames out; each sound run, its rate and underruns |
+| `OKAPIA_DIAG_SND_TRACE=n`, `OKAPIA_DIAG_SND_WAV=PATH` | n lines of Burgundy's output channel and interrupt after the first loud frame; what its DMA played, as a WAV |
+| `OKAPIA_DIAG_FREEZE_DUMP=PREFIX` | The first time Heathrow raises an interrupt the dispatcher has not yet seen: the ROM and RAM in `PREFIX.rom`, `.ram` |
+| `OKAPIA_DIAG_TRACEPC=a,b[:max]` (`_ARM`, `_MINTICKS`, `_MEM`) | Those block starts logged with r3, lr, Ticks and the back chain (patch 0049) |
+| `OKAPIA_DIAG_WD_DUMP=PREFIX` | When the Trampoline stage's 90 s watchdog fires: the hottest back chains, the ROM and RAM in `PREFIX-rom.bin`, `-ram.bin` |
+| `OKAPIA_DIAG_TRAMP_STOP` | Dump the Trampoline's products at its hand-off and stop there |
+| `OKAPIA_DIAG_JIT_XLATE`, `OKAPIA_DIAG_JIT_PCHIST`, `OKAPIA_DIAG_JIT_COLDHIST` | The PowerPC translator: its translations; the hottest guest and 68k PCs every five seconds; cold accesses by megabyte (patch 0053) |
 
 ### GDB and hardware debugging
 

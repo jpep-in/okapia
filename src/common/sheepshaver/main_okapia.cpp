@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "okapia_rom.h"
 #include "sysdeps.h"
 
 #include <stdio.h>
@@ -67,8 +68,8 @@ uint32 DRCacheAddr;
 // A 7400 with AltiVec, which is what main_unix.cpp assumes when it cannot ask
 // the host, and what the ROM is happiest being told.
 // The clock it is said to run at is a label (Gestalt, Apple System Profiler):
-// the Mac's clocks follow TimebaseSpeed. 1 GHz, as the NanoKernel 2 probe's
-// cpu node says (probe_of.cpp).
+// the Mac's clocks follow TimebaseSpeed. 1 GHz, as the NanoKernel 2 route's
+// cpu node says (open_firmware.cpp).
 uint32 PVR = 0x000c0000;
 int64  CPUClockSpeed = 1000000000;
 int64  BusClockSpeed = 100000000;
@@ -84,30 +85,28 @@ uintptr VMBaseDiff;
 // 1.6 GB apart and covering that with one offset would mean reserving 1.6 GB to
 // use 20 KB of it. vm.hpp routes accesses here instead; see the same patch.
 uint8 gZeroPage[0x3000];
-// PROBE (NanoKernel 2 loader): one bank for [0x68fb0000, 0x69400000), the v1 Kernel Data included (0x68ffe000).
+// NanoKernel 2: one bank for [0x68fb0000, 0x69400000), the v1 Kernel Data included (0x68ffe000).
 // The kernel's reserved area ends at HTABORG 0x69000000 + the HTAB, which NanoKernel 2 sizes from PhysicalMemorySize:
 // 2 MB up to 256 MB, 4 MB above (Mac RAM 256 MB + the area): [0x68fb2000, 0x69400000) for 256 MB under 2.27.
 uint8 gKernelBank[0x450000];
-uint32 probe_nk2, probe_nk2_ram, probe_nk2_rambase, probe_nk2_rombase;
+uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
 // The machine Mac OS is told it runs on. Upstream tells every ROM it is a Power Macintosh 9500. A New World "Mac OS
 // ROM" file on SheepShaver's route (NanoKernel 1: 8.5 to 9.0.4) is told what it was made for, an iMac (Gestalt 406,
 // device tree iMac,1): an installer then lays the ROM file down, and the Sound Manager opens the iMac's singer. The
-// Power Macintosh ROM file keeps the 9500; the NanoKernel 2 route has its own. PROBE_IMAC=0 or 1 forces the answer.
-bool probe_imac (void)
+// Power Macintosh ROM file keeps the 9500; the NanoKernel 2 route has its own.
+bool newworld_is_imac (void)
 {
-    if (const char *p = getenv ("PROBE_IMAC")) return atoi (p) != 0;
-    return ROMType == ROMTYPE_NEWWORLD && probe_nk2 == 0;
+    return ROMType == ROMTYPE_NEWWORLD && nk2_version == 0;
 }
-uint32 probe_irp_phys = 0x68ffe000;
-// PROBE: the physical page behind the InfoRecord page 0x5fffe000. NK 2.2x from some version on keeps it in the IRP
+// NanoKernel 2: the physical page behind the InfoRecord page 0x5fffe000. NK 2.2x from some version on keeps it in the IRP
 // (KDP - 10 pages) and says so in EWA.PA_IRP (KDP - 0x20: 0x68ff4000 under 2.27); 2.21 leaves that word 0 and keeps the
 // InfoRecord in the KDP page. Read at each use: the kernel writes it during its init.
-uint32 probe_irp_page (void)
+uint32 nk2_inforecord_page (void)
 {
     const uint8 *q = &gKernelBank[0x68ffdfe0 - 0x68fb0000];
     const uint32 irp = (uint32) q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3];
     return irp - 0x68fb0000 < sizeof gKernelBank && (irp & 0xfff) == 0 ? irp : 0x68ffe000;
-}	// PROBE: physical page behind the InfoRecord page 0x5fffe000: KDP under NK 2.21, the IRP (KDP - 10 pages) from 2.27
+}
 
 // And everything outside the block: the Macintosh's device space, which nothing
 // here emulates, and the strays that a host with signals absorbs through
@@ -305,67 +304,29 @@ bool MacROMLoad (const char *pFileName)
     CLogger::Get ()->Write (FROM, LogNotice, "ROM: %s, %u bytes read, decoded to 4 MB",
                             pFileName, (unsigned) nRead);
 
-    // PROBE (cold start): PROBE_KRNL=<file> lays a System 'krnl' 0 resource (NanoKernel 2.x) over the ROM's kernel at
-    // KernelCodeOffset, so an Old World ROM starts NanoKernel 2 through its builtin init with the ROM's own ConfigInfo.
-    if (const char *pKrnl = getenv ("PROBE_KRNL"))
-    {
-        const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
-        FILE *pFile = fopen (pKrnl, "rb");
-        if (!pFile) { fprintf (stderr, "PROBE KRNL: cannot open %s\n", pKrnl); return false; }
-        const size_t nSize = fread (ROMBaseHost + nKernel, 1, 0x400000 - nKernel, pFile);
-        fclose (pFile);
-        fprintf (stderr, "PROBE KRNL: %s, %u bytes over the ROM kernel at ROM+0x%x (ROM's KernelCodeSize %x)\n", pKrnl,
-                 (unsigned) nSize, nKernel, ntohl (*(uint32 *) (ROMBaseHost + 0x30d050)));
-    }
-
-    // PROBE: a NanoKernel 2 (a branch at KernelCodeOffset, version 2.xx after it) gets the Trampoline-like entry,
+    // A NanoKernel 2 (a branch at KernelCodeOffset, version 2.xx after it) gets the Trampoline-like entry,
     // which needs Mac OS RAM at logical = physical 0 before anything writes low memory (InitAll does).
     {
-        const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
-        const uint32 nBranch = ntohl (*(uint32 *) (ROMBaseHost + nKernel));
-        const uint32 nVersion = ntohs (*(uint16 *) (ROMBaseHost + nKernel + 4));
-        if ((nBranch >> 26) == 18 && (nVersion >> 8) == 2)
+        unsigned long nKernel = 0;
+        const unsigned nVersion = RomNanoKernel2 (ROMBaseHost, ROM_SIZE, &nKernel);
+        if (nVersion != 0)
         {
-            fprintf (stderr, "PROBE NanoKernel %x.%02x at ROM+0x%x: Trampoline-like entry, RAM %u MB at logical 0\n",
-                     nVersion >> 8, nVersion & 0xff, nKernel, (unsigned) (RAMSize >> 20));
+            fprintf (stderr, "NK2 NanoKernel %x.%02x at ROM+0x%x: Trampoline-like entry, RAM %u MB at logical 0\n",
+                     nVersion >> 8, nVersion & 0xff, (unsigned) nKernel, (unsigned) (RAMSize >> 20));
             // Mac RAM is Bank0 at logical = physical 0 and must stay below the port's block (guest 0x10000000), and
             // the kernel's area (HTAB 4 MB at most) must fit gKernelBank: up to 256 MB, what the boot menu offers.
             if (RAMSize > 0x10000000)
             {
-                fprintf (stderr, "PROBE the NanoKernel 2 route takes 256 MB of Mac RAM at most (ramsize %u MB)\n",
+                fprintf (stderr, "NK2 route: 256 MB of Mac RAM at most (ramsize %u MB)\n",
                          (unsigned) (RAMSize >> 20));
                 return false;
             }
-            probe_nk2 = nVersion;
-            probe_nk2_rambase = RAMBase;
-            probe_nk2_rombase = ROMBase;
-            probe_nk2_ram = RAMSize;
+            nk2_version = nVersion;
+            nk2_ram_base = RAMBase;
+            nk2_rom_base = ROMBase;
+            nk2_ram_size = RAMSize;
             RAMBase = 0;    // the Mac sees its RAM at logical 0 (RAMBaseHost unchanged)
             memset (RAMBaseHost, 0, 0x3000);
-            // PROBE+JIT (measurement): ROM 6.1's Start Manager waits the full startup-disk timeout
-            // (_GetTimeOut, 25 s when PRAM gives none) on every boot of this route, for a default
-            // device that never answers: the PRAM it asks through _InternalWait is not SheepShaver's
-            // XPRAM here. PROBE_NO_POLLWAIT skips both waits: WaitForPollDrive (68k ROM+0x38E0) as
-            // PRAM's "dynamic wait disabled" bit would (bne.w -> bra.w), and the search loop's.
-            if (getenv ("PROBE_NO_POLLWAIT"))
-            {
-                uint8 *p = ROMBaseHost + 0x38ee;
-                if (p[0] == 0x66 && p[1] == 0x00 && p[2] == 0x00 && p[3] == 0x60)
-                {
-                    p[0] = 0x60;
-                    fprintf (stderr, "PROBE NO_POLLWAIT: WaitForPollDrive returns at once (ROM+0x38ee bne.w -> bra.w)\n");
-                }
-                else
-                    fprintf (stderr, "PROBE NO_POLLWAIT: ROM+0x38ee is %02x%02x %02x%02x, not patched\n", p[0], p[1], p[2], p[3]);
-                // The startup search's own wait for the default device (ROM+0x3660): the same timeout, then
-                // any device (d7 = 1). Taken at once: bne.s -> bra.s.
-                uint8 *q = ROMBaseHost + 0x3662;
-                if (q[0] == 0x66 && q[1] == 0x24 && q[-2] == 0x2e && q[-1] == 0x07)
-                {
-                    q[0] = 0x60;
-                    fprintf (stderr, "PROBE NO_POLLWAIT: the startup search takes any device at once (ROM+0x3662 bne.s -> bra.s)\n");
-                }
-            }
         }
     }
     return true;
@@ -413,16 +374,12 @@ bool MacROMLoadFromVolume (const char *pVolume)
         return false;
     }
 
-    // NanoKernel 2 starts with a branch at KernelCodeOffset (ConfigInfo +0x4c,
-    // ConfigInfo at 0x30d000), its version word after it; NanoKernel 1 does not.
-    const uint32 nKernel = 0x30d000 + ntohl (*(uint32 *) (ROMBaseHost + 0x30d04c));
-    if (nKernel + 6 <= ROM_SIZE
-        && (ntohl (*(uint32 *) (ROMBaseHost + nKernel)) >> 26) == 18
-        && ROMBaseHost[nKernel + 4] == 2)
+    const unsigned nKernel2 = RomNanoKernel2 (ROMBaseHost, ROM_SIZE, 0);
+    if (nKernel2 != 0)
     {
         CLogger::Get ()->Write (FROM, LogWarning,
                                 "%s: \"%s\" carries NanoKernel 2.%02x, which this engine cannot start (Mac OS 9.1 "
-                                "and later need it)", pVolume, Name, (unsigned) ROMBaseHost[nKernel + 5]);
+                                "and later need it)", pVolume, Name, nKernel2 & 0xff);
         return false;
     }
 
@@ -509,7 +466,7 @@ bool ChoiceAlert (const char *text, const char *pos, const char *neg)
 bool g_bMacRestartWanted;
 // Whether the firmware's window has already answered that restart (ether_reset
 // runs it before setting the flag above). A restart that never went through it
-// (the NanoKernel 2 probe's Cuda restart) asks the next start to show it.
+// (the NanoKernel 2 route's Cuda restart) asks the next start to show it.
 bool g_bMacRestartAnswered;
 
 void QuitEmulator (void)

@@ -20,7 +20,7 @@ network search on 8.5 and 9.1 and goes on to the next screen.
 diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
 --- a/SheepShaver/src/rsrc_patches.cpp
 +++ b/SheepShaver/src/rsrc_patches.cpp
-@@ -423,8 +423,12 @@ static void CheckLoad_body(uint32 type, int16 id, uint16 *p, uint32 size)
+@@ -395,8 +395,12 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
  			p++;
  		}
  

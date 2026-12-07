@@ -76,6 +76,12 @@ bool RomLabel (const char *pHostPath, char *pName, size_t nNameSize,
 void RomLabelBytes (const unsigned char *pHeader, unsigned long nBytes, const char *pNanokernel,
                     char *pName, size_t nNameSize, char *pVersion, size_t nVersionSize);
 
+// A decoded 4 MB PowerPC ROM image's NanoKernel 2: a branch at KernelCodeOffset
+// (ConfigInfo +0x4c, ConfigInfo at 0x30d000), its version word (2.xx) after it.
+// Returns the version, 0x0221 for 2.21, or 0 for any other kernel, NanoKernel 1
+// included, or an offset that leads outside the image; *pOffset gets where it is.
+unsigned RomNanoKernel2 (const unsigned char *pImage, unsigned long nBytes, unsigned long *pOffset);
+
 // Whether a file of this size and name is worth asking about: a directory
 // listing has disk images and logs too.
 bool RomLooksLikeOne (const char *pName, unsigned long nBytes);

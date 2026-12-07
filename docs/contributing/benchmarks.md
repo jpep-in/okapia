@@ -571,7 +571,7 @@ slower). Median spread between runs 1.5 to 2.5 %.
 **The FPU checks were wrong on 9.0 to 9.2.2**, and only there: `fp_matrix`, `fp_whet`, `fp_fft` and `app_raytrace`
 gave a different check from one run to the next, interpreted or translated, while 8.1 to 8.6 gave the same ones.
 The NanoKernel 2 route never raised FP-unavailable, on which the kernel's lazy FPU switch depends ([PowerPC
-engine](../topics/engine-powerpc.md#pitfalls)). With patch 0034's fix, one run each of 8.6, 9.0, 9.1 and 9.2.2: all
+engine](../topics/engine-powerpc.md#pitfalls)). With the fix (patch 0034 then, 0049 now), one run each of 8.6, 9.0, 9.1 and 9.2.2: all
 47 checks of the `cpu_`, `fp_`, `emb_` and `app_` tests equal 8.6's, and every family is within 8 % of the times
 above, most within 3 % (they stand).
 

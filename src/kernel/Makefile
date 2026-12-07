@@ -222,7 +222,9 @@ COMPAT_SRCS = $(wildcard $(OKAPIA)/compat/*.cpp)
 TRACE_SRCS  = $(OKAPIA)/trace_disk_circle.cpp $(OKAPIA)/exception_trace.cpp \
               $(OKAPIA)/trace_traps_circle.cpp $(OKAPIA)/trace_fpu_circle.cpp
 ifeq ($(ENGINE),basilisk)
+# guest_clock.cpp by name: the glob misses it, and timer, tick and input read it.
 PLATFORM_SRCS = $(filter-out $(SHARED_SRCS),$(wildcard $(COMMON)/*_okapia.cpp)) \
+                $(COMMON)/guest_clock.cpp \
                 $(OKAPIA)/jit_circle.cpp $(OKAPIA)/jit_arm64_circle.cpp
 ifeq ($(OKAPIA_TRACE),1)
 PLATFORM_SRCS += $(TRACE_SRCS)

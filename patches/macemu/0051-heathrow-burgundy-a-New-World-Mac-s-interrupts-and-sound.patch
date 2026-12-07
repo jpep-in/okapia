@@ -1,0 +1,457 @@
+heathrow, burgundy: a New World Mac's interrupts and sound
+
+The two devices Mac OS 9 drives itself on the NanoKernel 2 route, only
+there (nk2_version):
+
+- heathrow.cpp: a Heathrow/Paddington interrupt controller at mac-io +
+  0x10..0x2F, written from the register layout: events latch on a
+  level's rising edge, or on every transition in 68k mode (mask bit 31);
+  the CPU line is (events & mask) != 0. A DMA interrupt is an edge, but
+  Mac OS 9's dispatcher acknowledges first and then reads the level
+  register: the edge is held as a level until the driver's handler
+  acknowledges it, and raised again if nobody did within 2 ms.
+- burgundy.cpp: the davbus codec registers at mac-io + 0x14000 (a
+  Burgundy, as on the B&W G3) and the audio DBDMA channels at mac-io +
+  0x8800 and + 0x8900, written from the published layouts (Linux
+  sound/ppc/awacs.h for the codec family, Apple's DBDMA specification as
+  DingusPPC's dbdma.cpp documents it). The output channel is played as
+  host time passes, at the codec's rate, into the port's
+  AudioWriteFrames(); nothing allocates. The DBDMA is serviced at every
+  interrupt check, gated to 500 us of host time, and 90 ms of silence
+  go ahead of each sound in the host queue: on CoreAudio, a 75 s tone
+  test had 45 holes with no lead, 1 to 2 at 30 ms, none at 90.
+
+With PPC_DIAGNOSTICS, OKAPIA_DIAG_SND_TRACE prints the output DMA's
+timeline, OKAPIA_DIAG_SND_WAV writes what was played, OKAPIA_DIAG_SPEED
+the guest's instruction rate, and OKAPIA_DIAG_FREEZE_DUMP dumps ROM and
+RAM at the first coalesced sound interrupt.
+
+diff --git a/SheepShaver/src/kpx_cpu/burgundy.cpp b/SheepShaver/src/kpx_cpu/burgundy.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/kpx_cpu/burgundy.cpp
+@@ -0,0 +1,312 @@
++/*
++ *  burgundy.cpp - the Burgundy sound codec and its audio DBDMA channels, on the NanoKernel 2 route
++ *
++ *  Copyright (C) 2026  Okapia contributors
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ *  Included from sheepshaver_glue.cpp, after heathrow.cpp (its interrupts and SND_TRACE).
++ */
++
++// Sound hardware for Mac OS 9's own driver: the davbus codec registers at mac-io + 0x14000 (a Burgundy, as on the
++// B&W G3) and the audio DBDMA channels at mac-io + 0x8800 (output) and + 0x8900 (input, which never runs); interrupts
++// on the Heathrow model: codec 17, DMA out 8, DMA in 9. Written from the published layouts (Linux sound/ppc/awacs.h
++// for the codec family, Apple's DBDMA specification as DingusPPC's dbdma.cpp documents it). Registers and command
++// descriptors are little-endian. The output channel is played as host time passes, at the codec's rate, into
++// Okapia's AudioWriteFrames(); nothing here allocates.
++extern unsigned AudioFramesWaiting(void);
++extern void AudioWriteFrames(const int16 *, unsigned);
++uint8 gSndCodec[0x100], gSndDma[0x200];
++static uint32 snd_ctrl, snd_clip, snd_swap, snd_frames;
++static uint32 bg_reg[128], bg_last; static uint8 bg_data, bg_pos, bg_count; static bool bg_fv, bg_fv_shown;	// Burgundy's registers, its read-back
++struct SndChan { uint32 stat, cmd_ptr, int_sel, br_sel, wait_sel; bool in_cmd; uint32 desc, addr, left; uint8 bits, cmd; int irq;
++#if PPC_DIAGNOSTICS
++	unsigned cmds;
++#endif
++};
++static SndChan snd_ch[2];
++static uint64 snd_last_us;
++static const unsigned SOUND_LEAD_MS = 90;	// silence ahead of each sound, see snd_prime()
++static const uint16 DB_RUN = 0x8000, DB_PAUSE = 0x4000, DB_WAKE = 0x1000, DB_DEAD = 0x0800, DB_ACTIVE = 0x0400, DB_BT = 0x0100;
++static void le_put(uint8 *p, uint32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
++static uint32 le_get(const uint8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32)p[3] << 24; }
++static uint32 snd_subframes(bool out) { const uint32 m = out ? (snd_ctrl >> 4) & 0xf : snd_ctrl & 0xf; return m ? __builtin_popcount(m) : 1; }	// 4 bytes (16-bit stereo) per active subframe
++static uint32 snd_rate(void) { static const uint32 r[8] = {44100, 29400, 22050, 17640, 14700, 11025, 8820, 7350}; return r[(snd_ctrl >> 8) & 7]; }
++
++#if PPC_DIAGNOSTICS
++uint64 diag_insns;	// guest instructions (the interpreter's paths, the translator's blocks): OKAPIA_DIAG_SPEED, OKAPIA_DIAG_SND_TRACE
++static uint64 snd_played;
++static unsigned snd_loud_frames;
++static FILE *snd_wav; static uint32 snd_wav_bytes;
++static unsigned snd_trace_left = ~0u;	// OKAPIA_DIAG_SND_TRACE=<lines>: a timeline of the output channel and its interrupt, after the first loud frame
++void burgundy_trace(const char *what, uint32 a, uint32 b)
++{
++	if (snd_trace_left == ~0u) { const char *v = DIAG_GETENV("OKAPIA_DIAG_SND_TRACE"); snd_trace_left = v ? atoi(v) : 0; }
++	if (!snd_trace_left || !snd_loud_frames) return; snd_trace_left--;
++	static uint64 t0, i0; const uint64 now = GetTicks_usec(); if (!t0) { t0 = now; i0 = diag_insns; }
++	fprintf(stderr, "TRACE %8.3f ms insns %8llu %-10s %08x %08x\n", (now - t0) / 1000.0, (unsigned long long)(diag_insns - i0), what, a, b);
++}
++static uint64 run_us, run_insns, run_frames; static unsigned run_qmin = ~0u, run_qempty;	// one DMA run, RUN to STOP (OKAPIA_DIAG_SPEED)
++static void snd_speed_note_write(void)	// after each host write: the host queue's level
++{
++	const unsigned w = AudioFramesWaiting(); if (w == ~0u) return;
++	if (w < run_qmin) run_qmin = w; if (w == 0) run_qempty++;
++}
++static void snd_run_end(bool underrun)
++{
++	if (!DIAG_GETENV("OKAPIA_DIAG_SPEED")) return;
++	const uint64 us = GetTicks_usec() - run_us; if (!us) return;
++	const uint64 fr = snd_played - run_frames;
++	fprintf(stderr, "NK2 SPEED run: %.1f ms wall, %llu frames = %.0f frames/s (%.0f%% of 44100), guest %.1f MIPS, %s, host queue min %u, empty at write %u\n",
++		us / 1000.0, (unsigned long long)fr, fr * 1e6 / us, fr * 1e6 / us / 441.0, (diag_insns - run_insns) / (double)us, underrun ? "ended on an unflipped end STOP (underrun)" : "ended on the driver's STOP",
++		run_qmin == ~0u ? 0 : run_qmin, run_qempty);
++}
++static void snd_wav_header(void)	// OKAPIA_DIAG_SND_WAV=<file>: the output as the host gets it
++{
++	if (!snd_wav) return; uint8 h[44]; memcpy(h, "RIFF", 4); le_put(h + 4, 36 + snd_wav_bytes); memcpy(h + 8, "WAVEfmt ", 8); le_put(h + 16, 16);
++	h[20] = 1; h[21] = 0; h[22] = 2; h[23] = 0; le_put(h + 24, 44100); le_put(h + 28, 44100 * 4); h[32] = 4; h[33] = 0; h[34] = 16; h[35] = 0;
++	memcpy(h + 36, "data", 4); le_put(h + 40, snd_wav_bytes); const long pos = ftell(snd_wav); fseek(snd_wav, 0, SEEK_SET); fwrite(h, 1, 44, snd_wav); fseek(snd_wav, pos, SEEK_SET); fflush(snd_wav);
++}
++void burgundy_wav_flush(void) { snd_wav_header(); }
++#endif
++
++// The host's lead at each output RUN or WAKE. The model hands frames to the host as the host clock lets the DMA move
++// them (snd_service), just in time; the host device pulls whole buffers (SDL3: 1024 frames at 44.1 kHz, 23 ms). With
++// no lead, the first pull after a RUN found less than a buffer and played silence for the rest: one hole of 7 to 14 ms
++// about 14 ms into every 9.1 alert (2026-12-03, --sound-file, "host queue min" 2 to 16 frames). Silence up to
++// SOUND_LEAD_MS before the first frame moves the whole sound later by that much instead.
++static void snd_prime(void)
++{
++	static const int16 zero[512 * 2] = {};
++	const unsigned lead = SOUND_LEAD_MS * 441 / 10;
++	const unsigned w = AudioFramesWaiting(); if (w == ~0u) return;
++	for (unsigned n = w < lead ? lead - w : 0; n; ) { const unsigned k = n < 512 ? n : 512; AudioWriteFrames(zero, k); n -= k; }
++}
++static void snd_run_start(void)
++{
++	snd_prime();
++#if PPC_DIAGNOSTICS
++	run_us = GetTicks_usec(); run_insns = diag_insns; run_frames = snd_played; run_qmin = ~0u; run_qempty = 0;
++#endif
++}
++static void snd_sync(void)
++{
++	le_put(gSndCodec + 0x00, snd_ctrl);
++	// Burgundy: the last control word; sense, the byte read back, its position, the byte counter, ready, first valid
++	le_put(gSndCodec + 0x10, bg_last);
++	le_put(gSndCodec + 0x20, 0x9 | bg_data << 4 | bg_pos << 12 | bg_count << 14 | 0x00400000 | (bg_fv ? 0x00800000 : 0));
++	le_put(gSndCodec + 0x30, snd_clip); le_put(gSndCodec + 0x40, snd_swap); le_put(gSndCodec + 0x50, snd_frames);
++	for (int k = 0; k < 2; k++) { uint8 *d = gSndDma + 0x100 * k; const SndChan &c = snd_ch[k];
++		le_put(d + 0x00, 0); le_put(d + 0x04, c.stat); le_put(d + 0x08, 0); le_put(d + 0x0c, c.cmd_ptr);
++		le_put(d + 0x10, c.int_sel); le_put(d + 0x14, c.br_sel); le_put(d + 0x18, c.wait_sel); }
++}
++static void snd_pulse(SndChan &c)
++{
++	extern void heathrow_pulse(int);
++	if (&c == snd_ch) SND_TRACE("irq", c.cmd_ptr, c.cmds);
++	heathrow_pulse(c.irq);
++}
++static bool snd_cond(const SndChan &c, uint32 sel, uint8 two)	// a command's i/b/w field: 0 never, 1 if true, 2 if false, 3 always
++{
++	if (two == 0) return false; if (two == 3) return true;
++	const uint16 m = sel >> 16; const bool t = (c.stat & m) == (sel & m); return two == 1 ? t : !t;
++}
++static void snd_finish(SndChan &c)
++{
++	// Blue's order (the oracle that plays): the branch decision and BT (not for the quads), write-back, interrupt, next
++	const bool quad = c.cmd == 4 || c.cmd == 5;
++	const bool br = c.cmd < 7 && !quad && snd_cond(c, c.br_sel, (c.bits >> 2) & 3);
++	if (c.cmd < 7 && !quad) { if (br) c.stat |= DB_BT; else c.stat &= ~DB_BT; }
++	if (c.cmd < 7) { uint8 *d = Mac2HostAddr(c.desc); { const uint32 res = c.cmd <= 3 ? c.left : 0; d[12] = res; d[13] = res >> 8; } const uint16 xs = c.stat | DB_ACTIVE; d[14] = xs; d[15] = xs >> 8; }
++	if (c.cmd < 7 && snd_cond(c, c.int_sel, (c.bits >> 4) & 3)) snd_pulse(c);
++	c.cmd_ptr = br ? le_get(Mac2HostAddr(c.desc + 8)) & ~15u : c.cmd_ptr + 16;
++	c.in_cmd = false;
++}
++static void snd_fetch(SndChan &c)	// the descriptor at CommandPtr: reqCount, cmd.bits, cmd.key, address, cmdDep, resCount, xferStatus
++{
++	const uint8 *d = Mac2HostAddr(c.cmd_ptr); const uint32 w0 = le_get(d);
++	c.desc = c.cmd_ptr; c.cmd = d[3] >> 4; c.bits = d[2]; c.addr = le_get(d + 4); c.left = w0 & 0xffff;
++#if PPC_DIAGNOSTICS
++	c.cmds++;
++#endif
++	c.stat &= ~DB_WAKE;
++	if (&c == snd_ch) SND_TRACE("fetch", c.cmd_ptr, (uint32)c.cmd << 28 | (uint32)c.bits << 16 | c.left);
++	if (c.cmd <= 3) { if (c.left) c.in_cmd = true; else snd_finish(c); }
++	else if (c.cmd == 4 || c.cmd == 5) {	// STORE_QUAD: cmdDep's bytes to the address; LOAD_QUAD: the address's bytes into cmdDep (1, 2 or 4)
++		const uint32 n = c.left >= 4 ? 4 : c.left >= 2 ? 2 : 1;
++		uint8 *dep = Mac2HostAddr(c.desc + 8);
++		const bool dev = (uint32)(c.addr - 0xf3014000) < 0x100;
++		if (dev) snd_sync();
++		uint8 *mem = dev ? gSndCodec + (c.addr & 0xff) : Mac2HostAddr(c.addr);
++		if (c.cmd == 4) { if (!dev) memcpy(mem, dep, n); } else memcpy(dep, mem, n);
++		c.left = 0; snd_finish(c);
++	}
++	else if (c.cmd == 6) { c.left = 0; snd_finish(c); }	// NOP
++	else if (c.cmd == 7) {	// STOP: idle until WAKE, CommandPtr stays on it
++		c.stat &= ~DB_ACTIVE;
++#if PPC_DIAGNOSTICS
++		if (&c == snd_ch) { snd_run_end((c.bits & 0x0c) == 0x0c); snd_wav_header(); }
++#endif
++	}
++	else { c.stat = (c.stat | DB_DEAD) & ~DB_ACTIVE; fprintf(stderr, "NK2 SND dma: unknown command %u, channel dead\n", c.cmd); }
++}
++static void snd_host_write(const int16 *out, uint32 k)
++{
++	AudioWriteFrames(out, k);
++#if PPC_DIAGNOSTICS
++	if (snd_wav) snd_wav_bytes += 4 * fwrite(out, 4, k, snd_wav);
++#endif
++}
++static void snd_out_frames(const uint8 *src, uint32 n, uint32 fb)	// big-endian 16-bit stereo (the first subframe of each fb-byte frame) to the host, at 44.1 kHz
++{
++	static int16 out[2048 * 2]; static uint32 phase; uint32 k = 0;
++	const uint32 step = (uint32)(((uint64)snd_rate() << 16) / 44100);	// source frames per output frame, 16.16
++	for (uint32 i = 0; i < n; ) {
++		const uint8 *f = src + fb * i; const int16 l = (int16)(f[0] << 8 | f[1]), r = (int16)(f[2] << 8 | f[3]);
++#if PPC_DIAGNOSTICS
++		if (l | r) snd_loud_frames++;
++#endif
++		out[2 * k] = l; out[2 * k + 1] = r; k++;
++		phase += step; i += phase >> 16; phase &= 0xffff;
++		if (k == 2048) { snd_host_write(out, k); k = 0; }
++	}
++	if (k) snd_host_write(out, k);
++#if PPC_DIAGNOSTICS
++	snd_speed_note_write();
++	snd_played += n;
++#endif
++}
++static uint32 snd_run(SndChan &c, uint32 due, bool out)	// one channel for `due` frames; returns the frames it moved
++{
++	uint32 moved = 0;
++	for (int guard = 0; guard < 256 && (c.stat & DB_ACTIVE) && !(c.stat & DB_PAUSE); guard++) {	// commands without data run at once, as on the chip
++		if (!c.in_cmd) { snd_fetch(c); continue; }
++		if (!due) break;
++		const uint32 fb = 4 * snd_subframes(out), n = c.left / fb < due ? c.left / fb : due;
++		if (n) {
++			if (out) { snd_out_frames(Mac2HostAddr(c.addr), n, fb); snd_frames += n; } else memset(Mac2HostAddr(c.addr), 0, fb * n);	// input: the codec hears silence
++			c.addr += fb * n; c.left -= fb * n; due -= n; moved += n;
++		}
++		if (c.left < fb) { c.left = 0; snd_finish(c); }
++	}
++	return moved;
++}
++// While the output DMA runs, guest time keeps the host's pace (GuestClockSoundCheck)
++static bool burgundy_playing(void) { return nk2_version && (snd_ch[0].stat & DB_RUN) && (snd_ch[0].stat & DB_ACTIVE) && !(snd_ch[0].stat & DB_PAUSE); }
++static void snd_service(bool from_read)	// what the codec would have played and recorded since the last call, on the host clock
++{
++	heathrow_service();
++	const uint64 now = GetTicks_usec(); if (!snd_last_us) snd_last_us = now;
++#if PPC_DIAGNOSTICS
++	{	// OKAPIA_DIAG_SPEED: once per wall second
++		static uint64 s_us, s_insns, s_frames;
++		static uint32 s_ticks;
++		if (!s_us) {
++			s_us = now; s_insns = diag_insns; s_frames = snd_played; s_ticks = ReadMacInt32(0x16a);
++		} else if (now - s_us >= 1000000 && DIAG_GETENV("OKAPIA_DIAG_SPEED")) {
++			const double sec = (now - s_us) / 1e6;
++			const uint32 t = ReadMacInt32(0x16a);
++			fprintf(stderr, "NK2 SPEED second: guest %.1f MIPS, %.1f Ticks/s, %.0f frames/s out, Ticks %u\n", (diag_insns - s_insns) / sec / 1e6, (t - s_ticks) / sec, (snd_played - s_frames) / sec, t);
++			s_us = now; s_insns = diag_insns; s_frames = snd_played; s_ticks = t;
++		}
++	}
++#endif
++	uint64 dt = now - snd_last_us;
++	if (from_read && dt < 1000) return;	// a driver polling a register: advance by whole milliseconds
++	if (dt > 100000) dt = 100000;
++	const uint32 due = (uint32)(dt * snd_rate() / 1000000);
++	const uint32 base = snd_frames;	// the frame counter follows the output as it moves (LOAD_QUAD stamps read it)
++	snd_run(snd_ch[1], due, false);
++	const uint32 moved = snd_run(snd_ch[0], due, true);
++	if (moved || due > 64) SND_TRACE(from_read ? "svc-read" : "svc", due, moved);
++	const bool playing = (snd_ch[0].stat & DB_ACTIVE) && !(snd_ch[0].stat & DB_PAUSE);
++	const uint32 used = playing ? moved : due;	// still playing: time not covered by data is owed to the next call
++	snd_frames = base + used;
++	snd_last_us += (uint64)used * 1000000 / snd_rate();
++	if (now - snd_last_us > 100000) snd_last_us = now - 100000;
++	snd_sync();
++}
++void burgundy_poll(void)	// from the processor's interrupt check: every half millisecond of host time, as a codec would take frames
++{
++	static uint64 last;
++	const uint64 now = GetTicks_usec();
++	if (now - last < 500) return;
++	last = now; snd_service(false);
++}
++void burgundy_tick(void)	// from the VBL task
++{
++	if (!nk2_version) return;
++	snd_service(false);
++}
++void burgundy_read(uint32 a)
++{
++	if ((a & 0xfffff000) != 0xf3014000 || (a & 0xfc) == 0x50) snd_service(true);	// DMA status, CommandPtr, frame count: time has passed
++	if ((a & 0xfc) == 0x20 && bg_fv) {	// a read request's byte: first valid is seen set once, then clear with the counter advanced
++		if (bg_fv_shown) { bg_fv = false; bg_fv_shown = false; bg_count = (bg_count + 1) & 3; } else bg_fv_shown = true;
++		snd_sync();
++	}
++}
++static void snd_dma_write(SndChan &c, uint32 off, uint32 v)
++{
++	switch (off) {
++	case 0x00: {	// ChannelControl: mask in the high half, value in the low half
++		const uint16 m = v >> 16, d = v & 0xffff;
++		if (m & 0xff) c.stat = (c.stat & ~(m & 0xff)) | (d & m & 0xff);
++		if (m & DB_RUN) {
++			if (d & DB_RUN) { if (m & DB_PAUSE) c.stat &= ~DB_PAUSE; if (!(c.stat & DB_ACTIVE)) { c.stat |= DB_ACTIVE | DB_RUN; c.in_cmd = false; if (&c == snd_ch) snd_run_start(); } }
++			else {	// abort: a command under way ends here, with its status, residual and interrupt (the DBDMA spec; Blue's dbdma.c)
++				if ((c.stat & DB_ACTIVE) && c.in_cmd) {
++					c.stat &= ~DB_RUN; uint8 *dd = Mac2HostAddr(c.desc); const uint16 xs = c.stat | DB_ACTIVE;
++					dd[12] = c.left; dd[13] = c.left >> 8; dd[14] = xs; dd[15] = xs >> 8;
++					if (snd_cond(c, c.int_sel, (c.bits >> 4) & 3)) snd_pulse(c);
++				}
++				c.stat &= ~(DB_RUN | DB_ACTIVE | DB_DEAD); c.in_cmd = false; }
++		} else if (m & DB_PAUSE) { if (d & DB_PAUSE) c.stat = (c.stat | DB_PAUSE); else c.stat &= ~DB_PAUSE; }
++		else if ((m & DB_WAKE) && (d & DB_WAKE) && !(c.stat & DB_ACTIVE) && (c.stat & DB_RUN)) { if (&c == snd_ch) SND_TRACE("WAKE", c.cmd_ptr, 0); c.stat |= DB_ACTIVE; c.in_cmd = false; if (&c == snd_ch) snd_prime(); }
++		break; }
++	case 0x0c: if (!(c.stat & DB_ACTIVE)) c.cmd_ptr = v; break;
++	case 0x10: c.int_sel = v & 0xff00ff; break;
++	case 0x14: c.br_sel = v & 0xff00ff; break;
++	case 0x18: c.wait_sel = v & 0xff00ff; break;
++	default: break;
++	}
++}
++void burgundy_write(uint32 addr, uint32 value, int size, bool reversed)	// value as the store had it; reversed = stwbrx
++{
++	uint8 *mir = (addr & 0xfffff000) == 0xf3014000 ? gSndCodec + (addr & 0xff) : gSndDma + (addr - 0xf3008800);
++	uint8 *base = (uint8 *)((uintptr)mir & ~(uintptr)3);
++	uint8 b[4]; memcpy(b, base, 4);
++	const uint32 lane = addr & 3;
++	if (size == 4) { if (reversed) le_put(b, value); else { b[0] = value >> 24; b[1] = value >> 16; b[2] = value >> 8; b[3] = value; } }
++	else if (size == 2) { if (reversed) { b[lane] = value; b[lane + 1] = value >> 8; } else { b[lane] = value >> 8; b[lane + 1] = value; } }
++	else b[lane] = value;
++	const uint32 v = le_get(b), off = addr & 0xfc;
++	if ((addr & 0xfffff000) == 0xf3014000) switch (off) {
++		case 0x00: snd_ctrl = v; break;
++		case 0x10: {	// Burgundy: data 7:0, current byte 9:8, last byte 11:10, register 19:12, reset 20, write 21
++			const uint32 r = (v >> 12) & 0xff, cur = (v >> 8) & 3; bg_last = v & ~0x01000000u;
++			if (v & 0x00200000) { if (r < 128) bg_reg[r] = (bg_reg[r] & ~(0xffu << (8 * cur))) | (v & 0xff) << (8 * cur); }
++			else { bg_pos = cur; bg_data = r < 128 ? (bg_reg[r] >> (8 * cur)) & 0xff : 0; bg_fv = true; bg_fv_shown = false; }
++			break; }
++		case 0x30: snd_clip = v; break;
++		case 0x40: snd_swap = v; break;
++		case 0x50: snd_frames = v; break;
++		default: break;
++	} else snd_dma_write(snd_ch[(addr - 0xf3008800) >> 8], (addr - 0xf3008800) & 0xfc, v);
++	snd_sync();
++}
++static struct burgundy_init {
++	burgundy_init()
++	{
++		bg_reg[1] = 0x01010000;	// Burgundy's ID: 1, Crystal
++		extern void GuestClockSoundCheck(bool (*)(void));
++		GuestClockSoundCheck(burgundy_playing);
++		snd_ch[0].irq = 8; snd_ch[1].irq = 9;
++#if PPC_DIAGNOSTICS
++		if (const char *f = DIAG_GETENV("OKAPIA_DIAG_SND_WAV")) {
++				snd_wav = fopen(f, "wb");
++				if (snd_wav) { uint8 z[44] = {0}; fwrite(z, 1, 44, snd_wav); atexit(burgundy_wav_flush); }
++			}
++#endif
++		snd_sync();
++	}
++} burgundy_init_;
+diff --git a/SheepShaver/src/kpx_cpu/heathrow.cpp b/SheepShaver/src/kpx_cpu/heathrow.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/kpx_cpu/heathrow.cpp
+@@ -0,0 +1,107 @@
++/*
++ *  heathrow.cpp - the Heathrow interrupt controller, on the NanoKernel 2 route
++ *
++ *  Copyright (C) 2026  Okapia contributors
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ *  Included from sheepshaver_glue.cpp, after open_firmware.cpp.
++ */
++
++// A minimal Heathrow/Paddington interrupt controller at mac-io + 0x10..0x2F, written from the register layout (bank 2:
++// IRQs 32-63 at 0x10 events, 0x14 mask, 0x18 clear, 0x1C levels; bank 1: IRQs 0-31 at 0x20..0x2C). Registers are
++// little-endian on the bus. Events latch on a level's rising edge, or on every transition in 68k mode (mask bit 31);
++// EVENTS reads events & mask; CLEAR drops event bits, or all of them with bit 31 in 68k mode; the CPU line is
++// (events & mask) != 0.
++extern uint64 GetTicks_usec(void);
++uint8 gHeathrowRegs[0x40];			// what the bus shows, kept current; vm.hpp points reads here
++uint32 heathrow_base = 0xf3000000;
++static uint64 hw_levels, hw_events, hw_mask;
++static void hw_put(uint32 off, uint32 v) { gHeathrowRegs[off] = v; gHeathrowRegs[off + 1] = v >> 8; gHeathrowRegs[off + 2] = v >> 16; gHeathrowRegs[off + 3] = v >> 24; }
++static void hw_sync(void)
++{
++	const uint64 em = hw_events & hw_mask;
++	hw_put(0x10, (uint32)(em >> 32)); hw_put(0x14, (uint32)(hw_mask >> 32)); hw_put(0x18, 0); hw_put(0x1c, (uint32)(hw_levels >> 32));
++	hw_put(0x20, (uint32)em); hw_put(0x24, (uint32)hw_mask); hw_put(0x28, 0); hw_put(0x2c, (uint32)hw_levels);
++}
++bool heathrow_line(void) { return (hw_events & hw_mask) != 0; }
++
++#if PPC_DIAGNOSTICS
++void burgundy_trace(const char *, uint32, uint32);
++#define SND_TRACE(what, a, b) burgundy_trace(what, a, b)
++#else
++#define SND_TRACE(what, a, b) do { } while (0)
++#endif
++
++// A DMA interrupt is an edge, but Mac OS 9's dispatcher acknowledges first and then reads the level register; so the
++// edge is held as a level until the driver's handler acknowledges it (a CLEAR write that names its bit), and raised
++// again if the dispatcher saw it but nobody acknowledged it within 2 ms (a source that is still pending)
++static uint64 hw_pulse, hw_pulse_seen_us; static bool hw_pulse_shown;
++void heathrow_service(void)
++{
++	if (!hw_pulse || !hw_pulse_shown || !hw_pulse_seen_us) return;
++	if (GetTicks_usec() - hw_pulse_seen_us < 2000) return;
++	hw_pulse_seen_us = 0; hw_pulse_shown = false; hw_events |= hw_pulse;
++	hw_sync();
++}
++void heathrow_pulse(int irq)
++{
++	const uint64 bit = 1ull << irq;
++#if PPC_DIAGNOSTICS
++	if (hw_pulse & bit) {	// raised again before the dispatcher saw the previous one
++		static bool frozen;
++		const char *f = DIAG_GETENV("OKAPIA_DIAG_FREEZE_DUMP");
++		if (f && !frozen) {	// the first time: <f>.rom (the 4 MB image) and <f>.ram
++			extern uint32 nk2_rom_base, nk2_ram_size;
++			char n[512];
++			snprintf(n, sizeof n, "%s.rom", f);
++			if (FILE *o = fopen(n, "wb")) { fwrite(Mac2HostAddr(nk2_rom_base), 1, 0x400000, o); fclose(o); }
++			snprintf(n, sizeof n, "%s.ram", f);
++			if (FILE *o = fopen(n, "wb")) { for (uint32 q = 0; q < nk2_ram_size; q += 0x1000) fwrite(Mac2HostAddr(q), 1, 0x1000, o); fclose(o); }
++			fprintf(stderr, "NK2 FREEZE dump %s.rom/.ram\n", f);
++		}
++		frozen = true;
++		SND_TRACE("COALESCED", irq, 0);
++	}
++#endif
++	hw_pulse |= bit; hw_levels |= bit; hw_events |= bit; hw_pulse_shown = false; hw_sync();
++}
++static void hw_pulse_read(uint32 off)
++{
++	if (!hw_pulse) return;
++	if (off == 0x2c || off == 0x1c) {	// a level register: the dispatcher has seen the pulse
++		if (!hw_pulse_shown) SND_TRACE("shown", off, (uint32)hw_pulse);
++		hw_pulse_shown = true;
++		return;
++	}
++	if (hw_pulse_shown) {	// the level stays pending until the handler's own acknowledgement; only the event (the CPU line) goes
++		hw_events &= ~hw_pulse;
++		hw_pulse_seen_us = GetTicks_usec();
++		hw_sync();
++	}
++}
++void heathrow_write(uint32 addr, uint32 value, int size)
++{
++	const uint32 off = (addr - heathrow_base) & ~3;
++	uint32 v = size == 4 ? __builtin_bswap32(value) : size == 2 ? (__builtin_bswap16(value) << (8 * ((addr & 2)))) : (value & 0xff) << (8 * (addr & 3));
++	switch (off) {
++	case 0x14: hw_mask = (hw_mask & 0x80000000ffffffffull) | ((uint64)(v & 0x7fffffff) << 32); break;
++	case 0x18: hw_events &= ~((uint64)(v & 0x7fffffff) << 32); break;
++	case 0x24: hw_mask = (hw_mask & 0x7fffffff00000000ull) | v; break;
++	case 0x28: if (hw_pulse & v & 0x7fffffff) { hw_levels &= ~(hw_pulse & v); hw_pulse &= ~(uint64)v; hw_pulse_seen_us = 0; SND_TRACE("ack", v, (uint32)hw_pulse); }	// the handler acknowledged its DMA interrupt
++		if ((hw_mask & 0x80000000u) && (v & 0x80000000u)) hw_events = 0; else hw_events &= ~(uint64)(v & 0x7fffffff);
++		break;
++	default: break;
++	}
++	hw_sync();
++}
++void heathrow_read(uint32 addr)
++{
++	hw_pulse_read((addr - heathrow_base) & 0x3c);
++}
++static struct heathrow_init {
++	heathrow_init()
++	{
++		hw_mask = 0x80000000;	// the state the Trampoline leaves: 68k mode
++		hw_sync();
++	}
++} heathrow_init_;

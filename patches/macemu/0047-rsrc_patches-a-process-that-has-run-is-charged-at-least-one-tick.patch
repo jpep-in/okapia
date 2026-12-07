@@ -34,14 +34,15 @@ The Process Manager's code is not the same everywhere:
   CheckLoad, and patching disk reads would patch a copy of those files
   as well. PatchProcessMgrActiveTime() looks for its twelve words in RAM
   at the first idle of each start (the Finder's), and twice more ten
-  seconds apart if not found, rewrites nine of them the same way, and
+  seconds apart if not found, from 9.1 on only (SysVersion, low memory
+  $15A: 0x0860, 0x0904, 0x0910; before, a scan of 256 MB finds nothing), rewrites nine of them the same way, and
   flushes both of the code's translated views (at its RAM offset on the
   NanoKernel 2 route, at RAMBase plus it on SheepShaver's).
 
 diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
 --- a/SheepShaver/src/emul_op.cpp
 +++ b/SheepShaver/src/emul_op.cpp
-@@ -578,6 +578,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -485,6 +485,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
  			break;
  
  		case OP_IDLE_TIME:
@@ -49,7 +50,7 @@ diff --git a/SheepShaver/src/emul_op.cpp b/SheepShaver/src/emul_op.cpp
  			// Sleep if no events pending
  			if (ReadMacInt32(0x14c) == 0)
  				idle_wait();
-@@ -585,6 +586,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
+@@ -492,6 +493,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
  			break;
  
  		case OP_IDLE_TIME_2:
@@ -70,8 +71,8 @@ diff --git a/SheepShaver/src/include/rsrc_patches.h b/SheepShaver/src/include/rs
 diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
 --- a/SheepShaver/src/rsrc_patches.cpp
 +++ b/SheepShaver/src/rsrc_patches.cpp
-@@ -623,6 +623,49 @@ static void CheckLoad_body(uint32 type, int16 id, uint16 *p, uint32 size)
- 			PROBE_RSRC_APPLIED(1);
+@@ -552,6 +552,48 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
+ 			D(bug(" patch 1 applied\n"));
  		}
  
 +		// A process that has run is charged at least one tick (8.5, 8.6, 9.0). On a switch the
@@ -113,14 +114,13 @@ diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
 +			};					// done: the original move.l Ticks,last(a5)
 +			memcpy(q, floor1, sizeof(floor1));
 +			D(bug(" patch 2 applied\n"));
-+			PROBE_RSRC_APPLIED(2);
 +			break;
 +		}
 +
  	} else if (type == FOURCC('N','O','b','j') && id == 100) {
  		D(bug("NObj 100 found\n"));
  
-@@ -1123,3 +1166,69 @@ void PatchNativeResourceManager(void)
+@@ -1052,3 +1094,73 @@ void PatchNativeResourceManager(void)
  #endif
  #endif
  }
@@ -165,6 +165,10 @@ diff --git a/SheepShaver/src/rsrc_patches.cpp b/SheepShaver/src/rsrc_patches.cpp
 +		0x38e00001,	// li r7,1		; ran, never charged: 1
 +		0x90ff007c	// stw r7,$7c(r31)
 +	};				// done:
++	// Only from 9.1 on (SysVersion, $15A: 0x0860, 0x0904, 0x0910...): before, the code is the 68k 'scod' above and
++	// a scan of the whole RAM would find nothing, three times per start.
++	if (ReadMacInt16(0x15a) < 0x0910)
++		return;
 +	const uint32 ticks = ReadMacInt32(0x16a);
 +	if (ticks < last_ticks)		// a restart: the System loads its code again
 +		site = 0, scans = 0;

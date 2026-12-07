@@ -17,10 +17,13 @@
 #define OKAPIA_GUEST_CLOCK_H
 
 #include <circle/types.h>
+#include "okapia_diagnostics.h"
 
 void     GuestClockStart (void);                    // at each start of the Macintosh (TickInit)
 u64      GuestClockUsec (void);                     // guest microseconds, monotonic
-void     GuestClockScale (unsigned *pNum, unsigned *pDen);  // PROBE_CLOCK=N/D: guest time x N/D, for the whole run
+#if OKAPIA_DIAGNOSTICS
+void     GuestClockScale (unsigned *pNum, unsigned *pDen);  // OKAPIA_DIAG_CLOCK=N/D: guest time x N/D, for the whole run
+#endif
 unsigned GuestClockSpeed (void);                    // the rate guest time runs at now: 1 normally
 void     GuestClockPoll (void);                     // from the CPU's 1 kHz seam: the end rules
 void     GuestClockIdle (void);                     // the Macintosh has nothing to do (MSR[POW], SynchIdleTime)

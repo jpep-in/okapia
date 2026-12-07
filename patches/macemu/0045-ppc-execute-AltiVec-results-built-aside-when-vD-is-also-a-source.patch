@@ -29,141 +29,10 @@ The 16 and 8 bpp paths do not use that code.
 jit-test's vectors/altivec.txt holds the cases, seven of them through
 memory: six fail without this patch, none with it.
 
-diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
---- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
-+++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
-@@ -1646,10 +1646,14 @@
- 	typename VD::type & vD = VD::ref(this, opcode);
- 	const int n_elements = 16 / VD::element_size;
- 
--	for (int i = 0; i < n_elements; i += 2) {
--		VD::set_element(vD, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
--		VD::set_element(vD, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
-+	// Built aside, because vD may be vA or vB: merging high writes element 1
-+	// before it reads it (vmrghb v17,v0,v17 in Mac OS 9's text smoothing)
-+	typename VD::type d;
-+	for (int i = 0; i < n_elements; i += 2) {
-+		VD::set_element(d, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
-+		VD::set_element(d, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
- 	}
-+	vD = d;
- 
- 	increment_pc(4);
- }
-@@ -1674,6 +1678,7 @@
- 	const int n_elements = 16 / VD::element_size;
- 	const int n_pivot = n_elements / 2;
- 
-+	typename VD::type r;					// built aside: vD may be vA or vB
- 	for (int i = 0; i < n_elements; i++) {
- 		typename VD::element_type d;
- 		if (i < n_pivot)
-@@ -1682,8 +1687,9 @@
- 			d = VB::get_element(vB, i - n_pivot);
- 		if (VD::saturate(d))
- 			vscr().set_sat(1);
--		VD::set_element(vD, i, d);
-+		VD::set_element(r, i, d);
- 	}
-+	vD = r;
- 
- 	increment_pc(4);
- }
-@@ -1695,8 +1701,10 @@
- 	typename VD::type & vD = VD::ref(this, opcode);
- 	const int n_elements = 16 / VD::element_size;
- 
-+	typename VD::type d;					// built aside: vD may be vA
- 	for (int i = 0; i < n_elements; i++)
--		VD::set_element(vD, i, VA::get_element(vA, i + LO * n_elements));
-+		VD::set_element(d, i, VA::get_element(vA, i + LO * n_elements));
-+	vD = d;
- 
- 	increment_pc(4);
- }
-@@ -1707,12 +1715,14 @@
- 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
- 	powerpc_vr & vD = vr(vD_field::extract(opcode));
- 
-+	powerpc_vr d;							// built aside: vD may be vA or vB
- 	for (int i = 0; i < 4; i++) {
- 		const uint32 a = vA.w[i];
--		vD.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
-+		d.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
- 		const uint32 b = vB.w[i];
--		vD.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
-+		d.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
- 	}
-+	vD = d;
- 
- 	increment_pc(4);
- }
-@@ -1723,13 +1733,15 @@
- 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
- 	powerpc_vr & vD = vr(vD_field::extract(opcode));
- 
-+	powerpc_vr d;							// built aside: vD may be vB
- 	for (int i = 0; i < 4; i++) {
- 		const uint32 h = vB.h[ev_mixed::half_element(i + LO * 4)];
--		vD.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
-+		d.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
- 				   ((h & 0x7c00) << 6) |
- 				   ((h & 0x03e0) << 3) |
- 				   (h & 0x001f));
- 	}
-+	vD = d;
- 
- 	increment_pc(4);
- }
-@@ -1790,22 +1802,24 @@
- 	typename VD::type & vD = VD::ref(this, opcode);
- 
- 	const int sh = SH::get(this, opcode);
-+	typename VD::type d = vD;				// built aside: vD may be vA or vB
- 	if (SD < 0) {
- 		for (int i = 0; i < 16; i++) {
- 			if (i + sh < 16)
--				VD::set_element(vD, i, VA::get_element(vA, i + sh));
-+				VD::set_element(d, i, VA::get_element(vA, i + sh));
- 			else
--				VD::set_element(vD, i, VB::get_element(vB, i - (16 - sh)));
-+				VD::set_element(d, i, VB::get_element(vB, i - (16 - sh)));
- 		}
- 	}
- 	else if (SD > 0) {
- 		for (int i = 0; i < 16; i++) {
- 			if (i < sh)
--				VD::set_element(vD, i, VB::get_element(vB, 16 - (i - sh)));
-+				VD::set_element(d, i, VB::get_element(vB, 16 - (i - sh)));
- 			else
--				VD::set_element(vD, i, VA::get_element(vA, i - sh));
-+				VD::set_element(d, i, VA::get_element(vA, i - sh));
- 		}
- 	}
-+	vD = d;
- 
- 	increment_pc(4);
- }
-@@ -1910,12 +1924,14 @@
- 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
- 	powerpc_vr & vD = vr(vD_field::extract(opcode));
- 
-+	powerpc_vr d;							// built aside: vD may be vA, vB or vC
- 	for (int i = 0; i < 16; i++) {
- 		const int ei = ev_mixed::byte_element(i);
- 		const int n  = vC.b[ei] & 0x1f;
- 		const int en = ev_mixed::byte_element(n & 0xf);
--		vD.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
-+		d.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
- 	}
-+	vD = d;
- 
- 	increment_pc(4);
- }
 diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 --- a/SheepShaver/jit-test/README.md
 +++ b/SheepShaver/jit-test/README.md
-@@ -28,6 +28,13 @@
+@@ -28,6 +28,13 @@ rewrites code and announces it with opcode 6 selector 3, the harness's
  `invalidate_cache_range(r3, r4)`, as `MakeDataExecutable` would; the plain loop
  is the reference there, since it has no cache to keep stale.
  
@@ -207,3 +76,133 @@ new file mode 100644
 +vupkhsb_vd_is_vb|7c2050ce 10200a0e 7c2069ce 806d0000 808d0004 80ad0008 80cd000c|GPR10=10008000 GPR13=10008030 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00|GPR3=00110022 GPR4=00330044 GPR5=00550066 GPR6=0077ff88
 +# vpkuhum v1,v2,v1: vD = vB
 +vpkuhum_vd_is_vb|7c2050ce 7c4058ce 1022080e 7c2069ce 806d0000 808d0004 80ad0008 80cd000c|GPR10=10008000 GPR11=10008010 GPR13=10008030 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00 M10008010=a0a1a2a3 M10008014=a4a5a6a7 M10008018=a8a9aaab M1000801c=acadaeaf|GPR3=a1a3a5a7 GPR4=a9abadaf GPR5=22446688 GPR6=aaccee00
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -1646,10 +1646,14 @@ void powerpc_cpu::execute_vector_merge(uint32 opcode)
+ 	typename VD::type & vD = VD::ref(this, opcode);
+ 	const int n_elements = 16 / VD::element_size;
+ 
++	// Built aside, because vD may be vA or vB: merging high writes element 1
++	// before it reads it (vmrghb v17,v0,v17 in Mac OS 9's text smoothing)
++	typename VD::type d;
+ 	for (int i = 0; i < n_elements; i += 2) {
+-		VD::set_element(vD, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
+-		VD::set_element(vD, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
++		VD::set_element(d, i    , VA::get_element(vA, (i / 2) + LO * (n_elements / 2)));
++		VD::set_element(d, i + 1, VB::get_element(vB, (i / 2) + LO * (n_elements / 2)));
+ 	}
++	vD = d;
+ 
+ 	increment_pc(4);
+ }
+@@ -1674,6 +1678,7 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
+ 	const int n_elements = 16 / VD::element_size;
+ 	const int n_pivot = n_elements / 2;
+ 
++	typename VD::type r;					// built aside: vD may be vA or vB
+ 	for (int i = 0; i < n_elements; i++) {
+ 		typename VD::element_type d;
+ 		if (i < n_pivot)
+@@ -1682,8 +1687,9 @@ void powerpc_cpu::execute_vector_pack(uint32 opcode)
+ 			d = VB::get_element(vB, i - n_pivot);
+ 		if (VD::saturate(d))
+ 			vscr().set_sat(1);
+-		VD::set_element(vD, i, d);
++		VD::set_element(r, i, d);
+ 	}
++	vD = r;
+ 
+ 	increment_pc(4);
+ }
+@@ -1695,8 +1701,10 @@ void powerpc_cpu::execute_vector_unpack(uint32 opcode)
+ 	typename VD::type & vD = VD::ref(this, opcode);
+ 	const int n_elements = 16 / VD::element_size;
+ 
++	typename VD::type d;					// built aside: vD may be vA
+ 	for (int i = 0; i < n_elements; i++)
+-		VD::set_element(vD, i, VA::get_element(vA, i + LO * n_elements));
++		VD::set_element(d, i, VA::get_element(vA, i + LO * n_elements));
++	vD = d;
+ 
+ 	increment_pc(4);
+ }
+@@ -1707,12 +1715,14 @@ void powerpc_cpu::execute_vector_pack_pixel(uint32 opcode)
+ 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
+ 	powerpc_vr & vD = vr(vD_field::extract(opcode));
+ 
++	powerpc_vr d;							// built aside: vD may be vA or vB
+ 	for (int i = 0; i < 4; i++) {
+ 		const uint32 a = vA.w[i];
+-		vD.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
++		d.h[ev_mixed::half_element(i)] = ((a >> 9) & 0xfc00) | ((a >> 6) & 0x03e0) | ((a >> 3) & 0x001f);
+ 		const uint32 b = vB.w[i];
+-		vD.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
++		d.h[ev_mixed::half_element(i + 4)] = ((b >> 9) & 0xfc00) | ((b >> 6) & 0x03e0) | ((b >> 3) & 0x001f);
+ 	}
++	vD = d;
+ 
+ 	increment_pc(4);
+ }
+@@ -1723,13 +1733,15 @@ void powerpc_cpu::execute_vector_unpack_pixel(uint32 opcode)
+ 	powerpc_vr const & vB = vr(vB_field::extract(opcode));
+ 	powerpc_vr & vD = vr(vD_field::extract(opcode));
+ 
++	powerpc_vr d;							// built aside: vD may be vB
+ 	for (int i = 0; i < 4; i++) {
+ 		const uint32 h = vB.h[ev_mixed::half_element(i + LO * 4)];
+-		vD.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
++		d.w[i] = (((h & 0x8000) ? 0xff000000 : 0) |
+ 				   ((h & 0x7c00) << 6) |
+ 				   ((h & 0x03e0) << 3) |
+ 				   (h & 0x001f));
+ 	}
++	vD = d;
+ 
+ 	increment_pc(4);
+ }
+@@ -1790,22 +1802,24 @@ void powerpc_cpu::execute_vector_shift_octet(uint32 opcode)
+ 	typename VD::type & vD = VD::ref(this, opcode);
+ 
+ 	const int sh = SH::get(this, opcode);
++	typename VD::type d = vD;				// built aside: vD may be vA or vB
+ 	if (SD < 0) {
+ 		for (int i = 0; i < 16; i++) {
+ 			if (i + sh < 16)
+-				VD::set_element(vD, i, VA::get_element(vA, i + sh));
++				VD::set_element(d, i, VA::get_element(vA, i + sh));
+ 			else
+-				VD::set_element(vD, i, VB::get_element(vB, i - (16 - sh)));
++				VD::set_element(d, i, VB::get_element(vB, i - (16 - sh)));
+ 		}
+ 	}
+ 	else if (SD > 0) {
+ 		for (int i = 0; i < 16; i++) {
+ 			if (i < sh)
+-				VD::set_element(vD, i, VB::get_element(vB, 16 - (i - sh)));
++				VD::set_element(d, i, VB::get_element(vB, 16 - (i - sh)));
+ 			else
+-				VD::set_element(vD, i, VA::get_element(vA, i - sh));
++				VD::set_element(d, i, VA::get_element(vA, i - sh));
+ 		}
+ 	}
++	vD = d;
+ 
+ 	increment_pc(4);
+ }
+@@ -1910,12 +1924,14 @@ void powerpc_cpu::execute_vector_permute(uint32 opcode)
+ 	powerpc_vr const & vC = vr(vC_field::extract(opcode));
+ 	powerpc_vr & vD = vr(vD_field::extract(opcode));
+ 
++	powerpc_vr d;							// built aside: vD may be vA, vB or vC
+ 	for (int i = 0; i < 16; i++) {
+ 		const int ei = ev_mixed::byte_element(i);
+ 		const int n  = vC.b[ei] & 0x1f;
+ 		const int en = ev_mixed::byte_element(n & 0xf);
+-		vD.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
++		d.b[ei] = (n & 0x10) ? vB.b[en] : vA.b[en];
+ 	}
++	vD = d;
+ 
+ 	increment_pc(4);
+ }

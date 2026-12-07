@@ -27,6 +27,10 @@
 
 #include "xpram.h"
 
+#ifdef SHEEPSHAVER
+extern uint32 nk2_version;   // main_okapia.cpp: the NanoKernel 2 route when not 0, known before the PRAM is read
+#endif
+
 #define FROM "okapia-pram"
 
 // At the root of the card, beside the preferences and the disk images.
@@ -71,17 +75,19 @@ void LoadXPRAM (const char *vmdir)
     if (nRead == XPRAM_SIZE)
     {
         memcpy (XPRAM, Buffer, XPRAM_SIZE);
-        // PROBE (NanoKernel 2 route, 9.2.2): the display mode Mac OS saves in PRAM ($80-$89, at 0x1380 in SheepShaver's
+#ifdef SHEEPSHAVER
+        // NanoKernel 2 route, 9.2.2: the display mode Mac OS saves in PRAM ($80-$89, at 0x1380 in SheepShaver's
         // 8 KB NVRAM) makes 9.2.2 open the screen in it at the next start, and that start stops before the Finder
         // (Ticks frozen). Forgetting it starts at 640x480 and lets the Finder switch, as on the first start.
         // Not $8A: that is the Memory Manager's byte, 0x25 for the Modern Memory Manager (SheepShaver's main.cpp sets
         // it only in a new PRAM). Cleared with the rest, it stayed 0 on the card, and the 8.5 CD on its own ROM 1.1.2
         // stopped at once from then on (2026-12-03).
-        if (XPRAM_SIZE >= 0x1400 && getenv ("PROBE_XPRAM_NOVIDEO") != 0)
+        if (nk2_version != 0)
         {
             memset (XPRAM + 0x1380, 0, 0x0a);
-            fprintf (stderr, "PROBE XPRAM: the saved display mode ($80-$89) forgotten\n");
+            fprintf (stderr, "NK2 XPRAM: the saved display mode ($80-$89) forgotten\n");
         }
+#endif
     }
 
     if (nRead != XPRAM_SIZE)

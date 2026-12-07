@@ -1,0 +1,1159 @@
+ppc-cpu: the supervisor state a NanoKernel 2 needs
+
+Mac OS 9.0 to 9.2.2 start from a "Mac OS ROM" file whose NanoKernel 2
+runs in supervisor mode and owns the exception vectors. Patches 0049 to
+0053 are that route, cut from what was research patch 0034: this one
+the processor, 0050 Open Firmware for Apple's Trampoline, 0051 the
+interrupt controller and the sound hardware, 0052 the ROM and Toolbox
+side, 0053 the translator. They build as a whole: each names symbols the
+next ones define. Nothing in them runs unless the port detects a
+NanoKernel 2 in the ROM it loads (nk2_version, set by the port);
+SheepShaver's own route is unchanged.
+
+- The MSR, SPRs, segment registers and the instructions that read and
+  write them (mtmsr, mfmsr, mtspr, mfspr, mtsr, mfsr, rfi, sc), as a
+  real 750/7400 does, kept in nk2_msr, nk2_spr and nk2_sr.
+- Exceptions through the kernel's vector table (nk2_raise_exception):
+  SRR0/SRR1 set, MSR cleared as the architecture says, and the vector
+  taken; tw and twi end a block, since a true trap now vectors through
+  0x700.
+- The decrementer and the time base (nk2_check_decrementer), and the
+  external interrupt from the port's interrupt controller (0051).
+- MSR[POW] as idle, THRM1/THRM2 answered as a cool processor.
+- FP-unavailable: an FPU instruction met with MSR[FP] clear raises
+  vector 0x800 before it runs. NanoKernel 2 switches the FPU lazily: it
+  saves a task's FPRs only if the task's MSR[FP] is set, clears the bit,
+  and restores them in its 0x800 handler. Without the exception a task
+  computed with another task's FPRs (OkapiaBench's fp_ tests changed
+  from run to run on 9.0 to 9.2.2). A decoded block that holds an FPU
+  instruction runs by single steps while MSR[FP] is clear
+  (nk2_step_block_fp_unavailable).
+- vm.hpp: the kernel bank and the InfoRecord page, and the device
+  windows whose loads and stores go to the port's models (0051).
+- The USB shims' hook: on entering USBShimKeyboard or USBShimMouse,
+  ExpandMem+0x294, if still clear, gets the ROM's "moveq #0,d0; rts".
+- diagnostics.h: PPC_DIAGNOSTICS (default 0) compiles the route's
+  diagnostics, each read from an OKAPIA_DIAG_* variable once per call
+  site (TRACEPC, TRAPS, WD_DUMP, TRAMP_STOP, the block ring).
+
+jit-test: nk2_stubs.cpp gives testppc the route's port side, and
+testppc --fp-unavailable checks the exception in its three builds.
+
+Blue (AGPL-3.0) and DingusPPC were read as oracles; no code was copied.
+The route's history and evidence: Okapia's
+docs/notes/research/macos9-nanokernel2.md.
+
+diff --git a/SheepShaver/jit-test/Makefile b/SheepShaver/jit-test/Makefile
+--- a/SheepShaver/jit-test/Makefile
++++ b/SheepShaver/jit-test/Makefile
+@@ -22,7 +22,7 @@ CXXFLAGS := -g $(OPT) -std=gnu++14 -fwrapv -fno-strict-aliasing -w -MMD -MP $(DE
+ CORE     := $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
+             $(KPX)/src/cpu/ppc/ppc-cpu.cpp $(KPX)/src/cpu/ppc/ppc-decode.cpp \
+             $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/utils/utils-cpuinfo.cpp \
+-            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp
++            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp nk2_stubs.cpp
+ NAMES    := $(notdir $(CORE:.cpp=.o))
+ JIT_SRC  := $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+ JIT_NAMES := $(NAMES) $(notdir $(JIT_SRC:.cpp=.o))
+diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs.cpp
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/nk2_stubs.cpp
+@@ -0,0 +1,61 @@
++/*
++ *  nk2_stubs.cpp - the NanoKernel 2 route's port side, absent from testppc
++ *
++ *  The NanoKernel 2 route's hooks in the core (ppc-cpu, ppc-execute, vm.hpp,
++ *  the translator) name globals and functions that the port defines
++ *  (open_firmware.cpp, heathrow.cpp, burgundy.cpp, rom_patches.cpp, main_okapia.cpp, cpu_ticks_okapia.cpp).
++ *  testppc links the core alone, so it gets them here: every global at the
++ *  port's initial value, the route off (nk2_version = 0) unless a test turns it
++ *  on.
++ *
++ *  The memory path asks the InfoRecord page, which answers as the port does.
++ *  Every other function sits behind a flag that stays zero: reaching one is a
++ *  harness error, and it says so.
++ *
++ *  Copyright (C) 2026  Jonathan Pepin
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "sysdeps.h"
++#include "cpu/ppc/ppc-cpu.hpp"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++uint8 gKernelBank[0x450000], gGraft64[0x180000], gHeathrowRegs[0x40], gSndCodec[0x100], gSndDma[0x200];
++uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
++uint32 heathrow_base = 0xf3000000;
++uint32 trampoline_stage, trampoline_nk = 0x00f10000;
++uint32 usb_shim_lo[2] = {0x22d5c0, 0x22eff0}, usb_shim_len[2] = {0x1a00, 0x1450}, usb_shim_rts0 = 0x3ac8;
++uint64 diag_insns;
++
++// The physical page behind the InfoRecord page 0x5fffe000 (main_okapia.cpp):
++// the IRP that NanoKernel 2.27 records below KDP, else KDP, SheepShaver's
++// KernelData at 0x68ffe000
++uint32 nk2_inforecord_page(void)
++{
++	const uint8 *q = &gKernelBank[0x68ffdfe0 - 0x68fb0000];
++	const uint32 irp = (uint32)q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3];
++	return irp - 0x68fb0000 < sizeof gKernelBank && (irp & 0xfff) == 0 ? irp : 0x68ffe000;
++}
++
++static void unreachable(const char *name)
++{
++	fprintf(stderr, "testppc: %s called, but the NanoKernel 2 port side is not linked (nk2_stubs.cpp)\n", name);
++	abort();
++}
++
++void GuestClockIdle(void) { unreachable("GuestClockIdle"); }
++void DiagTrapAt(uint32, const uint32 *) { unreachable("DiagTrapAt"); }
++void DiagChains(const char *) { unreachable("DiagChains"); }
++void VideoVBLHostOnly(void) { unreachable("VideoVBLHostOnly"); }
++bool heathrow_line(void) { unreachable("heathrow_line"); return false; }
++void heathrow_read(uint32) { unreachable("heathrow_read"); }
++void heathrow_write(uint32, uint32, int) { unreachable("heathrow_write"); }
++uint32 of_client_call(uint32) { unreachable("of_client_call"); return 0; }
++void of_summary(void) { unreachable("of_summary"); }
++uint32 rtas_call(uint32, uint32) { unreachable("rtas_call"); return 0; }
++void burgundy_poll(void) { unreachable("burgundy_poll"); }
++void burgundy_read(uint32) { unreachable("burgundy_read"); }
++void burgundy_write(uint32, uint32, int, bool) { unreachable("burgundy_write"); }
++void trampoline_dump(powerpc_cpu *) { unreachable("trampoline_dump"); }
+diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
+--- a/SheepShaver/jit-test/testppc.cpp
++++ b/SheepShaver/jit-test/testppc.cpp
+@@ -531,6 +531,62 @@ static int run_restart_rounding(void)
+ 	return ok ? 0 : 1;
+ }
+ 
++// --fp-unavailable (patches/macemu 0034): on the NanoKernel 2 route an FPU
++// instruction met with MSR[FP] clear raises FP-unavailable (vector 0x800)
++// before it runs, as a PowerPC does. NanoKernel 2 depends on it: a task switch
++// saves the outgoing task's FPRs only if its MSR[FP] is set, clears it, and the
++// 0x800 handler restores the incoming task's FPRs on its first FPU instruction.
++// Without the exception, a task computes with another task's FPRs.
++// The block is addi, fadd, blr: the exception must come mid-block, after addi
++// and with fadd not run. The vector, the route's ROM + 3 MB + 0x800, is placed
++// in the harness's RAM and holds the end marker.
++static int run_fp_unavailable(void)
++{
++	extern uint32 nk2_version, nk2_rom_base, nk2_msr, nk2_spr[];
++	const uint32 code = RAM_GUEST + CODE_OFFSET;
++	const uint32 vector = RAM_GUEST + 0x100000 + 0x300000 + 0x800;
++	int failed = 0;
++	for (int on = 0; on <= 1; on++) {
++		memset(RAMBaseHost, 0, RAM_SIZE);
++		put_word(code, 0x38630001);						// addi r3,r3,1
++		put_word(code + 4, 0xfc21102a);					// fadd f1,f1,f2
++		put_word(code + 8, 0x4e800020);					// blr
++		put_word(RAM_GUEST + RETURN_OFFSET, EXEC_RETURN);
++		put_word(vector, EXEC_RETURN);
++		nk2_version = 1;
++		nk2_rom_base = RAM_GUEST + 0x100000;
++		nk2_msr = on ? 0x3032 : 0x1032;				// ME IR DR RI, and FP or not
++		nk2_spr[26] = nk2_spr[27] = 0;
++
++		test_cpu *cpu = new test_cpu;
++		current_cpu = cpu;
++		cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++		cpu->r_gpr(3) = 0;
++		cpu->r_lr() = RAM_GUEST + RETURN_OFFSET;
++		cpu->set_fpr_bits(1, 0x3ff0000000000000ULL);	// 1.0
++		cpu->set_fpr_bits(2, 0x4000000000000000ULL);	// 2.0
++		cpu->execute(code);
++		const uint32 pc = cpu->r_pc(), r3 = cpu->r_gpr(3), srr0 = nk2_spr[26];
++		const uint64 f1 = cpu->r_fpr_bits(1);
++		delete cpu;
++		current_cpu = NULL;
++		nk2_version = 0;
++		nk2_rom_base = 0;
++
++		bool ok;
++		if (on)
++			ok = pc == RAM_GUEST + RETURN_OFFSET && r3 == 1 && f1 == 0x4008000000000000ULL;
++		else
++			ok = pc == vector && srr0 == code + 4 && r3 == 1 && f1 == 0x3ff0000000000000ULL
++				&& !(nk2_msr & 0x2000);
++		printf("FP-UNAVAILABLE MSR[FP]=%d pc=%08x srr0=%08x r3=%u f1=%016llx %s\n", on, pc, srr0, r3,
++			   (unsigned long long)f1, ok ? "ok" : on ? "WRONG: fadd should run" : "WRONG: no exception at fadd");
++		if (!ok)
++			failed = 1;
++	}
++	return failed;
++}
++
+ static void usage(void)
+ {
+ 	fprintf(stderr, "usage: testppc [KEY=HEX]... --hex 'W W ...'  |  testppc --file VECTORS  |  testppc --stream int|fp SEED BLOCKS\n");
+@@ -555,6 +611,8 @@ int main(int argc, char **argv)
+ 		return run_spcflags_race(strtoul(argv[2], NULL, 10));
+ 	if (argc == 2 && strcmp(argv[1], "--restart-rounding") == 0)
+ 		return run_restart_rounding();
++	if (argc == 2 && strcmp(argv[1], "--fp-unavailable") == 0)
++		return run_fp_unavailable();
+ 	if (argc == 5 && strcmp(argv[1], "--stream") == 0)
+ 		return run_stream(strcmp(argv[2], "fp") == 0, strtoull(argv[3], NULL, 10), strtoul(argv[4], NULL, 10));
+ 
+diff --git a/SheepShaver/src/include/diagnostics.h b/SheepShaver/src/include/diagnostics.h
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/src/include/diagnostics.h
+@@ -0,0 +1,28 @@
++/*
++ *  diagnostics.h - switches for the NanoKernel 2 route's diagnostics
++ *
++ *  SheepShaver (C) Christian Bauer and Marc Hellwig
++ *  Copyright (C) 2026  Okapia contributors
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ *  Compiled only with PPC_DIAGNOSTICS=1. Each diagnostic reads its
++ *  OKAPIA_DIAG_* variable once per call site: getenv() in a hot path
++ *  would cost most of the guest's time.
++ */
++
++#ifndef DIAGNOSTICS_H
++#define DIAGNOSTICS_H
++
++#ifndef PPC_DIAGNOSTICS
++#define PPC_DIAGNOSTICS 0
++#endif
++
++#if PPC_DIAGNOSTICS
++#include <stdlib.h>
++#define DIAG_GETENV(n) (__extension__ ({ \
++	static const char *diag_env_ = (const char *)1; \
++	if (diag_env_ == (const char *)1) diag_env_ = getenv(n); \
++	diag_env_; }))
++#endif
++
++#endif
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-blockinfo.hpp
+@@ -40,6 +40,7 @@ struct powerpc_block_info
+ 
+ #if PPC_DECODE_CACHE
+ 	decode_info *		di;
++	bool				fp;		// holds an FPU instruction (powerpc_cpu::is_fp_opcode)
+ #endif
+ #if PPC_ENABLE_JIT
+ 	uint8 *				entry_point;
+@@ -66,6 +67,7 @@ powerpc_block_info::init(uintptr start_pc)
+ 	basic_block_info::init(start_pc);
+ #if PPC_DECODE_CACHE
+ 	di = NULL;
++	fp = false;
+ #endif
+ #if PPC_ENABLE_JIT
+ #if DYNGEN_DIRECT_BLOCK_CHAINING
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include "sysdeps.h"
++#include "diagnostics.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+@@ -609,6 +610,274 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
+ }
+ #endif
+ 
++// NanoKernel 2: the route and the MSR it models (ppc-execute.cpp), and the
++// Trampoline stage, a child process of its own (open_firmware.cpp)
++extern uint32 nk2_version, nk2_msr;
++extern uint32 trampoline_stage, trampoline_nk;
++extern void trampoline_dump(powerpc_cpu *);
++
++#if PPC_DIAGNOSTICS
++#include <map>
++#include <algorithm>
++extern uint64 diag_insns;		// guest instructions, for OKAPIA_DIAG_SPEED (burgundy.cpp)
++extern void DiagTrapAt(uint32, const uint32 *);
++// The last blocks run (ppc-execute.cpp), for the watchdog's report and execute_illegal's
++extern uint32 diag_block_ring[128][8];
++extern unsigned diag_block_ring_pos;
++static inline void diag_block_ring_record(uint32 xpc, uint32 xr24, uint32 xr29, uint32 xlr, uint32 xr1, uint32 xr3, uint32 xctr, uint32 xr27)
++{
++	uint32 *e = diag_block_ring[diag_block_ring_pos++ & 127];
++	e[0] = xpc;
++	e[1] = xr24;
++	e[2] = xr29;
++	e[3] = xlr;
++	e[4] = xr1;
++	e[5] = xr3;
++	e[6] = xctr;
++	e[7] = xr27;
++}
++
++// OKAPIA_DIAG_TRACEPC=a,b,c[:max]: those block starts logged with r3, lr, Ticks
++// and the back chain. OKAPIA_DIAG_TRACEPC_ARM: the first PC opens the trace, the
++// last closes it. OKAPIA_DIAG_TRACEPC_MINTICKS: nothing before Ticks reaches it.
++// OKAPIA_DIAG_TRACEPC_MEM=<hex offset>: [r1+offset] and that pointer's +0xd0
++static void diag_trace_pc(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr3)
++{
++	static int n = -1;
++	static uint32 pcs[16];
++	static unsigned left;
++	if (n < 0) {
++		n = 0;
++		left = 400;
++		if (const char *e = DIAG_GETENV("OKAPIA_DIAG_TRACEPC")) {
++			const char *c = e;
++			while (*c && n < 16) {
++				pcs[n++] = strtoul(c, (char **)&c, 0);
++				if (*c == ',')
++					c++;
++				else
++					break;
++			}
++			if (*c == ':')
++				left = strtoul(c + 1, 0, 0);
++		}
++	}
++	if (!n || !left)
++		return;
++	static uint32 min_ticks = DIAG_GETENV("OKAPIA_DIAG_TRACEPC_MINTICKS") ? atoi(DIAG_GETENV("OKAPIA_DIAG_TRACEPC_MINTICKS")) : 0;
++	if (min_ticks && vm_read_memory_4(0x16a) < min_ticks)
++		return;
++	const bool arm = DIAG_GETENV("OKAPIA_DIAG_TRACEPC_ARM") != NULL;
++	static int armed = -1;
++	if (armed < 0)
++		armed = arm ? 0 : 1;
++	if (!armed && xpc != pcs[0])
++		return;
++	if (!armed)
++		armed = 1;
++	if (armed == 2)
++		return;
++	if (arm && n > 1 && xpc == pcs[n - 1])
++		armed = 2;
++	for (int i = 0; i < n; i++) {
++		if (pcs[i] != xpc)
++			continue;
++		left--;
++		fprintf(stderr, "TRACEPC %08x r3=%08x lr=%08x r1=%08x Ticks=%u chain", xpc, xr3, xlr, xr1, vm_read_memory_4(0x16a));
++		uint32 sp = xr1;
++		for (int k = 0; k < 12 && sp > 0x1000 && sp < 0x10000000; k++) {
++			fprintf(stderr, " %08x", vm_read_memory_4(sp + 8));
++			sp = vm_read_memory_4(sp);
++		}
++		fprintf(stderr, " nk2_msr %08x", nk2_msr);
++		if (const char *m = DIAG_GETENV("OKAPIA_DIAG_TRACEPC_MEM")) {
++			const uint32 o = strtoul(m, 0, 16), p = vm_read_memory_4(xr1 + o);
++			fprintf(stderr, " [r1+%x]=%08x [+d0]=%08x", o, p, p ? vm_read_memory_4(p + 0xd0) : 0);
++		}
++		fprintf(stderr, "\n");
++		return;
++	}
++}
++#endif
++
++// The Trampoline stage's wall-clock cap, in its child process only: a stage
++// that hangs ends after 90 s with where it was, and the parent sees it fail.
++// With PPC_DIAGNOSTICS, the report adds the hottest PCs, their code and the last
++// blocks; OKAPIA_DIAG_WD_DUMP=<prefix> the hottest back chains, and the ROM and
++// RAM in <prefix>-rom.bin and <prefix>-ram.bin
++static void trampoline_watchdog(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr24)
++{
++	static const unsigned limit = 90;
++	static unsigned visits;
++	static time_t t0;
++	++visits;
++	if (!t0) {
++		t0 = time(0);
++		fprintf(stderr, "NK2 watchdog armed: %u s\n", limit);
++	}
++#if PPC_DIAGNOSTICS
++	static std::map<uint32, unsigned> hot;
++	static std::map<std::vector<uint32>, unsigned> chains;
++	const char *wd_dump = DIAG_GETENV("OKAPIA_DIAG_WD_DUMP");
++	if ((visits & 63) == 0) {
++		hot[xpc]++;
++		if (wd_dump) {
++			std::vector<uint32> c;
++			c.push_back(xpc);
++			c.push_back(xlr);
++			uint32 sp = xr1;
++			for (int k = 0; k < 10 && sp > 0x1000 && sp < 0x10000000; k++) {
++				c.push_back(vm_read_memory_4(sp + 8));
++				sp = vm_read_memory_4(sp);
++			}
++			chains[c]++;
++		}
++	}
++#endif
++	if ((visits & 0xfff) != 0 || (unsigned)(time(0) - t0) <= limit)
++		return;
++#if PPC_DIAGNOSTICS
++	if (wd_dump) {
++		std::vector<std::pair<unsigned, const std::vector<uint32> *>> cv;
++		for (auto &h : chains)
++			cv.push_back(std::make_pair(h.second, &h.first));
++		std::sort(cv.begin(), cv.end(), [](const std::pair<unsigned, const std::vector<uint32> *> &a, const std::pair<unsigned, const std::vector<uint32> *> &b) { return a.first > b.first; });
++		for (size_t i = 0; i < cv.size() && i < 30; i++) {
++			fprintf(stderr, "  HOTCHAIN x%u:", cv[i].first);
++			for (uint32 v : *cv[i].second)
++				fprintf(stderr, " %08x", v);
++			fprintf(stderr, "\n");
++		}
++	}
++#endif
++	extern uint32 nk2_spr[1024];
++	extern uint64 nk2_timebase_now();
++	fprintf(stderr, "NK2 WATCHDOG after %u s: pc=%08x lr=%08x r1=%08x r24=%08x msr=%08x srr0=%08x srr1=%08x dec=%08x tb=%llx\n", limit, xpc, xlr, xr1, xr24, nk2_msr, nk2_spr[26], nk2_spr[27], nk2_spr[22], (unsigned long long)nk2_timebase_now());
++#if PPC_DIAGNOSTICS
++	std::vector<std::pair<unsigned, uint32>> v;
++	for (auto &h : hot)
++		v.push_back(std::make_pair(h.second, h.first));
++	std::sort(v.rbegin(), v.rend());
++	for (size_t i = 0; i < v.size() && i < 24; i++)
++		fprintf(stderr, "  hot %08x x%u\n", v[i].second, v[i].first);
++	for (size_t i = 0; i < v.size() && i < 3; i++) {
++		const uint32 h = v[i].second & ~3u;
++		fprintf(stderr, "  HOTCODE %08x:", h - 0x40);
++		for (uint32 q = h - 0x40; q < h + 0x40; q += 4)
++			fprintf(stderr, " %08x", vm_read_memory_4(q));
++		fprintf(stderr, "\n");
++	}
++	for (unsigned i = 0; i < 128; i++) {
++		const uint32 *e = diag_block_ring[(diag_block_ring_pos + i) & 127];
++		fprintf(stderr, "  RING %08x r24=%08x r29=%08x lr=%08x r1=%08x r3=%08x ctr=%08x\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6]);
++	}
++#endif
++	// The back chain's saved LRs
++	uint32 sp = xr1;
++	fprintf(stderr, "  CHAIN");
++	for (int k = 0; k < 40 && sp > 0x1000 && sp < 0x10000000; k++) {
++		fprintf(stderr, " %08x:%08x", sp, vm_read_memory_4(sp + 8));
++		sp = vm_read_memory_4(sp);
++	}
++	fprintf(stderr, "\n");
++#if PPC_DIAGNOSTICS
++	if (wd_dump) {
++		char p[512];
++		extern uint32 nk2_ram_size;
++		snprintf(p, sizeof p, "%s-rom.bin", wd_dump);
++		if (FILE *f = fopen(p, "wb")) {
++			for (uint32 q = 0; q < 0x590000; q += 0x1000)
++				fwrite(vm_do_get_real_address(0x20000000 + q), 1, 0x1000, f);
++			fclose(f);
++		}
++		snprintf(p, sizeof p, "%s-ram.bin", wd_dump);
++		if (FILE *f = fopen(p, "wb")) {
++			for (uint32 q = 0; q < nk2_ram_size; q += 0x1000)
++				fwrite(vm_do_get_real_address(q), 1, 0x1000, f);
++			fclose(f);
++		}
++		fprintf(stderr, "  DUMPED %s-rom.bin %s-ram.bin\n", wd_dump, wd_dump);
++	}
++#endif
++	fflush(stderr);
++	_exit(9);
++}
++
++// The Trampoline stage's end: the Trampoline's jump into the NanoKernel (after
++// ROM 1.7.1's rfi into the ROM's boot code). Its products go to the file the
++// parent named, and the child exits with 5, the stage's success
++static void trampoline_nk_entry(powerpc_cpu *cpu)
++{
++	fprintf(stderr, "NK2 TRAMP NanoKernel entry at %08x, msr %08x:", trampoline_nk, nk2_msr);
++	for (int i = 0; i < 32; i++)
++		fprintf(stderr, " r%d=%08x", i, cpu->get_register(powerpc_registers::GPR(i)).i);
++	fprintf(stderr, " lr=%08x\n", cpu->get_register(powerpc_registers::LR).i);
++	trampoline_dump(cpu);
++	exit(5);
++}
++
++// The USB shims (USBShimKeyboard, USBShimMouse): on entering one, ExpandMem+0x294,
++// if still clear, gets the ROM's "moveq #0,d0; rts", a harmless ADB hook for them.
++// rom_patches.cpp finds both PEF containers and the rts by name in the ROM.
++// NanoKernel 2 route only.
++static inline bool in_usb_shim(uint32 xpc)
++{
++	extern uint32 nk2_rom_base, usb_shim_lo[2], usb_shim_len[2];
++	const uint32 o = xpc - nk2_rom_base;
++	return o - usb_shim_lo[0] < usb_shim_len[0] || o - usb_shim_lo[1] < usb_shim_len[1];
++}
++static void usb_shim_hook_at(uint32 xpc)
++{
++	if (!nk2_version || !in_usb_shim(xpc))
++		return;
++	extern uint32 nk2_rom_base, nk2_ram_size, usb_shim_rts0;
++	const uint32 em = vm_read_memory_4(0x2b6);
++	if (em > 0x1000 && em < nk2_ram_size && vm_read_memory_4(em + 0x294) == 0) {
++		vm_write_memory_4(em + 0x294, nk2_rom_base + usb_shim_rts0);
++		fprintf(stderr, "NK2 SHIM HOOK: ExpandMem+0x294 = ROM+0x%x (moveq #0,d0; rts)\n", usb_shim_rts0);
++	}
++}
++
++// NanoKernel 2 + JIT: the block starts where the interpreter's loop runs a hook
++// that changes what the Macintosh does (the USB shims'). The translator never
++// translates these PCs: it asks here, and runs the block through
++// nk2_jit_interp_block, so the hook runs where the interpreter would run it
++bool powerpc_cpu::nk2_jit_hooked(uint32 xpc)
++{
++	return nk2_version && in_usb_shim(xpc);
++}
++void powerpc_cpu::nk2_jit_interp_block()
++{
++	usb_shim_hook_at(pc());
++#if PPC_DIAGNOSTICS
++	diag_block_ring_record(pc(), gpr(24), gpr(29), lr(), gpr(1), gpr(3), ctr(), gpr(27));
++#endif
++	nk2_step_block_fp_unavailable();
++}
++// NanoKernel 2: a block by single steps, as nk2_jit_interp_block runs one; an
++// FPU instruction met with MSR[FP] clear raises FP-unavailable instead of
++// running, and NanoKernel 2's handler restores the task's FPRs, sets MSR[FP] in
++// SRR1 and returns to it. The decode-cache loop and the translator send a block
++// here only when it holds such an instruction and MSR[FP] is clear at its
++// entry: an mtmsr, the only other way MSR changes, ends a block
++void powerpc_cpu::nk2_step_block_fp_unavailable()
++{
++	for (int n = 0; n < 256; n++) {
++		const uint32 at = pc(), opcode = vm_read_memory_4(at);
++		if (nk2_version && !(nk2_msr & 0x2000) && is_fp_opcode(opcode)) {
++			nk2_raise_exception(0x800, at, 0);
++			break;
++		}
++		const instr_info_t *ii = decode(opcode);
++		ii->execute(this, opcode);
++#if PPC_DIAGNOSTICS
++		diag_insns++;
++#endif
++		if ((ii->cflow & CFLOW_END_BLOCK) || pc() != at + 4 || !spcflags().empty())
++			break;
++	}
++}
++
+ void powerpc_cpu::execute(uint32 entry)
+ {
+ 	bool invalidated_cache = false;
+@@ -705,6 +974,8 @@ void powerpc_cpu::execute(uint32 entry)
+ 				di->opcode = opcode;
+ 				di->execute = ii->execute;
+ 				di++;
++				if (is_fp_opcode(opcode))
++					bi->fp = true;
+ #if PPC_EXECUTE_DUMP_STATE
+ 				if (dump_state) {
+ 					di->opcode = 0;
+@@ -739,6 +1010,30 @@ void powerpc_cpu::execute(uint32 entry)
+ 			// Execute all cached blocks
+ 		  pdi_execute:
+ 			for (;;) {
++#if PPC_DIAGNOSTICS
++				diag_trace_pc(pc(), lr(), gpr(1), gpr(3));
++#endif
++				if (trampoline_stage) {
++					// The Trampoline stage's child process
++					trampoline_watchdog(pc(), lr(), gpr(1), gpr(24));
++					if (pc() == trampoline_nk)
++						trampoline_nk_entry(this);
++				}
++				usb_shim_hook_at(pc());
++#if PPC_DIAGNOSTICS
++				diag_block_ring_record(pc(), gpr(24), gpr(29), lr(), gpr(1), gpr(3), ctr(), gpr(27));
++				diag_insns += bi->size;
++				{
++					static const bool traps = DIAG_GETENV("OKAPIA_DIAG_TRAPS") != NULL;
++					if (traps)
++						DiagTrapAt(pc(), regs().gpr);
++				}
++#endif
++				// NanoKernel 2: an FPU instruction with MSR[FP] clear raises
++				// FP-unavailable, and the block runs by single steps until it does
++				if (bi->fp && nk2_version && !(nk2_msr & 0x2000))
++					nk2_step_block_fp_unavailable();
++				else {
+ 				const int r = bi->size % 4;
+ 				di = bi->di + r;
+ 				int n = (bi->size + 3) / 4;
+@@ -751,11 +1046,14 @@ void powerpc_cpu::execute(uint32 entry)
+ 				case 1: di[-1].execute(this, di[-1].opcode);
+ 					} while (--n > 0);
+ 				}
++				}
+ 
+ #if PPC_CHECK_TICKS
+ 				if (++check_ticks_counter >= ppc_check_ticks_quantum) {
+ 					check_ticks_counter = 0;
+ 					powerpc_check_ticks();
++					if (nk2_version)
++						nk2_check_decrementer();
+ 				}
+ #endif
+ 
+@@ -782,6 +1080,11 @@ void powerpc_cpu::execute(uint32 entry)
+ #endif
+   do_interpret:
+ 	for (;;) {
++		if (trampoline_stage)
++			trampoline_watchdog(pc(), lr(), gpr(1), gpr(24));
++#if PPC_DIAGNOSTICS
++		diag_trace_pc(pc(), lr(), gpr(1), gpr(3));
++#endif
+ 		uint32 opcode = vm_read_memory_4(pc());
+ 		const instr_info_t *ii = decode(opcode);
+ #if PPC_EXECUTE_DUMP_STATE
+@@ -797,7 +1100,13 @@ void powerpc_cpu::execute(uint32 entry)
+ #else
+ 		assert(ii->execute.ptr() != 0);
+ #endif
+-		ii->execute(this, opcode);
++		if (nk2_version && !(nk2_msr & 0x2000) && is_fp_opcode(opcode))
++			nk2_raise_exception(0x800, pc(), 0);	// NanoKernel 2: FP-unavailable
++		else
++			ii->execute(this, opcode);
++#if PPC_DIAGNOSTICS
++		diag_insns++;
++#endif
+ #if PPC_EXECUTE_DUMP_STATE
+ 		if (dump_state)
+ 			dump_registers();
+@@ -806,6 +1115,8 @@ void powerpc_cpu::execute(uint32 entry)
+ 		if (++check_ticks_counter >= ppc_check_ticks_quantum) {
+ 			check_ticks_counter = 0;
+ 			powerpc_check_ticks();
++			if (nk2_version)
++				nk2_check_decrementer();
+ 		}
+ #endif
+ 		if (!spcflags().empty() && !check_spcflags())
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -428,6 +428,32 @@ private:
+ 	// Instruction handlers
+ 	void execute_nop(uint32 opcode);
+ 	void execute_illegal(uint32 opcode);
++public:
++	// NanoKernel 2 (ppc-execute.cpp, ppc-cpu.cpp)
++	bool nk2_illegal(uint32 opcode);	// the supervisor instructions kpx does not model
++	void nk2_raise_exception(uint32 vector, uint32 srr0, uint32 srr1_bits);
++	void nk2_check_decrementer();
++	bool nk2_jit_hooked(uint32 pc);	// JIT: a block start where the interpreter's loop runs a hook
++	void nk2_jit_interp_block();		// JIT: that block, hook first, through the interpreter
++	void nk2_step_block_fp_unavailable();			// one block by single steps, raising FP-unavailable (0x800)
++	// The instructions that need MSR[FP]: every load, store, arithmetic, compare,
++	// move and FPSCR form of the FPU (primary 48-55, 59, 63, and the indexed
++	// loads and stores of primary 31). On a real PowerPC, one met with MSR[FP]
++	// clear raises FP-unavailable; NanoKernel 2 relies on it to restore a task's
++	// FPRs lazily after a switch, and kpx never raised it
++	static bool is_fp_opcode(uint32 opcode) {
++		const uint32 primary = opcode >> 26;
++		if (primary >= 48 && primary <= 55) return true;
++		if (primary == 59 || primary == 63) return true;
++		if (primary != 31) return false;
++		switch ((opcode >> 1) & 0x3ff) {
++		case 535: case 567: case 599: case 631:			// lfsx lfsux lfdx lfdux
++		case 663: case 695: case 727: case 759: case 983:	// stfsx stfsux stfdx stfdux stfiwx
++			return true;
++		}
++		return false;
++	}
++protected:
+ 	static void call_execute_illegal(powerpc_cpu * cpu, uint32 opcode);
+ 	template< class RA, class RB, class RC, class CA, class OE, class Rc >
+ 	void execute_addition(uint32 opcode);
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+@@ -513,12 +513,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
+ 	{ "tw",
+ 	  EXECUTE_0(tw),
+ 	  PPC_I(TW),
+-	  X_form, 31, 4, CFLOW_NORMAL
++	  X_form, 31, 4, CFLOW_TRAP	/* NanoKernel 2: a true trap vectors through 0x700 (KernelTrapTable): the block ends */
+ 	},
+ 	{ "twi",
+ 	  EXECUTE_0(twi),
+ 	  PPC_I(TWI),
+-	  D_form, 3, 0, CFLOW_NORMAL
++	  D_form, 3, 0, CFLOW_TRAP	/* NanoKernel 2: a true trap vectors through 0x700 (KernelTrapTable): the block ends */
+ 	},
+ 	{ "lbz",
+ 	  EXECUTE_LOADSTORE(nop, RA_or_0, D, true, 1, false, false),
+@@ -858,7 +858,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
+ 	{ "sc",
+ 	  EXECUTE_0(syscall),
+ 	  PPC_I(SC),
+-	  SC_form, 17, 0, CFLOW_NORMAL
++	  SC_form, 17, 0, CFLOW_TRAP	/* NanoKernel 2: sc vectors through 0xc00 */
+ 	},
+ 	{ "slw",
+ 	  EXECUTE_SHIFT(shll, RA, RS, RB, andi<0x3f>, CA_BIT_0, RC_BIT_G),
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include "sysdeps.h"
++#include "diagnostics.h"
+ 
+ #include <stdio.h>
+ #include <math.h>
+@@ -54,8 +55,155 @@
+  *	Illegal & NOP instructions
+  **/
+ 
++// NanoKernel 2: the supervisor state kpx does not model
++extern uint32 nk2_version, nk2_rom_base;
++uint32 nk2_msr = 0xf072;		// what kpx always reported; the NK2 loader sets 0x1040 (translation off)
++uint32 nk2_sr[16];
++extern uint32 nk2_spr[1024];
++uint64 nk2_timebase_now();
++static uint32 nk2_dec_value;	// DEC as last written, at timebase nk2_dec_tb
++static uint64 nk2_dec_tb;
++static bool nk2_dec_armed;
++// Filled by the ROM patches (rom_patches.cpp): ScreenConsole_putchar's first
++// instruction and its address, the PTE PagingL2PWithoutBATs returns
++uint32 nk2_putchar_insn, nk2_pte;
++static char nk2_console_line[256];
++static int nk2_console_line_len;
++#if PPC_DIAGNOSTICS
++// The last blocks run (ppc-cpu.cpp), for the watchdog's report and execute_illegal's
++uint32 diag_block_ring[128][8];
++unsigned diag_block_ring_pos;
++#endif
++
++void powerpc_cpu::nk2_raise_exception(uint32 vector, uint32 srr0, uint32 srr1_bits)
++{
++	nk2_spr[26] = srr0;
++	nk2_spr[27] = (nk2_msr & ~0x783f0000) | srr1_bits;
++#if PPC_DIAGNOSTICS
++	if (!(nk2_msr & 0x40)) {
++		static int once;
++		if (!once++)
++			fprintf(stderr, "NK2 exception %x with MSR[IP]=0 (msr %08x): vectoring to the ROM anyway\n", vector, nk2_msr);
++	}
++#endif
++	nk2_msr &= 0x00011040;		// ME, IP, ILE kept; EE PR FP SE BE FE IR DR RI cleared
++	pc() = nk2_rom_base + 0x300000 + vector;
++}
++
++bool powerpc_cpu::nk2_illegal(uint32 opcode)
++{
++	const uint32 primary = opcode >> 26, xo = (opcode >> 1) & 0x3ff;
++	const int rd = (opcode >> 21) & 31, ra = (opcode >> 16) & 31, rb = (opcode >> 11) & 31;
++	if (opcode == 0x00000a01) {	// ScreenConsole_putchar: the kernel's log, then its first instruction (a lwz)
++		const int c = gpr(29) & 0xff;
++		if (c == 13 || c == 10 || nk2_console_line_len == (int)sizeof(nk2_console_line) - 1) {
++			if (nk2_console_line_len) { nk2_console_line[nk2_console_line_len] = 0; fprintf(stderr, "NK2 NK| %s\n", nk2_console_line); nk2_console_line_len = 0; }
++		} else if (c >= 32 && c < 127) nk2_console_line[nk2_console_line_len++] = c;
++		const uint32 w = nk2_putchar_insn;
++		if ((w >> 26) == 32) gpr((w >> 21) & 31) = vm_read_memory_4(gpr((w >> 16) & 31) + (int16)(w & 0xffff));
++		pc() += 4; return true;
++	}
++	if (opcode == 0x00000a03) {	// PagingL2PWithoutBATs: physical = logical (the InfoRecord page is the KDP page)
++		const uint32 a = gpr(27);
++		uint32 phys = a & 0xfffff000;
++		extern uint32 nk2_inforecord_page(void);
++		if ((a & ~0x1fff) == 0x5fffe000)	// InfoRecord page: KDP (2.21) or IRP (2.27)
++			phys = (a & 0x1000) ? 0x68fff000 : nk2_inforecord_page();
++		vm_write_memory_4(nk2_pte, 0x80000000);
++		vm_write_memory_4(nk2_pte + 4, phys | 0x192);	// R C, M, PP 2
++		gpr(31) = phys | 0x192; gpr(29) = nk2_pte + 4;
++		cr().set(0, 4);	// found (ne)
++		pc() = lr(); return true;
++	}
++	if (opcode == 0x00000a05) {	// Open Firmware client interface for the Trampoline
++		extern uint32 of_client_call(uint32); gpr(3) = of_client_call(gpr(3)); pc() += 4; return true;
++	}
++	if (opcode == 0x00000a02) {	// RTAS proc
++		extern uint32 rtas_call(uint32, uint32); gpr(3) = rtas_call(gpr(3), lr());	// tokens 1-12 serviced
++		pc() += 4; return true;
++	}
++	if (primary == 19 && xo == 50) {	// rfi
++		extern uint32 trampoline_stage;
++		if (trampoline_stage == 1 && (nk2_spr[26] - 0x200000) >= 0x10000) {
++			// The Trampoline stage: the Trampoline hands the machine over (an rfi
++			// that leaves it)
++			extern void of_summary(void);
++			trampoline_stage = 2;
++			fprintf(stderr, "NK2 TRAMP handoff: rfi at %08x -> %08x msr %08x\n", pc(), nk2_spr[26], nk2_spr[27]);
++			for (int i = 0; i < 32; i++)
++				fprintf(stderr, " r%d=%08x", i, gpr(i));
++			fprintf(stderr, "\n");
++			of_summary();
++#if PPC_DIAGNOSTICS
++			if (DIAG_GETENV("OKAPIA_DIAG_TRAMP_STOP")) {
++				extern void trampoline_dump(powerpc_cpu *);
++				trampoline_dump(this);
++				exit(4);
++			}
++#endif
++		}
++		pc() = nk2_spr[26] & ~3; nk2_msr = nk2_spr[27] & ~0x783f0000;
++		if (nk2_msr & 0x8000) nk2_check_decrementer();	// an asserted interrupt is taken as soon as EE is on
++		return true;
++	}
++	if (primary == 3 || (primary == 31 && xo == 4)) {	// twi, tw: program exception (trap) when the condition holds
++		const int32 a = gpr(ra), b = primary == 3 ? (int32)(int16)(opcode & 0xffff) : (int32)gpr(rb);
++		const int to = rd;
++		if (((to & 16) && a < b) || ((to & 8) && a > b) || ((to & 4) && a == b) || ((to & 2) && (uint32)a < (uint32)b) || ((to & 1) && (uint32)a > (uint32)b))
++			nk2_raise_exception(0x700, pc(), 0x00020000);
++		else
++			pc() += 4;
++		return true;
++	}
++	if (primary == 31) switch (xo) {
++	case 146: {	// mtmsr
++		const uint32 old = nk2_msr; nk2_msr = gpr(rd);
++		if (nk2_msr & 0x40000) { extern void GuestClockIdle(void); GuestClockIdle(); }	// MSR[POW], NanoKernel 2's idle
++		pc() += 4;
++		if ((nk2_msr & 0x8000) && (!(old & 0x8000) || (nk2_msr & 0x40000))) nk2_check_decrementer();	// 9.2.2: a nap loop (MSR[POW] with EE) waits for the next interrupt
++		return true; }
++	case 595: gpr(rd) = nk2_sr[ra & 15]; pc() += 4; return true;	// mfsr
++	case 210: nk2_sr[ra & 15] = gpr(rd); pc() += 4; return true;	// mtsr
++	case 659: gpr(rd) = nk2_sr[gpr(rb) >> 28]; pc() += 4; return true;	// mfsrin
++	case 242: nk2_sr[gpr(rb) >> 28] = gpr(rd); pc() += 4; return true;	// mtsrin
++	case 306: case 566: case 370: pc() += 4; return true;	// tlbie, tlbsync, tlbia
++	}
++	return false;
++}
++
+ void powerpc_cpu::execute_illegal(uint32 opcode)
+ {
++	if (nk2_version && nk2_illegal(opcode)) return;
++#if PPC_DIAGNOSTICS
++	if (nk2_version && (pc() - nk2_rom_base - 0x500000) < 0x90000) {
++		static int once;
++		if (!once++) {
++			for (unsigned i = 0; i < 128; i++) {
++				const uint32 *e = diag_block_ring[(diag_block_ring_pos + i) & 127];
++				fprintf(stderr, "RING %08x r24=%08x r29=%08x lr=%08x r1=%08x r3=%08x ctr=%08x r27=%08x\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
++			}
++			fprintf(stderr, "NK2 fetch from SheepMem %08x op %08x: lr=%08x ctr=%08x msr=%08x srr0=%08x srr1=%08x\n", pc(), opcode, lr(), ctr(), nk2_msr, nk2_spr[26], nk2_spr[27]);
++			for (int i = 0; i < 32; i++)
++				fprintf(stderr, " r%d=%08x", i, gpr(i));
++			fprintf(stderr, "\n");
++		}
++	}
++	if (nk2_version && pc() < 0x3000) {
++		static int once;
++		if (!once++) {
++			fprintf(stderr, "NK2 fetch from low memory %08x: lr=%08x ctr=%08x msr=%08x srr0=%08x srr1=%08x sprg1=%08x sprg2=%08x\n", pc(), lr(), ctr(), nk2_msr, nk2_spr[26], nk2_spr[27], nk2_spr[273], nk2_spr[274]);
++			for (int i = 0; i < 32; i++)
++				fprintf(stderr, " r%d=%08x", i, gpr(i));
++			fprintf(stderr, "\n");
++		}
++	}
++#endif
++	// Past 200, the next ones are skipped without a word: the log stays readable
++	static unsigned illegal_count;
++	if (++illegal_count > 200) {
++		increment_pc(4);
++		return;
++	}
+ 	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
+ 
+ #if PPC_FLIGHT_RECORDER
+@@ -1098,6 +1246,10 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
+ void powerpc_cpu::execute_syscall(uint32 opcode)
+ {
+ #ifdef SHEEPSHAVER
++	if (nk2_version) {	// NanoKernel 2: sc vectors through 0xc00
++		nk2_raise_exception(0xc00, pc() + 4, 0);
++		return;
++	}
+ 	execute_illegal(opcode);
+ #else
+ 	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
+@@ -1267,28 +1419,45 @@ void powerpc_cpu::execute_mffs(uint32 opcode)
+ 
+ void powerpc_cpu::execute_mfmsr(uint32 opcode)
+ {
+-	operand_RD::set(this, opcode, 0xf072);
++	operand_RD::set(this, opcode, nk2_msr);
+ 	increment_pc(4);
+ }
+ 
++uint32 nk2_spr[1024];	// NanoKernel 2: storage for the SPRs kpx does not model
++
+ template< class SPR >
+ void powerpc_cpu::execute_mfspr(uint32 opcode)
+ {
+ 	const uint32 spr = SPR::get(this, opcode);
+ 	uint32 d;
++	if (nk2_version && spr == 22) {	// NanoKernel 2: DEC counts down at the timebase rate
++		operand_RD::set(this, opcode, nk2_dec_value - (uint32)(nk2_timebase_now() - nk2_dec_tb));
++		increment_pc(4);
++		return;
++	}
+ 	switch (spr) {
+ 	case powerpc_registers::SPR_XER:	d = xer().get();break;
+ 	case powerpc_registers::SPR_LR:		d = lr();		break;
+ 	case powerpc_registers::SPR_CTR:	d = ctr();		break;
+ 	case powerpc_registers::SPR_VRSAVE:	d = vrsave();	break;
+ #ifdef SHEEPSHAVER
+-	case powerpc_registers::SPR_SDR1:	d = 0xdead001f;	break;
++	case powerpc_registers::SPR_SDR1:	d = nk2_version ? nk2_spr[25] : 0xdead001f;	break;	// NanoKernel 2 reads back its HTABORG
+ 	case powerpc_registers::SPR_PVR: {
+ 		extern uint32 PVR;
+ 		d = PVR;
+ 		break;
+ 	}
+-	default: d = 0;
++	case 1020: case 1021: {	// 9.2.2: THRM1/THRM2, the G3/G4 thermal assist unit, at a steady 45 C: TIV set once V is, TIN by the threshold
++		const uint32 v = nk2_spr[spr];
++		d = v;
++		if (v & 1) {
++			const uint32 thr = (v >> 23) & 0x7f;
++			const bool below = (v >> 2) & 1;
++			const bool tin = below ? 45 < thr : 45 >= thr;
++			d = (v & 0x3fffffff) | 0x40000000 | (tin ? 0x80000000 : 0);
++		}
++		break; }
++	default: d = nk2_spr[spr & 1023];	// keep what was written
+ #else
+ 	default: execute_illegal(opcode);
+ #endif
+@@ -1302,6 +1471,13 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+ {
+ 	const uint32 spr = SPR::get(this, opcode);
+ 	const uint32 s = operand_RS::get(this, opcode);
++	if (nk2_version && spr == 22) {	// NanoKernel 2: DEC
++		nk2_dec_value = s;
++		nk2_dec_tb = nk2_timebase_now();
++		nk2_dec_armed = true;
++		increment_pc(4);
++		return;
++	}
+ 
+ 	switch (spr) {
+ 	case powerpc_registers::SPR_XER:	xer().set(s);	break;
+@@ -1310,6 +1486,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+ 	case powerpc_registers::SPR_VRSAVE:	vrsave() = s;	break;
+ #ifndef SHEEPSHAVER
+ 	default: execute_illegal(opcode);
++#else
++	default: nk2_spr[spr & 1023] = s;	// NanoKernel 2: kept for mfspr
+ #endif
+ 	}
+ 
+@@ -1339,6 +1517,36 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
+ 	return res.ll;
+ }
+ 
++static inline uint64 get_tb_ticks(void);
++uint64 nk2_timebase_now() { return get_tb_ticks(); }
++// NanoKernel 2, at each tick check: the external interrupt, then the decrementer's
++void powerpc_cpu::nk2_check_decrementer()
++{
++	// The sound DMA plays as time passes, not in VBL-sized bursts
++	extern void burgundy_poll(void);
++	burgundy_poll();
++	// VideoVBL at 60 Hz, the host's frame only: the VSL service call hung the boot
++	static uint64 last_vbl;
++	const uint64 now = nk2_timebase_now();
++	if (now - last_vbl >= 416666) {
++		last_vbl = now;
++		extern void VideoVBLHostOnly(void);
++		VideoVBLHostOnly();
++	}
++	// The external interrupt: the line of the interrupt controller's model (heathrow.cpp)
++	extern bool heathrow_line(void);
++	if (heathrow_line() && (nk2_msr & 0x8000)) {
++		nk2_raise_exception(0x500, pc(), 0);
++		return;
++	}
++	if (!nk2_dec_armed || !(nk2_msr & 0x8000))
++		return;
++	if ((int32)(nk2_dec_value - (uint32)(nk2_timebase_now() - nk2_dec_tb)) >= 0)
++		return;
++	nk2_dec_armed = false;
++	nk2_raise_exception(0x900, pc(), 0);
++}
++
+ static inline uint64 get_tb_ticks(void)
+ {
+ 	uint64 ticks;
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+@@ -21,6 +21,8 @@
+ #ifndef VM_H
+ #define VM_H
+ 
++#include "diagnostics.h"
++
+ ///
+ ///		Optimized memory accessors
+ ///
+@@ -231,15 +233,64 @@ static inline uint8 * vm_stray_access(uintptr a)
+ }
+ #endif
+ 
++// NanoKernel 2's devices, modelled in heathrow.cpp and burgundy.cpp: Heathrow's interrupt
++// registers, the davbus codec and the audio DBDMA channels. Their loads and
++// stores are the model's.
++// They exist on the NanoKernel 2 route only.
++static inline bool vm_heathrow_regs_at(uint32 a)
++{
++	extern uint32 nk2_version, heathrow_base;
++	return nk2_version && (uint32)(a - heathrow_base - 0x10) < 0x20;
++}
++static inline bool vm_sound_regs_at(uint32 a)
++{
++	extern uint32 nk2_version;
++	return nk2_version && ((uint32)(a - 0xf3014000) < 0x100 || (uint32)(a - 0xf3008800) < 0x200);
++}
++extern void heathrow_write(uint32, uint32, int);
++extern void burgundy_write(uint32, uint32, int, bool);
++
+ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+ {
+ 	uintptr a = vm_wrap_address(addr);
+ #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK) || defined(VM_PORT_PLACES_GUEST)
+-	extern uint8 gZeroPage[0x3000], gKernelData[0x2000];
++	extern uint8 gZeroPage[0x3000], gKernelBank[];
++	// NanoKernel 2: Mac OS RAM is logical = physical from 0 (Bank0 at 0), backed by the block's RAM
++	extern uint32 nk2_ram_size, nk2_ram_base, nk2_rom_base;
++	if ((uint32)a < nk2_ram_size) return (uint8 *)(VMBaseDiff + nk2_ram_base + a);
+ #ifndef MEM_BULK
+ 	if (a < 0x3000) return &gZeroPage[a];
+ #endif
+-	if ((a & ~0x1fff) == 0x68ffe000 || (a & ~0x1fff) == 0x5fffe000) return &gKernelData[a & 0x1fff];
++	// NanoKernel 2's kernel bank [0x68fb0000, 0x69400000): reserved area, PSA, KDP (0x68ffe000), EDP, HTAB (0x69000000,
++	// 2 MB up to 256 MB of PhysicalMemorySize, 4 MB above); NK 2.27 reserves one page more than 2.21 (0x22d000 for 128 MB)
++	if ((uint32)(a - 0x68fb0000) < 0x450000) return &gKernelBank[a - 0x68fb0000];
++	// The Trampoline's device tree segment, at logical 0x64000000
++	extern uint8 gGraft64[0x180000];
++	if ((uint32)(a - 0x64000000) < 0x180000) return &gGraft64[a - 0x64000000];
++	// Heathrow's interrupt registers, the davbus codec, the audio DBDMA channels
++	if (vm_heathrow_regs_at(a)) {
++		extern uint32 heathrow_base;
++		extern uint8 gHeathrowRegs[0x40];
++		extern void heathrow_read(uint32);
++		heathrow_read(a);
++		return &gHeathrowRegs[a - heathrow_base];
++	}
++	if (vm_sound_regs_at(a)) {
++		extern uint8 gSndCodec[0x100], gSndDma[0x200];
++		extern void burgundy_read(uint32);
++		burgundy_read(a);
++		if ((uint32)(a - 0xf3014000) < 0x100)
++			return &gSndCodec[a - 0xf3014000];
++		return &gSndDma[a - 0xf3008800];
++	}
++	// The InfoRecord page: the kernel's IRP if it keeps one (EWA.PA_IRP), else KDP (2.21)
++	extern uint32 nk2_inforecord_page(void);
++	if ((a & ~0xfff) == 0x5fffe000) return &gKernelBank[nk2_inforecord_page() - 0x68fb0000 + (a & 0xfff)];
++	if ((a & ~0xfff) == 0x5ffff000) return &gKernelBank[0x68fff000 - 0x68fb0000 + (a & 0xfff)];
++	if (nk2_rom_base) {
++		if ((a & ~0xfffff) == 0x68000000) return (uint8 *)(VMBaseDiff + nk2_rom_base + 0x300000 + (a & 0xfffff));	// BAT: image +3 MB
++		if ((uint32)a >= 0xffc00000) return (uint8 *)(VMBaseDiff + nk2_rom_base + (a - 0xffc00000));	// BAT: the 4 MB image
++	}
+ #endif
+ #ifdef VM_PORT_PLACES_GUEST
+ 	// Anything outside the block the port placed: one unsigned compare
+@@ -284,40 +335,91 @@ static inline uint32 vm_read_memory_4_reversed(vm_addr_t addr)
+ 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
+ 	return vm_do_read_memory_4_reversed(m);
+ }
++#if PPC_ENABLE_JIT_ARM64 && PPC_DIAGNOSTICS
++// JIT: PPC_JIT_CHECK logs the interpreter's stores while it checks a block, to undo them
++extern bool vm_store_log_on;
++extern void vm_store_log(vm_addr_t addr, uint8 *m, unsigned n);
++#define VM_STORE_LOG(a, m, n) do { if (__builtin_expect(vm_store_log_on, 0)) vm_store_log((a), (uint8 *)(m), (n)); } while (0)
++#else
++#define VM_STORE_LOG(a, m, n) do { } while (0)
++#endif
+ static inline void vm_write_memory_1(vm_addr_t addr, uint32 value)
+ {
++	if (vm_sound_regs_at(addr)) {
++		burgundy_write(addr, value, 1, false);
++		return;
++	}
++	if (vm_heathrow_regs_at(addr)) {
++		heathrow_write(addr, value, 1);
++		return;
++	}
+ 	uint8 * const m = vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 1);
+ 	vm_do_write_memory_1(m, value);
+ }
+ static inline void vm_write_memory_2(vm_addr_t addr, uint32 value)
+ {
++	if (vm_sound_regs_at(addr)) {
++		burgundy_write(addr, value, 2, false);
++		return;
++	}
++	if (vm_heathrow_regs_at(addr)) {
++		heathrow_write(addr, value, 2);
++		return;
++	}
+ 	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 2);
+ 	vm_do_write_memory_2(m, value);
+ }
+ static inline void vm_write_memory_4(vm_addr_t addr, uint32 value)
+ {
++	if (vm_sound_regs_at(addr)) {
++		burgundy_write(addr, value, 4, false);
++		return;
++	}
++	if (vm_heathrow_regs_at(addr)) {
++		heathrow_write(addr, value, 4);
++		return;
++	}
+ 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 4);
+ 	vm_do_write_memory_4(m, value);
+ }
+ static inline void vm_write_memory_8(vm_addr_t addr, uint64 value)
+ {
+ 	uint64 * const m = (uint64 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 8);
+ 	vm_do_write_memory_8(m, value);
+ }
+ #define vm_write_memory_1_reversed vm_write_memory_1
+ static inline void vm_write_memory_2_reversed(vm_addr_t addr, uint32 value)
+ {
++	if (vm_sound_regs_at(addr)) {
++		burgundy_write(addr, value, 2, true);
++		return;
++	}
+ 	uint16 * const m = (uint16 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 2);
+ 	vm_do_write_memory_2_reversed(m, value);
+ }
+ static inline void vm_write_memory_4_reversed(vm_addr_t addr, uint32 value)
+ {
++	if (vm_sound_regs_at(addr)) {
++		burgundy_write(addr, value, 4, true);
++		return;
++	}
++	if (vm_heathrow_regs_at(addr)) {	// stwbrx to the interrupt controller (TNT_PIH's clear)
++		heathrow_write(addr, __builtin_bswap32(value), 4);
++		return;
++	}
+ 	uint32 * const m = (uint32 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, 4);
+ 	vm_do_write_memory_4_reversed(m, value);
+ }
+ static inline void *vm_memset(vm_addr_t addr, int c, size_t n)
+ {
+ 	uint8 * const m = (uint8 *)vm_do_get_real_address(addr);
++	VM_STORE_LOG(addr, m, n);
+ 	return memset(m, c, n);
+ }
+ #ifdef __cplusplus
+@@ -327,7 +429,9 @@ static inline void *vm_memcpy(void *dest, vm_addr_t src, size_t n)
+ }
+ static inline void *vm_memcpy(vm_addr_t dest, const void *src, size_t n)
+ {
+-	return memcpy(vm_do_get_real_address(dest), src, n);
++	uint8 * const m = vm_do_get_real_address(dest);
++	VM_STORE_LOG(dest, m, n);
++	return memcpy(m, src, n);
+ }
+ #endif
+ static inline void *vm_memcpy(vm_addr_t dest, vm_addr_t src, size_t n)

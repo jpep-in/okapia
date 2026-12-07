@@ -18,9 +18,9 @@ again never counts a source twice. 8.6 idle: 61 Ticks a second.
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -1158,9 +1158,18 @@ void HandleInterrupt(powerpc_registers *r)
- 		seen++;
- 		if ((int)(k++ % 10) < drop) { if ((++dropped & 255) == 0) fprintf(stderr, "PROBE IRQDROP %u of %u matching (flags now %x)\n", dropped, seen, f); return; } } }
+@@ -1066,9 +1066,19 @@ void HandleInterrupt(powerpc_registers *r)
+ 	SDL_PumpEvents();
+ #endif
  
 +	// An interrupt the Mac cannot take now stays asserted until it can, as a VIA's level does. TriggerInterrupt()
 +	// is one edge, and an edge that met a nested interrupt, the nanokernel on its own stack or an EMUL_OP under a
@@ -31,13 +31,15 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +	#define KEEP_PENDING() do { if (InterruptFlags != 0) ppc_cpu->trigger_interrupt(); } while (0)
 +
  	// Do nothing if interrupts are disabled
- 	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0) {
- 		IRQ_STAT(0);
+-	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0)
++	if (int32(ReadMacInt32(XLM_IRQ_NEST)) > 0) {
 +		KEEP_PENDING();
  		return;
- 	}
- 	{
-@@ -1199,7 +1208,8 @@ void HandleInterrupt(powerpc_registers *r)
++	}
+ 
+ 	// Update interrupt count
+ #if EMUL_TIME_STATS
+@@ -1100,7 +1110,8 @@ void HandleInterrupt(powerpc_registers *r)
  				ppc_cpu->interrupt(ROMBase + 0x312b1c);
  			else
  				ppc_cpu->interrupt(ROMBase + 0x312a3c);
@@ -47,7 +49,7 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  		break;
  #endif
      
-@@ -1239,10 +1249,12 @@ void HandleInterrupt(powerpc_registers *r)
+@@ -1140,10 +1151,12 @@ void HandleInterrupt(powerpc_registers *r)
  #if EMUL_TIME_STATS
  			interrupt_time += (clock() - interrupt_start);
  #endif
