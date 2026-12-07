@@ -801,8 +801,12 @@ harness's timing kernels (V1). Every other form goes through its handler from da
 - **A loop of its own** at depth 1: lookup, call, spcflags test, poll. kpx's JIT loop calls no seam
   (`ppc-cpu.cpp:587-620`); 0004 added it to the two interpreter loops only.
 - **The poll by the clock**: `jit_ppc_host_poll` at every return runs the seam's work (input, Ethernet, clock, PRAM
-  watchdog, the five-second line) only when 1000 µs have passed by `CTimer::GetClockTicks`, as `jit_arm64_host_poll`
-  does (`jit_arm64_circle.cpp:81-91`). `powerpc_check_ticks` is split into `Recalibrate` and the work
+  watchdog, the five-second line) only when a millisecond of guest time has passed: the AArch64 generic counter
+  (`CNTVCT_EL0`) against its frequency (`CNTFRQ_EL0`) divided by 1,000 and by `GuestClockSpeed()`, compared in
+  counter ticks. After the seam it sets `jit_polled`: on the NanoKernel 2 route the loop serves the decrementer only
+  then, and without it 9.x waited for its decrementer forever
+  ([NK2 on the Pi](nk2-on-pi.md#the-translator-on-the-pi-kernel)). One function on both hosts
+  ([Host side](#host-side)). `powerpc_check_ticks` is split into `Recalibrate` and the work
   (`cpu_ticks_okapia.cpp:88-113`, `:129-167`). With the translator on, the counted calls of the decode-cache loop and
   `do_interpret` (`ppc-cpu.cpp:704-709`, `:754-758`) also go through the clock-gated poll and `Recalibrate` is
   skipped: one clock for both drivers, and nested runs under an `EMUL_OP` are still served. Interpreter mode is
@@ -870,10 +874,16 @@ harness's timing kernels (V1). Every other form goes through its handler from da
 - **Hooks named for this translator**, `jit_ppc_host_alloc_code` and `jit_ppc_host_poll`, behind `JIT_PPC_OWN_MEMORY`
   and `JIT_PPC_OWN_POLL`, never the 68k's names: the rename lists only the symbols the PowerPC half defines
   (`src/kernel/Makefile:676-683`), so a reference to a 68k-only name binds to the 68k's definition on both hosts.
-- **`jit_ppc_host_poll`** lives in `src/common/sheepshaver/jit_ppc_okapia.cpp`, which the existing wildcards compile
-  into the PowerPC half on both hosts (`src/kernel/Makefile:219`, `src/hosts/desktop/Makefile:198`). On the desktop
-  every PowerPC definition becomes local after `ld -r -exported_symbol _OkapiaRunPowerPC` (`:213-216`), so a poll in
+- **`jit_ppc_host_poll`** lives in `src/common/sheepshaver/cpu_ticks_okapia.cpp`, beside `powerpc_check_ticks`,
+  which the existing wildcards compile into the PowerPC half on both hosts. Both builds define `JIT_PPC_OWN_POLL`;
+  kpx's own poll stays in `0027` for a SheepShaver without Okapia, and no host of Okapia's uses it. On the desktop
+  every PowerPC definition becomes local after `ld -r -exported_symbol _OkapiaRunPowerPC`, so a poll in
   `board_desktop.cpp`, where the 68k's lives, could not reach `powerpc_check_ticks`.
+- **Its clock is the architecture's**: the translator exists only on AArch64, where the generic counter is readable
+  at EL0 on macOS and at EL1 under Circle. Measured on an M3 over 50 million reads: `CNTVCT_EL0` under 1 ns,
+  `mach_absolute_time` 5 ns (kpx's poll; 2 % of the engine thread in the profile below), `SDL_GetTicksNS` 13 ns (the
+  desktop's `CTimer`), and Circle's `CTimer::GetClockTicks` divides by `CNTFRQ`. The counter agreed with
+  `mach_absolute_time` to the microsecond over 1.5 s; `CNTFRQ_EL0` reads 1 GHz there, 54 MHz on a Pi 4.
 - **`jit_ppc_host_alloc_code`** lives in `src/hosts/circle/jit_ppc_circle.cpp`, added to the PowerPC `PLATFORM_SRCS`
   (an explicit list, `src/kernel/Makefile:211-219`), and calls the shared `ExecMemArena()`. The desktop takes the
   hosted `MAP_JIT` default; emission, patching and flushes happen only on the engine thread
@@ -904,7 +914,7 @@ harness's timing kernels (V1). Every other form goes through its handler from da
   -DJIT_PPC_OWN_MEMORY -DJIT_PPC_OWN_POLL`, and with `OKAPIA_TRACE=1` `-DJIT_PPC_REPORT_DECLINES` (as `:78-81`). The
   translator joins the kpx `CPU_SRCS` and its directory `VPATH`. It combines with `OKAPIA_JIT_ARM64=1` in one image,
   one translator per engine; `okapia-clean` when switching (`:702-705`).
-- **Desktop**: `PPC_CPU` gets the same file, `PPCFLAGS` `-DPPC_ENABLE_JIT_ARM64 -DJIT_PPC_OWN_POLL`. It stays off by
+- **Desktop**: `PPC_CPU` gets the same file, `PPCFLAGS` `-DPPC_ENABLE_JIT_ARM64=1 -DJIT_PPC_OWN_POLL`. It stays off by
   default until OkapiaBench's checks equal the interpreter's, then is on for arm64, as the 68k's is
   (`src/hosts/desktop/Makefile:61-70`).
 - **Boot menu**: `OKAPIA_TRANSLATOR_PPC` beside `OKAPIA_TRANSLATOR` in `SHARED_DEFINES` (`src/kernel/Makefile:598`)
@@ -1015,7 +1025,8 @@ harness's timing kernels (V1). Every other form goes through its handler from da
 `jit_arm64_host_alloc_code` calls it. `src/hosts/circle/jit_ppc_circle.cpp` is the translator's Circle host, in the
 PowerPC `PLATFORM_SRCS`: `jit_ppc_host_alloc_code` (the arena, its line with the free heap) and `jit_ppc_host_poll`
 (`CTimer::GetClockTicks()`, `powerpc_check_ticks()` once a millisecond); the poll lives there rather than in a
-`jit_ppc_okapia.cpp`, the desktop keeping the hosted default. `OKAPIA_JIT_PPC=1` in `src/kernel/Makefile`'s
+`jit_ppc_okapia.cpp`, the desktop keeping the hosted default (undone on 2026-12-07: the two polls had drifted apart,
+only kpx's set `jit_polled`, and 9.x hung on the Pi; one poll since, [Host side](#host-side)). `OKAPIA_JIT_PPC=1` in `src/kernel/Makefile`'s
 sheepshaver branch: `-DPPC_ENABLE_JIT_ARM64=1 -DJIT_PPC_OWN_MEMORY -DJIT_PPC_OWN_POLL`, the translator in kpx's
 `CPU_SRCS` and its directory on that engine's `VPATH`; `0027` unchanged (its `__builtin___clear_cache` is libgcc's
 `__clear_cache` on Circle, as `0012`'s). `OKAPIA_JIT_PPC_ENV="NAME=value ..."` reaches the translator's switches and

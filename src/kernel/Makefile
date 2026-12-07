@@ -138,7 +138,8 @@ else ifeq ($(ENGINE),sheepshaver)
     # Experimental, off by default: the PowerPC to AArch64 translator beside
     # kpx's interpreter (patches/macemu/0027), used when the card says
     # "jitppc true". Circle supplies the executable memory, the arena it shares
-    # with the 68k translator, and the clock (jit_ppc_circle.cpp). Combines with
+    # with the 68k translator (jit_ppc_circle.cpp); the clock's poll is both
+    # hosts' (sheepshaver/cpu_ticks_okapia.cpp). Combines with
     # OKAPIA_JIT_ARM64=1 in one image, one translator per engine.
     # OKAPIA_JIT_PPC_ENV="PPC_JIT_IRQ=100 ..." hands the translator's switches
     # and test modes over, which a hosted build reads from the environment.

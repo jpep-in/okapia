@@ -190,6 +190,8 @@ ifeq ($(OKAPIA_JIT_PPC),1)
 # to the Finder. The Pi keeps the default, 2^16: its 16 MB arena is shared with
 # the 68k translator, which claims it first.
 PPCFLAGS += -DPPC_ENABLE_JIT_ARM64=1 -DPPC_JIT_BLOCK_BITS=18
+# The seam by the clock is Okapia's on both hosts (cpu_ticks_okapia.cpp), not kpx's
+PPCFLAGS += -DJIT_PPC_OWN_POLL
 # The boot menu's second JIT box, offered rather than grey
 CXXFLAGS += -DOKAPIA_TRANSLATOR_PPC=1
 PPC_JIT_SRCS = $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp

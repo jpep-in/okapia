@@ -694,3 +694,56 @@ void powerpc_check_ticks (void)
         BoardLogFlush ();
     }
 }
+
+#if defined (PPC_ENABLE_JIT_ARM64) && defined (__aarch64__)
+/*
+ *  The PowerPC translator's seam, by the clock: one function on every host
+ *
+ *  The interpreter reaches the seam by counting instructions; translated code
+ *  retires none the loop can count, so kpx's translator calls this each time
+ *  its code comes back to the loop (ppc-jit-arm64.cpp, JIT_PPC_OWN_POLL, set by
+ *  both hosts' builds), and the seam runs once a millisecond of guest time.
+ *
+ *  The clock is the architecture's, not a host's: the translator exists only
+ *  on AArch64, where the generic counter is readable at EL0 on macOS and at EL1
+ *  under Circle, at the rate CNTFRQ_EL0 gives (1 GHz on an M3, 54 MHz on a
+ *  Pi 4). Under a nanosecond a read, against 5 ns for mach_absolute_time, 13 for
+ *  SDL_GetTicksNS and a division for Circle's CTimer: this runs millions of
+ *  times a second. Compared in counter ticks, never converted.
+ *
+ *  After the seam, jit_polled: on the NanoKernel 2 route the loop then serves
+ *  the decrementer, the Heathrow line and the sound DMA, as the interpreter's
+ *  loop does at the same place. Without it a NanoKernel 2 waits for its
+ *  decrementer forever (docs/notes/research/nk2-on-pi.md). There used to be two
+ *  polls, kpx's on the desktop and one of Circle's; only the first had the flag.
+ */
+extern bool jit_polled;                     // ppc-jit-arm64.cpp (patches/macemu/0053)
+
+static inline uint64 GenericCounter (void)
+{
+    uint64 nCount;
+    __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (nCount));
+    return nCount;
+}
+
+void jit_ppc_host_poll (void)
+{
+    static uint64 s_nNext, s_nMillisecond;
+
+    const uint64 nNow = GenericCounter ();
+    if (nNow < s_nNext)
+    {
+        return;
+    }
+    if (s_nMillisecond == 0)
+    {
+        uint64 nFrequency;
+        __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (nFrequency));
+        s_nMillisecond = nFrequency / 1000;
+    }
+    // Fast start: the seam keeps up with guest time (guest_clock.cpp)
+    s_nNext = nNow + s_nMillisecond / GuestClockSpeed ();
+    powerpc_check_ticks ();
+    jit_polled = true;
+}
+#endif

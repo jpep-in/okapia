@@ -18,8 +18,8 @@
   returns and a reset of a dozen statics replace it.
 - **Memory is not the obstacle**: the route's addresses are routed in software by `vm.hpp`; Circle's MMU never sees
   them.
-- **Speed is the open question**, on hardware: QEMU says nothing about it. The PowerPC translator does not yet start
-  any System on the Pi kernel (QEMU, SheepShaver's route included): the route runs interpreted there.
+- **Speed is the open question**, on hardware: QEMU says nothing about it. The PowerPC translator starts 8.6, 9.0,
+  9.1 and 9.2.2 on the Pi kernel under QEMU ([below](#the-translator-on-the-pi-kernel)); on a board, not yet tried.
 
 ## The start, as it runs now
 
@@ -149,9 +149,8 @@ The other checks:
 - **Restart** (QEMU, Special → Restart driven through the monitor): Cuda's restart, the disk closed, the board reset,
   the same volume again, products `(cached)`, the hash of a cold start, "Macintosh idle".
 - **Host tests** (`make -C tests/host`): pass, `check-ppc` included (jit-test's stubs follow the new symbols).
-- **The translator on the Pi** (`OKAPIA_JIT_PPC=1`, `jitppc true`): **does not start any System under QEMU**, 8.6 on
-  SheepShaver's own route included (stuck at "Starting Up", the translator looping on 29,304 blocks; 9.1 before its
-  Happy Mac). The stage itself always runs interpreted. Not this change: the PowerPC translator has never run on a Pi.
+- **The translator on the Pi** (`OKAPIA_JIT_PPC=1`, `jitppc true`): 8.6, 9.0, 9.1 and 9.2.2 at the Finder under
+  QEMU, after two fixes ([below](#the-translator-on-the-pi-kernel)). The stage itself always runs interpreted.
 
 Two things the tests found on the way, both fixed:
 
@@ -161,6 +160,27 @@ Two things the tests found on the way, both fixed:
 - **Mac RAM was not cleared on the Pi.** `MacRamClaim` handed over the heap's block as it was: noise at power-on, the
   last Macintosh after a Restart (a board reset keeps DRAM). The desktop's `mmap` gives zero pages. Now both clear
   it at every claim (`mac_ram_circle.cpp`, `board_desktop.cpp`): a start meets the same RAM after a Restart as cold.
+
+## The translator on the Pi kernel
+
+Two causes, neither in the translated code. Found by sampling the PowerPC PC, `Ticks` and the run mode at the seam's
+five-second line.
+
+- **The NanoKernel 2's decrementer was never served under translated code.** The loop serves the decrementer, the
+  Heathrow line and the sound DMA when `jit_polled` says the host's poll has just run the seam (`ppc-jit-arm64.cpp`,
+  0053). kpx's own `jit_ppc_host_poll`, the desktop's, set it; Circle's (`jit_ppc_circle.cpp`) predated the route
+  and did not. 9.x then waited for its decrementer: `Ticks` at 42, the same PC (`20318d98`) at every sample, 137,000
+  block entries a second. There is now one poll for both hosts, Okapia's, which sets the flag
+  ([jit-ppc](jit-ppc.md#host-side)). SheepShaver's route (8.6) never needed it: its interrupt comes by `spcflags`.
+- **The Mac's tick stopped for good, once.** One 8.6 run in five stayed at "Starting Up": the tick's and the video's
+  lines stopped at 77 s while the seam's went on for 23 minutes, and the translator's `flags` exits stayed constant.
+  The fine timer's deadline had been written after it had passed: the system timer matches on equality, so the next
+  match was 71 minutes away. QEMU pauses its virtual CPU while it retranslates code the guest writes, which the
+  translator does all the time. Every re-arm is now checked ([Architecture](../../project/architecture.md#timing));
+  `OKAPIA_TICK_MISS_TEST=300` reproduces the freeze without the check and reaches the Finder with it.
+
+Not checked under QEMU, which runs stale instructions without complaint: the cache maintenance after emission. The
+self-test (`JIT_PPC_SELFTEST`) is what proves it, on a board.
 
 ## Memory
 
@@ -200,7 +220,8 @@ Two things the tests found on the way, both fixed:
 ## Open questions
 
 - Speed on a Pi 4 and a Pi 5, interpreted: time to the Finder, `perfreport`.
-- The PowerPC translator on the Pi kernel: under QEMU it loops before the Finder on every System, 8.6 included.
+- The PowerPC translator on a board: the self-test (cache maintenance), then time to the Finder against the
+  interpreter.
 - Sound on hardware (the user listens).
 - Five Restarts on hardware, Shut Down, keyboard and mouse, the shared folder.
 - The translator arena after a hand-over from the 68k engine.

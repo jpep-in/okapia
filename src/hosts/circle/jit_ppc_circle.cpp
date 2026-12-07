@@ -4,18 +4,12 @@
  *
  * The translator is upstream-shaped code in kpx_cpu (patches/macemu/0027,
  * src/cpu/jit_arm64/ppc-jit-arm64.cpp). A host with no mmap defines
- * JIT_PPC_OWN_MEMORY and JIT_PPC_OWN_POLL and supplies two hooks:
- *
- *   memory   jit_ppc_host_alloc_code — the block both translators share
- *            (ExecMemArena, execmem_circle.h), so an engine switch with both
- *            on claims nothing more. The translator calls it once, at its
- *            first start, and keeps it: an in-place restart forgets the
- *            translations, not the memory.
- *   time     jit_ppc_host_poll — called each time translated code comes back
- *            to the loop. The interpreter reaches its seam by counting
- *            instructions (PPC_CHECK_TICKS); translated code retires none the
- *            loop can count, so the seam is reached by the clock, a kilohertz
- *            as on the desktop.
+ * JIT_PPC_OWN_MEMORY and supplies jit_ppc_host_alloc_code: the block both
+ * translators share (ExecMemArena, execmem_circle.h), so an engine switch with
+ * both on claims nothing more. The translator calls it once, at its first
+ * start, and keeps it: an in-place restart forgets the translations, not the
+ * memory. The other hook, jit_ppc_host_poll, is the same on every host
+ * (src/common/sheepshaver/cpu_ticks_okapia.cpp).
  *
  * Compiled into the PowerPC half (PLATFORM_SRCS), so its names are renamed
  * ppc__ with the rest of that half; ExecMemArena is the shared half's.
@@ -33,10 +27,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// kpx's seam (cpu_ticks_okapia.cpp), declared in ppc-cpu.hpp, which wants the
-// whole core ahead of it
-extern void powerpc_check_ticks ();
-
 #define FROM "jit-ppc"
 
 void *jit_ppc_host_alloc_code (size_t size)
@@ -52,19 +42,6 @@ void *jit_ppc_host_alloc_code (size_t size)
                                 (unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
     }
     return pCode;
-}
-
-// CNTPCT_EL0 through Circle, a register read: microseconds
-void jit_ppc_host_poll (void)
-{
-    static unsigned s_nLastVisit;
-
-    const unsigned nNow = CTimer::GetClockTicks ();
-    if (nNow - s_nLastVisit >= 1000)
-    {
-        s_nLastVisit = nNow;
-        powerpc_check_ticks ();
-    }
 }
 
 // The translator reads its switches and test modes from the environment once,
