@@ -935,19 +935,9 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #ifndef JIT_PPC_OWN_MEMORY
  void *jit_ppc_host_alloc_code(size_t size)
  {
-@@ -3140,21 +3832,23 @@ void *jit_ppc_host_alloc_code(size_t size)
- #ifndef JIT_PPC_OWN_POLL
- // The seam by the clock: powerpc_check_ticks once a millisecond at most,
- // however often translated code comes back
-+extern unsigned GuestClockSpeed(void);		// guest_clock.cpp: the rate guest time runs at, 1 normally
- void jit_ppc_host_poll(void)
- {
- #if PPC_CHECK_TICKS
- 	const uint64 now = poll_now();
- 	if (now < poll_next)
+@@ -3148,13 +3840,14 @@ void jit_ppc_host_poll(void)
  		return;
--	poll_next = now + poll_period;
-+	poll_next = now + poll_period / GuestClockSpeed();	// fast start: the seam keeps up with guest time
+ 	poll_next = now + poll_period;
  	powerpc_check_ticks();
 +	jit_polled = true;
  #endif
@@ -961,7 +951,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
  		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
  		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
-@@ -3165,6 +3859,12 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+@@ -3165,6 +3858,12 @@ int ppc_jit_arm64_report(char *buf, size_t size)
  		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
  		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
  		stats.gslot_blocks, stats.gslot_loads);
@@ -974,7 +964,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  }
  
  bool ppc_jit_arm64_init(void)
-@@ -3209,12 +3909,33 @@ bool ppc_jit_arm64_init(void)
+@@ -3209,12 +3908,33 @@ bool ppc_jit_arm64_init(void)
  			sw.decline[sw.n_decline++] = opcd | (xo << 16);
  			d = *end ? end + 1 : end;
  		}
@@ -1009,7 +999,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	sw.poison = 0;
  	if (const char *p = getenv("PPC_JIT_POISON")) {
  		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
-@@ -3346,24 +4067,85 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3346,24 +4066,85 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  		if (flush_pending)
  			flush_all(cpu);
  		const uint32 pc = regs->pc;
