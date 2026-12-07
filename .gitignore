@@ -68,6 +68,7 @@ src/kernel/*.o
 src/kernel/*.d
 src/kernel/kernel8.*
 src/kernel/.engine
+src/kernel/engine-ppc.rename
 qemu/serial.log
 src/kernel/kernel8.lst
 .idea/

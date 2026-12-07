@@ -58,9 +58,6 @@ BASH5="$(brew --prefix bash)/bin/bash"
 # Everything a target owns, relative to the repository root. Directories are
 # moved whole, which is a rename and therefore instant; the loose files are the
 # ones a build leaves at the top of a directory it shares with sources.
-#
-# engine-ppc.rename is deliberately absent: it is generated, but it is also
-# committed, and moving it would show up as a deletion in git status.
 STATE_PATHS=(
     external/circle-stdlib/Config.mk
     external/circle-stdlib/libs/circle/Config.mk
@@ -74,6 +71,7 @@ STATE_PATHS=(
     src/kernel/engine-68k.o
     src/kernel/engine-ppc.o
     src/kernel/engine-ppc-renamed.o
+    src/kernel/engine-ppc.rename
     src/hosts/circle/firmware/obj
     src/hosts/circle/firmware/kernel8.img
     src/hosts/circle/firmware/kernel8.elf
