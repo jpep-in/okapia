@@ -19,7 +19,7 @@ STB_URL="https://github.com/nothings/stb.git"
 STB_REF="52a4ba61ef8d75b4be0d24bc70c08fb02499d7b7"
 # miniz (MIT), the desktop's reader of release zips (src/hosts/desktop/install*).
 MINIZ_URL="https://github.com/richgel999/miniz.git"
-MINIZ_REF="3.1.2"
+MINIZ_REF="347653fb1b4dec254f71cebe3b6ca40fdaeab458"          # 3.1.2 and its reader's bounds fixes (2026-11)
 # OkapiaBench's borrowed benchmarks (tools/okapiabench), compiled as published.
 # Embench-IoT (GPL-3.0-or-later): no 2.0 tag yet; the commit after "Correct
 # baseline values" of 2026-02-13, whose baseline-data/speed.json scores it.
