@@ -3,7 +3,8 @@ rom_patches: the NanoKernel 2 route's ROM, drivers and boot device
 The ROM and Toolbox side of the NanoKernel 2 route (0049 to 0053):
 
 - rom_patches.cpp: the Trampoline's products grafted (OKAPIA_TRAMPOLINE_
-  PRODUCTS, written by 0050's child process); patch_nanokernel_boot and
+  PRODUCTS, the compact file 0050's stage writes; a short one is
+  said); patch_nanokernel_boot and
   patch_nanokernel not applied, since the real kernel runs; each of
   SheepShaver's patch sites named, with a New World window: a match
   outside it is refused, and the sites marked restore get the ROM's own
@@ -1496,7 +1497,7 @@ diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
  		D(bug("via_int3 %08lx\n", base));
  		wp = (uint16 *)(ROMBaseHost + base);	// CHRP level 1 handler
  		*wp++ = htons(M68K_JMP);
-@@ -2481,3 +2757,354 @@ void InstallDrivers(void)
+@@ -2481,3 +2757,358 @@ void InstallDrivers(void)
  	WriteMacInt32(dce + dCtlDriver, ROMBase + sony_offset + 0x600);
  	WriteMacInt16(dce + dCtlFlags, 0x4e00);
  }
@@ -1664,10 +1665,14 @@ diff --git a/SheepShaver/src/rom_patches.cpp b/SheepShaver/src/rom_patches.cpp
 +			fprintf(stderr, "NK2: cannot open the Trampoline's products %s\n", gf);
 +			exit(1);
 +		}
-+		fseek(f, 0x05600000, SEEK_SET); fread(gGraft64, 1, 0x180000, f);	// logical 0x64000000, 0x180 pages
-+		fseek(f, 0x8000, SEEK_SET); fread(thw, 1, 0xc0, f);					// the Trampoline's HWInfo
-+		fseek(f, 0x3000, SEEK_SET); fread(tbl, 1, 0x1000, f);				// its page at logical 0x68fef000
++		// The compact file (trampoline_dump): its page at logical 0x68fef000 at +0, its HWInfo at +0x1000, the tree
++		// segment (logical 0x64000000, 0x180 pages) at +0x2000
++		size_t got = fread(tbl, 1, 0x1000, f);
++		fseek(f, 0x1000, SEEK_SET); got += fread(thw, 1, 0xc0, f);
++		fseek(f, 0x2000, SEEK_SET); got += fread(gGraft64, 1, 0x180000, f);
 +		fclose(f);
++		if (got != 0x1000 + 0xc0 + 0x180000)
++			fprintf(stderr, "NK2: the Trampoline's products %s are short (%lu bytes read)\n", gf, (unsigned long)got);
 +		// The davbus node's AAPL,address as mac-io 0xF3000000 + reg: the Trampolines compute mac-io children from a wrong
 +		// base (6.1: 0xD4C0135E, 8.8: 0xFD55FC20), and the sound driver then never reaches the Burgundy model (fixdav2.py's
 +		// rule, here so that live products get it too). The property: a 32-byte name, a 4-byte length 12, the value.

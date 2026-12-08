@@ -180,6 +180,6 @@ Checked headless on the desktop: 8.1, 8.5, 8.6, 9.0, 9.1, 9.2.2 and the 9.2.2 CD
 missed (none on 8.x; 13, 14, 15 on 9.0, 9.1, 9.2.2); `check-ppc`, `check_rom` and the host tests pass. The Pi kernel
 builds and boots 7.5.5 under QEMU; the route itself is desktop-only (`OKAPIA_HOSTED`).
 
-Since 2026-12-07 (patch 0054) the stage of section B runs in the engine's own process on both hosts: no child, no
+Since 2026-12-07 (patch 0054, since folded into 0050) the stage of section B runs in the engine's own process on both hosts: no child, no
 `OKAPIA_TRAMPOLINE`, `_DUMP`, `_BOOTDEV` or `_RAMSIZE` left; `trampoline_stage_here()` takes them as arguments
 ([on the Pi](nk2-on-pi.md)).

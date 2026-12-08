@@ -40,7 +40,8 @@ Its conventions, from the first form on:
 - Tables (blocks, 64K entries with a generation tag; source words; the
   8 MB of code bits) and 16 MB of code memory are claimed once; nothing
   is allocated while the guest runs. When one is full, everything is
-  forgotten.
+  forgotten. A port with the memory builds with -DPPC_JIT_BLOCK_BITS=18
+  (2^18 slots instead of 2^16); the code memory's default grows with it.
 - Host interface: jit_ppc_host_alloc_code (hosted: MAP_JIT, written
   under pthread_jit_write_protect_np on macOS) and jit_ppc_host_poll
   (hosted: powerpc_check_ticks once a millisecond, by the clock).
@@ -304,11 +305,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 +++ b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
-@@ -185,6 +185,15 @@
- 	// Make sure the SIGSEGV handler can access CPU registers
+@@ -186,6 +186,15 @@
  	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
  };
-+
+ 
 +#if PPC_ENABLE_JIT_ARM64
 +// PPC_JIT_IRQ, a test mode of the translator: the flag a port's tick raises
 +// before it triggers the interrupt
@@ -317,22 +317,24 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
 +	SetInterruptFlag(INTFLAG_VIA);
 +}
 +#endif
- 
++
  sheepshaver_cpu::sheepshaver_cpu()
  {
-@@ -194,6 +203,11 @@
+ 	init_decoder();
+@@ -194,6 +203,12 @@
  	if (PrefsFindBool("jit"))
  		enable_jit();
  #endif
 +#if PPC_ENABLE_JIT_ARM64
-+	if (PrefsFindBool("jit"))
++	bool jit = PrefsFindBool("jit");
++	if (jit)
 +		enable_jit_arm64();
 +	ppc_jit_arm64_irq_hook = jit_test_irq;
 +#endif
  }
  
  void sheepshaver_cpu::init_decoder()
-@@ -736,6 +750,29 @@
+@@ -736,6 +751,29 @@
  	ppc_cpu->invalidate_cache_range(start, end);
  }
  
@@ -415,7 +417,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3408 @@
+@@ -0,0 +1,3428 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -487,11 +489,23 @@ new file mode 100644
 +// The block the port placed (vm.hpp): the only memory translated accesses
 +// reach without a call
 +extern uint32 gGuestLow, gGuestSize;
-+static inline uint32 guest_low(void) { return gGuestLow; }
-+static inline uint32 guest_size(void) { return gGuestSize; }
++static inline uint32 guest_low(void)
++{
++	return gGuestLow;
++}
++static inline uint32 guest_size(void)
++{
++	return gGuestSize;
++}
++// The host address of guest address 0
++static inline uintptr guest_base(void)
++{
++	return (uintptr)VMBaseDiff;
++}
 +#else
 +static inline uint32 guest_low(void) { return 0; }
 +static inline uint32 guest_size(void) { return 0; }
++static inline uintptr guest_base(void) { return (uintptr)VMBaseDiff; }
 +#endif
 +
 +// What the translator reads in the CPU
@@ -854,7 +868,7 @@ new file mode 100644
 +uint64 mem_cold_offset(uint32 off)
 +{
 +	const uint32 ea = off + guest_low();
-+	return (uint64)((uintptr)vm_do_get_real_address(ea) - (uintptr)VMBaseDiff);
++	return (uint64)((uintptr)vm_do_get_real_address(ea) - guest_base());
 +}
 +// Whether the fast path holds: the block above the zero page and below both
 +// Kernel Data windows, so that one compare routes as vm.hpp does
@@ -908,7 +922,7 @@ new file mode 100644
 +	STP_x(25, 26, SP, 64);
 +	STP_x(27, 28, SP, 80);
 +	MOV_ximm(X_REGS, (uintptr)regs);
-+	MOV_ximm(X_BASE, (uintptr)VMBaseDiff);
++	MOV_ximm(X_BASE, guest_base());
 +	MOV_ximm(X_SIZE, guest_size());
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
@@ -1148,7 +1162,14 @@ new file mode 100644
 +	uint32 head;			// its entry's own first word, while it is marked
 +	bool marked;
 +};
-+const unsigned BLOCK_BITS = 16;
++// 2^16 slots, 32 K translations, by default: 4 MB of table, 2 MB of source words,
++// 16 MB of code. A port with the memory, for a guest that translates more, builds
++// with -DPPC_JIT_BLOCK_BITS=18 (16 MB of table, 8 MB of source words; the code
++// buffer's default grows with it, PPC_JIT_CODE_SIZE).
++#ifndef PPC_JIT_BLOCK_BITS
++#define PPC_JIT_BLOCK_BITS 16
++#endif
++const unsigned BLOCK_BITS = PPC_JIT_BLOCK_BITS;
 +const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
 +const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
 +block_entry *block_table;
@@ -3325,8 +3346,9 @@ new file mode 100644
 +	unsigned n = 0;
 +	bool ended = false;
 +	while (n < sw.block_max) {
-+		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS)
++		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS) {
 +			break;
++		}
 +		const uint32 opcode = vm_read_memory_4(cx.pc);
 +		src_words[n_src + n] = opcode;
 +		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
@@ -3572,7 +3594,7 @@ new file mode 100644
 +
 +int ppc_jit_arm64_report(char *buf, size_t size)
 +{
-+	return snprintf(buf, size,
++	int n = snprintf(buf, size,
 +		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
 +		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
 +		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
@@ -3583,6 +3605,7 @@ new file mode 100644
 +		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
 +		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
 +		stats.gslot_blocks, stats.gslot_loads);
++	return n;
 +}
 +
 +bool ppc_jit_arm64_init(void)
@@ -3627,7 +3650,7 @@ new file mode 100644
 +			sw.decline[sw.n_decline++] = opcd | (xo << 16);
 +			d = *end ? end + 1 : end;
 +		}
-+	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
++	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", (size_t)16 * 1024 * 1024 << (BLOCK_BITS - 16)) & ~(size_t)4095;	// grows with the table
 +	if (sw.code_size < 256 * 1024)
 +		sw.code_size = 256 * 1024;
 +	if (const char *d = getenv("PPC_JIT_DUMP"))
@@ -3764,9 +3787,8 @@ new file mode 100644
 +		if (flush_pending)
 +			flush_all(cpu);
 +		const uint32 pc = regs->pc;
-+		block_entry *e = block_find(pc);
 +		uint32 *code;
-+		if (e) {
++		if (block_entry *e = block_find(pc)) {
 +			code = resolve(cpu, e, &site);
 +			lut_set(pc, code);		// whatever sent us here may look this PC up again
 +		} else

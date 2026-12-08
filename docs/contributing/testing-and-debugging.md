@@ -235,7 +235,7 @@ The same build reads, each once at start:
 | `OKAPIA_DIAG_JIT_XLATE`, `OKAPIA_DIAG_JIT_PCHIST`, `OKAPIA_DIAG_JIT_COLDHIST` | The PowerPC translator: its translations; the hottest guest and 68k PCs every five seconds; cold accesses by megabyte (patch 0053) |
 
 **The Trampoline stage's state check**, in every build, on both hosts. The stage runs in the engine's own process before
-`InitAll` and puts back what it touched (patch 0054); a start after it must meet the state a start from the cache meets.
+`InitAll` and puts back what it touched (patch 0050); a start after it must meet the state a start from the cache meets.
 `nk2statehash true` in the preferences logs `NK2 state hash at the first instruction: <hash> (parts …)` (serial and
 log) over Mac RAM, the ROM area, SheepShaver's area, the screen, low memory, the kernel bank, the graft, Heathrow, the
 route's registers and the GPRs, then each part's own hash, to say which differs. Time (`$20C`), which the 1 Hz tick

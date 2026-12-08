@@ -404,7 +404,7 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **The translator's table is a build constant.** `PPC_JIT_BLOCK_BITS` sizes it: 2^16 translations by default, which
   the Pi keeps because its 16 MB code arena is shared with the 68k translator, and 2^18 on the desktop
   (`src/hosts/desktop/Makefile`), because the NanoKernel 2 route makes about 118,000 on the way to the Finder. The code
-  arena grows with the table (`PPC_JIT_CODE_SIZE`, patch 0053).
+  arena grows with the table (`PPC_JIT_CODE_SIZE`, patch 0027).
 - **A ROM patch site not found stops SheepShaver's route, not the NanoKernel 2 route.** `PatchROM` tries every site;
   one it misses writes to `ROM_PATCH_SCRATCH` and is logged (`ROM patch site missed at rom_patches.cpp:<line>`). On
   NanoKernel 1 (8.x, any ROM file) a single miss then fails the start, as upstream's early returns did. The
@@ -449,7 +449,7 @@ setting from `SPVolCtl` — see [Input](input.md).
   disk to the Finder in 9 s ([in use](../notes/research/macos9-nanokernel2.md#91-in-use-input-power-sound-startup-disk-probe-2026-12-02),
   [speed](../notes/research/macos9-nanokernel2.md#speed-the-jit-and-a-fast-start-experiments-2026-12-02)).
 - **2026-12-07** — The Trampoline stage moved from a child process into the engine's own process, before `InitAll`, on
-  a CPU of its own, with everything it touched put back after it (patch 0054): one path on both hosts, and the
+  a CPU of its own, with everything it touched put back after it (patch 0050): one path on both hosts, and the
   NanoKernel 2 route on the Pi. The volume's own ROM comes first on the Pi too. The state the Mac's first instruction
   meets is the same after a stage and from the cache, checked by hash on the desktop and under QEMU
   ([on the Pi](../notes/research/nk2-on-pi.md)).

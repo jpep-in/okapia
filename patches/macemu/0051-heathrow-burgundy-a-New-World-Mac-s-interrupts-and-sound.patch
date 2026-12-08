@@ -10,6 +10,10 @@ there (nk2_version):
   Mac OS 9's dispatcher acknowledges first and then reads the level
   register: the edge is held as a level until the driver's handler
   acknowledges it, and raised again if nobody did within 2 ms.
+  heathrow_reset, added to 0050's trampoline_reset, puts it back after
+  a Trampoline stage as a start finds it: heathrow_init_'s 68k mode,
+  not zero (a reset to zero made the state after a stage differ from a
+  start from the cache's).
 - burgundy.cpp: the davbus codec registers at mac-io + 0x14000 (a
   Burgundy, as on the B&W G3) and the audio DBDMA channels at mac-io +
   0x8800 and + 0x8900, written from the published layouts (Linux
@@ -347,7 +351,7 @@ diff --git a/SheepShaver/src/kpx_cpu/heathrow.cpp b/SheepShaver/src/kpx_cpu/heat
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/heathrow.cpp
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,118 @@
 +/*
 + *  heathrow.cpp - the Heathrow interrupt controller, on the NanoKernel 2 route
 + *
@@ -374,6 +378,18 @@ new file mode 100644
 +	hw_put(0x20, (uint32)em); hw_put(0x24, (uint32)hw_mask); hw_put(0x28, 0); hw_put(0x2c, (uint32)hw_levels);
 +}
 +bool heathrow_line(void) { return (hw_events & hw_mask) != 0; }
++static uint64 hw_pulse, hw_pulse_seen_us; static bool hw_pulse_shown;
++// After a Trampoline stage run in this process: the controller as a start finds it (the Trampoline writes the mask),
++// which is heathrow_init_'s below: 68k mode, the state a Trampoline leaves, not zero
++void heathrow_reset(void)
++{
++	hw_levels = hw_events = 0;
++	hw_mask = 0x80000000;
++	hw_pulse = hw_pulse_seen_us = 0;
++	hw_pulse_shown = false;
++	memset(gHeathrowRegs, 0, sizeof(gHeathrowRegs));
++	hw_sync();
++}
 +
 +#if PPC_DIAGNOSTICS
 +void burgundy_trace(const char *, uint32, uint32);
@@ -385,7 +401,6 @@ new file mode 100644
 +// A DMA interrupt is an edge, but Mac OS 9's dispatcher acknowledges first and then reads the level register; so the
 +// edge is held as a level until the driver's handler acknowledges it (a CLEAR write that names its bit), and raised
 +// again if the dispatcher saw it but nobody acknowledged it within 2 ms (a source that is still pending)
-+static uint64 hw_pulse, hw_pulse_seen_us; static bool hw_pulse_shown;
 +void heathrow_service(void)
 +{
 +	if (!hw_pulse || !hw_pulse_shown || !hw_pulse_seen_us) return;
@@ -455,3 +470,20 @@ new file mode 100644
 +		hw_sync();
 +	}
 +} heathrow_init_;
+diff --git a/SheepShaver/src/kpx_cpu/open_firmware.cpp b/SheepShaver/src/kpx_cpu/open_firmware.cpp
+--- a/SheepShaver/src/kpx_cpu/open_firmware.cpp
++++ b/SheepShaver/src/kpx_cpu/open_firmware.cpp
+@@ -545,6 +545,7 @@ void trampoline_args(const char *bootdev, const char *products) { trampoline_boo
+ void trampoline_reset(void)
+ {
+ 	extern void nk2_route_reset(void), trampoline_watchdog_reset(void);
++	extern void heathrow_reset(void);
+ 	trampoline_stage = 0;		// else the per-block hook and the watchdog stay armed into Mac OS
+ 	trampoline_watchdog_reset();
+ 	trampoline_stub = 0;
+@@ -557,4 +558,5 @@ void trampoline_reset(void)
+ 	std::vector<std::pair<uint32, uint32>>().swap(of_free);
+ 	memset(rtas_nvram, 0, sizeof(rtas_nvram));		// its NVRAM partition: a start never saw it
+ 	nk2_route_reset();
++	heathrow_reset();
+ }

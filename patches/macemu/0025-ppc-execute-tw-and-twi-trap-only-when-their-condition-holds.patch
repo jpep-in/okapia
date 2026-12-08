@@ -10,7 +10,10 @@ zero) after a cross-fragment call, every run, with r3 not zero.
 Both are now decoded. A false condition is nothing, as on a PowerPC; a
 true one still goes to execute_illegal, since no program exception is
 delivered. jit-test counts execute_illegal's calls (ILLEGAL= in its
-state) and vectors/extra.txt has both outcomes for both forms.
+state) and vectors/extra.txt has both outcomes for both forms. Both
+end a decoded block (CFLOW_TRAP), as the table's invalid entry does: a
+true trap is a program exception, which takes the processor elsewhere
+wherever a port delivers one.
 
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
@@ -27,23 +30,23 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp b/SheepSha
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
-@@ -509,6 +509,16 @@
- 	  EXECUTE_0(isync),
+@@ -510,6 +510,16 @@
  	  PPC_I(ISYNC),
  	  X_form, 19, 150, CFLOW_NORMAL
-+	},
+ 	},
 +	{ "tw",
 +	  EXECUTE_0(tw),
 +	  PPC_I(TW),
-+	  X_form, 31, 4, CFLOW_NORMAL
++	  X_form, 31, 4, CFLOW_TRAP	/* a true trap is a program exception: the block ends there */
 +	},
 +	{ "twi",
 +	  EXECUTE_0(twi),
 +	  PPC_I(TWI),
-+	  D_form, 3, 0, CFLOW_NORMAL
- 	},
++	  D_form, 3, 0, CFLOW_TRAP	/* a true trap is a program exception: the block ends there */
++	},
  	{ "lbz",
  	  EXECUTE_LOADSTORE(nop, RA_or_0, D, true, 1, false, false),
+ 	  PPC_I(LBZ),
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp

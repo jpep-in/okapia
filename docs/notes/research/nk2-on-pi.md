@@ -1,8 +1,9 @@
 # The NanoKernel 2 route on the Raspberry Pi
 
 > Study 2026-12-06; done 2026-12-07 as "option C": the Trampoline stage in the engine's own process, one path on both
-> hosts (patch `0054`, `src/kernel/kernel_ppc.cpp`). Okapia paths are from the repository root; macemu paths are those
-> of a tree with patches 0001 to 0054 applied. Background: [Mac OS 9.1 to 9.2.2](macos9-nanokernel2.md),
+> hosts (patch `0054`, since folded into `0049` to `0052`; `src/kernel/kernel_ppc.cpp`). Okapia paths are from the
+> repository root; macemu paths are those of a tree with patches 0001 to 0053 applied. Background:
+> [Mac OS 9.1 to 9.2.2](macos9-nanokernel2.md),
 > [the switches' triage](nk2-switches-triage.md).
 
 ## In short
@@ -35,7 +36,7 @@
    `rom`.
 4. `TrampolineStage` (`:246`, called at `:542`): nothing for NanoKernel 1. For NanoKernel 2, the products
    `products-<hash>-<dev>-<MB>m-t<tree>-c1.bin` are taken if their size is `trampoline_products_size`; else
-   `trampoline_stage_here(rom, <products>.part, bootdev)` (`sheepshaver_glue.cpp:1089`) runs the stage, the `.part` is
+   `trampoline_stage_here(rom, <products>.part, bootdev)` (`sheepshaver_glue.cpp:1092`) runs the stage, the `.part` is
    renamed. `OKAPIA_TRAMPOLINE_PRODUCTS` names the file for the graft.
 5. PVR, `InitAll` (`:569`): the disks open only now. `init_emul_ppc`: `nk2_setup` grafts the products
    (`rom_patches.cpp:2916-2932`).
@@ -44,7 +45,7 @@
 ### The stage
 
 - **Its own CPU.** `trampoline_here` is set before `new sheepshaver_cpu()`, so the translator stays off for it
-  (`sheepshaver_glue.cpp:221`): the stage ends at the NanoKernel's entry, which only the interpreter's per-block hook
+  (`sheepshaver_glue.cpp:222`): the stage ends at the NanoKernel's entry, which only the interpreter's per-block hook
   sees. Its decode cache goes with the CPU.
 - **Mac RAM nothing uses yet**: the Trampoline loads, decompresses and builds there, behind the fake Open Firmware.
 - **A way out of `execute()`**: at the NanoKernel's entry `trampoline_nk_entry` writes the products and the loop leaves

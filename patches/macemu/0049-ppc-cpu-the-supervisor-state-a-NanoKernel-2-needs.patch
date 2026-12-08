@@ -15,8 +15,8 @@ SheepShaver's own route is unchanged.
   real 750/7400 does, kept in nk2_msr, nk2_spr and nk2_sr.
 - Exceptions through the kernel's vector table (nk2_raise_exception):
   SRR0/SRR1 set, MSR cleared as the architecture says, and the vector
-  taken; tw and twi end a block, since a true trap now vectors through
-  0x700.
+  taken; sc ends a block, since it now vectors through 0xc00 (a true
+  tw or twi, which end blocks since 0025, through 0x700).
 - The decrementer and the time base (nk2_check_decrementer), and the
   external interrupt from the port's interrupt controller (0051).
 - MSR[POW] as idle, THRM1/THRM2 answered as a cool processor.
@@ -32,6 +32,12 @@ SheepShaver's own route is unchanged.
   windows whose loads and stores go to the port's models (0051).
 - The USB shims' hook: on entering USBShimKeyboard or USBShimMouse,
   ExpandMem+0x294, if still clear, gets the ROM's "moveq #0,d0; rts".
+- The Trampoline stage's side of execute() (0050): at each block while
+  trampoline_stage is set, a 90 s watchdog and the stage's end at the
+  NanoKernel's entry (trampoline_dump), both leaving execute() through
+  return_site, as does the Trampoline's own exit. What a stage set is
+  put back by nk2_route_reset (the MSR, segment registers, SPRs and
+  decrementer) and trampoline_watchdog_reset (its count and clock).
 - diagnostics.h: PPC_DIAGNOSTICS (default 0) compiles the route's
   diagnostics, each read from an OKAPIA_DIAG_* variable once per call
   site (TRACEPC, TRAPS, WD_DUMP, TRAMP_STOP, the block ring).
@@ -46,12 +52,11 @@ docs/notes/research/macos9-nanokernel2.md.
 diff --git a/SheepShaver/jit-test/Makefile b/SheepShaver/jit-test/Makefile
 --- a/SheepShaver/jit-test/Makefile
 +++ b/SheepShaver/jit-test/Makefile
-@@ -22,7 +22,7 @@ CXXFLAGS := -g $(OPT) -std=gnu++14 -fwrapv -fno-strict-aliasing -w -MMD -MP $(DE
- CORE     := $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
+@@ -23,6 +23,7 @@ CORE     := $(KPX)/src/mathlib/ieeefp.cpp $(KPX)/src/mathlib/mathlib.cpp \
              $(KPX)/src/cpu/ppc/ppc-cpu.cpp $(KPX)/src/cpu/ppc/ppc-decode.cpp \
              $(KPX)/src/cpu/ppc/ppc-execute.cpp $(KPX)/src/utils/utils-cpuinfo.cpp \
--            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp
-+            $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp nk2_stubs.cpp
+             $(SRC)/CrossPlatform/vm_alloc.cpp testppc.cpp
++CORE     += nk2_stubs.cpp
  NAMES    := $(notdir $(CORE:.cpp=.o))
  JIT_SRC  := $(KPX)/src/cpu/jit_arm64/ppc-jit-arm64.cpp
  JIT_NAMES := $(NAMES) $(notdir $(JIT_SRC:.cpp=.o))
@@ -59,7 +64,7 @@ diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/nk2_stubs.cpp
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +/*
 + *  nk2_stubs.cpp - the NanoKernel 2 route's port side, absent from testppc
 + *
@@ -88,6 +93,7 @@ new file mode 100644
 +uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
 +uint32 heathrow_base = 0xf3000000;
 +uint32 trampoline_stage, trampoline_nk = 0x00f10000;
++bool trampoline_here, trampoline_done, trampoline_quit;
 +uint32 usb_shim_lo[2] = {0x22d5c0, 0x22eff0}, usb_shim_len[2] = {0x1a00, 0x1450}, usb_shim_rts0 = 0x3ac8;
 +uint64 diag_insns;
 +
@@ -120,7 +126,7 @@ new file mode 100644
 +void burgundy_poll(void) { unreachable("burgundy_poll"); }
 +void burgundy_read(uint32) { unreachable("burgundy_read"); }
 +void burgundy_write(uint32, uint32, int, bool) { unreachable("burgundy_write"); }
-+void trampoline_dump(powerpc_cpu *) { unreachable("trampoline_dump"); }
++bool trampoline_dump(powerpc_cpu *) { unreachable("trampoline_dump"); return false; }
 diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
 --- a/SheepShaver/jit-test/testppc.cpp
 +++ b/SheepShaver/jit-test/testppc.cpp
@@ -259,15 +265,15 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  #include <stdlib.h>
  #include <string.h>
  #include <assert.h>
-@@ -609,6 +610,274 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
+@@ -609,6 +610,294 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
  }
  #endif
  
 +// NanoKernel 2: the route and the MSR it models (ppc-execute.cpp), and the
-+// Trampoline stage, a child process of its own (open_firmware.cpp)
++// Trampoline stage, in this process before InitAll (open_firmware.cpp)
 +extern uint32 nk2_version, nk2_msr;
 +extern uint32 trampoline_stage, trampoline_nk;
-+extern void trampoline_dump(powerpc_cpu *);
++extern bool trampoline_dump(powerpc_cpu *);
 +
 +#if PPC_DIAGNOSTICS
 +#include <map>
@@ -353,24 +359,42 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 +}
 +#endif
 +
-+// The Trampoline stage's wall-clock cap, in its child process only: a stage
-+// that hangs ends after 90 s with where it was, and the parent sees it fail.
-+// With PPC_DIAGNOSTICS, the report adds the hottest PCs, their code and the last
-+// blocks; OKAPIA_DIAG_WD_DUMP=<prefix> the hottest back chains, and the ROM and
-+// RAM in <prefix>-rom.bin and <prefix>-ram.bin
-+static void trampoline_watchdog(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr24)
++// The Trampoline stage's wall-clock cap, while the stage runs only: a stage
++// that hangs ends after 90 s with where it was. True then: the caller leaves
++// execute(), and the stage fails (no products). With PPC_DIAGNOSTICS, the
++// report adds the hottest PCs, their code and the last blocks;
++// OKAPIA_DIAG_WD_DUMP=<prefix> the hottest back chains, and the ROM and RAM in
++// <prefix>-rom.bin and <prefix>-ram.bin
++// Its count and start time are per stage: a later stage in the same process
++// (a restart onto another ROM) arms it afresh (trampoline_watchdog_reset)
++static unsigned wd_visits;
++static time_t wd_t0;
++#if PPC_DIAGNOSTICS
++static std::map<uint32, unsigned> wd_hot;
++static std::map<std::vector<uint32>, unsigned> wd_chains;
++#endif
++void trampoline_watchdog_reset(void)
++{
++	wd_visits = 0;
++	wd_t0 = 0;
++#if PPC_DIAGNOSTICS
++	wd_hot.clear();
++	wd_chains.clear();
++#endif
++}
++static bool trampoline_watchdog(uint32 xpc, uint32 xlr, uint32 xr1, uint32 xr24)
 +{
 +	static const unsigned limit = 90;
-+	static unsigned visits;
-+	static time_t t0;
++	unsigned &visits = wd_visits;
++	time_t &t0 = wd_t0;
 +	++visits;
 +	if (!t0) {
 +		t0 = time(0);
 +		fprintf(stderr, "NK2 watchdog armed: %u s\n", limit);
 +	}
 +#if PPC_DIAGNOSTICS
-+	static std::map<uint32, unsigned> hot;
-+	static std::map<std::vector<uint32>, unsigned> chains;
++	std::map<uint32, unsigned> &hot = wd_hot;
++	std::map<std::vector<uint32>, unsigned> &chains = wd_chains;
 +	const char *wd_dump = DIAG_GETENV("OKAPIA_DIAG_WD_DUMP");
 +	if ((visits & 63) == 0) {
 +		hot[xpc]++;
@@ -388,7 +412,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 +	}
 +#endif
 +	if ((visits & 0xfff) != 0 || (unsigned)(time(0) - t0) <= limit)
-+		return;
++		return false;
 +#if PPC_DIAGNOSTICS
 +	if (wd_dump) {
 +		std::vector<std::pair<unsigned, const std::vector<uint32> *>> cv;
@@ -453,20 +477,22 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 +	}
 +#endif
 +	fflush(stderr);
-+	_exit(9);
++	return true;
 +}
 +
 +// The Trampoline stage's end: the Trampoline's jump into the NanoKernel (after
-+// ROM 1.7.1's rfi into the ROM's boot code). Its products go to the file the
-+// parent named, and the child exits with 5, the stage's success
-+static void trampoline_nk_entry(powerpc_cpu *cpu)
++// ROM 1.7.1's rfi into the ROM's boot code). Its products go to the file
++// trampoline_stage_here named, and execute() returns: true tells the caller
++// to leave
++extern bool trampoline_here, trampoline_done, trampoline_quit;
++static bool trampoline_nk_entry(powerpc_cpu *cpu)
 +{
 +	fprintf(stderr, "NK2 TRAMP NanoKernel entry at %08x, msr %08x:", trampoline_nk, nk2_msr);
 +	for (int i = 0; i < 32; i++)
 +		fprintf(stderr, " r%d=%08x", i, cpu->get_register(powerpc_registers::GPR(i)).i);
 +	fprintf(stderr, " lr=%08x\n", cpu->get_register(powerpc_registers::LR).i);
-+	trampoline_dump(cpu);
-+	exit(5);
++	trampoline_done = trampoline_dump(cpu);
++	return true;
 +}
 +
 +// The USB shims (USBShimKeyboard, USBShimMouse): on entering one, ExpandMem+0x294,
@@ -534,7 +560,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  void powerpc_cpu::execute(uint32 entry)
  {
  	bool invalidated_cache = false;
-@@ -705,6 +974,8 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -705,6 +994,8 @@ void powerpc_cpu::execute(uint32 entry)
  				di->opcode = opcode;
  				di->execute = ii->execute;
  				di++;
@@ -543,7 +569,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  #if PPC_EXECUTE_DUMP_STATE
  				if (dump_state) {
  					di->opcode = 0;
-@@ -739,6 +1010,30 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -739,6 +1030,31 @@ void powerpc_cpu::execute(uint32 entry)
  			// Execute all cached blocks
  		  pdi_execute:
  			for (;;) {
@@ -551,10 +577,11 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
 +				diag_trace_pc(pc(), lr(), gpr(1), gpr(3));
 +#endif
 +				if (trampoline_stage) {
-+					// The Trampoline stage's child process
-+					trampoline_watchdog(pc(), lr(), gpr(1), gpr(24));
-+					if (pc() == trampoline_nk)
-+						trampoline_nk_entry(this);
++					// The Trampoline stage (trampoline_stage_here)
++					if (trampoline_quit || trampoline_watchdog(pc(), lr(), gpr(1), gpr(24)))
++						goto return_site;
++					if (pc() == trampoline_nk && trampoline_nk_entry(this))
++						goto return_site;
 +				}
 +				usb_shim_hook_at(pc());
 +#if PPC_DIAGNOSTICS
@@ -574,7 +601,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  				const int r = bi->size % 4;
  				di = bi->di + r;
  				int n = (bi->size + 3) / 4;
-@@ -751,11 +1046,14 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -751,11 +1067,14 @@ void powerpc_cpu::execute(uint32 entry)
  				case 1: di[-1].execute(this, di[-1].opcode);
  					} while (--n > 0);
  				}
@@ -589,19 +616,19 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  				}
  #endif
  
-@@ -782,6 +1080,11 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -782,6 +1101,11 @@ void powerpc_cpu::execute(uint32 entry)
  #endif
    do_interpret:
  	for (;;) {
-+		if (trampoline_stage)
-+			trampoline_watchdog(pc(), lr(), gpr(1), gpr(24));
++		if (trampoline_stage && (trampoline_quit || trampoline_watchdog(pc(), lr(), gpr(1), gpr(24))))
++			goto return_site;
 +#if PPC_DIAGNOSTICS
 +		diag_trace_pc(pc(), lr(), gpr(1), gpr(3));
 +#endif
  		uint32 opcode = vm_read_memory_4(pc());
  		const instr_info_t *ii = decode(opcode);
  #if PPC_EXECUTE_DUMP_STATE
-@@ -797,7 +1100,13 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -797,7 +1121,13 @@ void powerpc_cpu::execute(uint32 entry)
  #else
  		assert(ii->execute.ptr() != 0);
  #endif
@@ -616,7 +643,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/k
  #if PPC_EXECUTE_DUMP_STATE
  		if (dump_state)
  			dump_registers();
-@@ -806,6 +1115,8 @@ void powerpc_cpu::execute(uint32 entry)
+@@ -806,6 +1136,8 @@ void powerpc_cpu::execute(uint32 entry)
  		if (++check_ticks_counter >= ppc_check_ticks_quantum) {
  			check_ticks_counter = 0;
  			powerpc_check_ticks();
@@ -664,21 +691,6 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/k
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
-@@ -513,12 +513,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
- 	{ "tw",
- 	  EXECUTE_0(tw),
- 	  PPC_I(TW),
--	  X_form, 31, 4, CFLOW_NORMAL
-+	  X_form, 31, 4, CFLOW_TRAP	/* NanoKernel 2: a true trap vectors through 0x700 (KernelTrapTable): the block ends */
- 	},
- 	{ "twi",
- 	  EXECUTE_0(twi),
- 	  PPC_I(TWI),
--	  D_form, 3, 0, CFLOW_NORMAL
-+	  D_form, 3, 0, CFLOW_TRAP	/* NanoKernel 2: a true trap vectors through 0x700 (KernelTrapTable): the block ends */
- 	},
- 	{ "lbz",
- 	  EXECUTE_LOADSTORE(nop, RA_or_0, D, true, 1, false, false),
 @@ -858,7 +858,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
  	{ "sc",
  	  EXECUTE_0(syscall),
@@ -699,7 +711,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  
  #include <stdio.h>
  #include <math.h>
-@@ -54,8 +55,155 @@
+@@ -54,8 +55,168 @@
   *	Illegal & NOP instructions
   **/
  
@@ -717,6 +729,19 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
 +uint32 nk2_putchar_insn, nk2_pte;
 +static char nk2_console_line[256];
 +static int nk2_console_line_len;
++// After a Trampoline stage run in this process (trampoline_stage_here): the supervisor state as a start finds it, the
++// MSR, segment registers, SPRs (its BATs, SDR1, SPRGs) and decrementer. nk2_putchar_insn and nk2_pte are the ROM
++// patches', made after the stage.
++void nk2_route_reset(void)
++{
++	nk2_msr = 0xf072;
++	memset(nk2_sr, 0, sizeof(nk2_sr));
++	memset(nk2_spr, 0, 1024 * sizeof(uint32));
++	nk2_dec_value = 0;
++	nk2_dec_tb = 0;
++	nk2_dec_armed = false;
++	nk2_console_line_len = 0;
++}
 +#if PPC_DIAGNOSTICS
 +// The last blocks run (ppc-cpu.cpp), for the watchdog's report and execute_illegal's
 +uint32 diag_block_ring[128][8];
@@ -784,7 +809,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
 +			of_summary();
 +#if PPC_DIAGNOSTICS
 +			if (DIAG_GETENV("OKAPIA_DIAG_TRAMP_STOP")) {
-+				extern void trampoline_dump(powerpc_cpu *);
++				extern bool trampoline_dump(powerpc_cpu *);
 +				trampoline_dump(this);
 +				exit(4);
 +			}
@@ -855,7 +880,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
  
  #if PPC_FLIGHT_RECORDER
-@@ -1098,6 +1246,10 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
+@@ -1098,6 +1259,10 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
  void powerpc_cpu::execute_syscall(uint32 opcode)
  {
  #ifdef SHEEPSHAVER
@@ -866,7 +891,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  	execute_illegal(opcode);
  #else
  	cr().set_so(0, execute_do_syscall && !execute_do_syscall(this));
-@@ -1267,28 +1419,45 @@ void powerpc_cpu::execute_mffs(uint32 opcode)
+@@ -1267,28 +1432,45 @@ void powerpc_cpu::execute_mffs(uint32 opcode)
  
  void powerpc_cpu::execute_mfmsr(uint32 opcode)
  {
@@ -915,7 +940,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  #else
  	default: execute_illegal(opcode);
  #endif
-@@ -1302,6 +1471,13 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+@@ -1302,6 +1484,13 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
  {
  	const uint32 spr = SPR::get(this, opcode);
  	const uint32 s = operand_RS::get(this, opcode);
@@ -929,7 +954,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  
  	switch (spr) {
  	case powerpc_registers::SPR_XER:	xer().set(s);	break;
-@@ -1310,6 +1486,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+@@ -1310,6 +1499,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
  	case powerpc_registers::SPR_VRSAVE:	vrsave() = s;	break;
  #ifndef SHEEPSHAVER
  	default: execute_illegal(opcode);
@@ -938,7 +963,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/s
  #endif
  	}
  
-@@ -1339,6 +1517,36 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
+@@ -1339,6 +1530,36 @@ static uint64 muldiv64(uint64 a, uint32 b, uint32 c)
  	return res.ll;
  }
  

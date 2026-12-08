@@ -10,17 +10,41 @@ tree in the shape of a Blue & White G3's (Grackle, Paddington mac-io,
 Heathrow PIC, Cuda, ADB, RTC, NVRAM, davbus with a Burgundy), and logs
 it.
 
-The Trampoline runs once per ROM file and boot device, in a child
-process the port starts with OKAPIA_TRAMPOLINE set to the ROM file
-(OKAPIA_TRAMPOLINE_DUMP, _BOOTDEV, _RAMSIZE alongside). At the
-NanoKernel's entry the child writes the products (the kernel, the 68k
-emulator, the ROM image, the tree, the page map) to a sparse file and
-exits; a watchdog ends it after 90 s. The port grafts the products into
+The Trampoline runs once per ROM file and boot device, a stage the port
+starts before InitAll in the engine's own process, on every host (a
+Raspberry Pi has no process to spawn): trampoline_stage_here(rom,
+products, bootdev) gives it a CPU of its own (its decode cache goes
+with it; the translator stays off for it), Mac RAM that nothing uses
+yet, and the synthetic Open Firmware. At the NanoKernel's entry
+trampoline_dump writes the products (the page the Trampoline maps at
+logical 0x68fef000, its HWInfo, its tree segment: what the graft reads)
+and execute() leaves through return_site (0049). The CPU is then
+deleted, Mac RAM cleared, and trampoline_reset puts back what the stage
+set: trampoline_stage (else the per-block hook and the watchdog stay
+armed), the watchdog's count and clock, the Open Firmware's tree and
+claims, RTAS's NVRAM, the route's MSR, segment registers, SPRs and
+decrementer (nk2_route_reset). The port grafts the products into
 SheepShaver's memory (0052) and caches them. RTAS, which the Mac OS
 calls later, is answered here too.
 
-sheepshaver_glue.cpp: the NanoKernel 2's registers at entry, the
-Trampoline's entry in the child, no translator for the child, no v1
+Every way the stage ends returns instead of exiting (on Circle exit()
+is a silent halt): the Trampoline's own exit service, the 90 s watchdog,
+a missing ROM file, a product outside RAM, a failed write. The stage's
+arguments are arguments, not environment variables. The products are
+one compact file of 0x182000 bytes (the page at +0, HWInfo at +0x1000,
+the tree segment at +0x2000), written straight through: a FAT card has
+no sparse files.
+
+Checked: the state the Macintosh's first instruction meets (the guest
+block, low memory, the kernel bank, the graft, Heathrow, the route's
+registers, the GPRs) is the same after a stage as after a start from
+the cache, byte for byte on the desktop for 9.0, 9.1 and 9.2.2, and by
+hash under QEMU raspi3b, where a Restart (a board reset) also meets it
+again. The stage takes 0.3 to 0.7 s on an M-series Mac, 5 s under QEMU
+(up to 20 s on a loaded host).
+
+sheepshaver_glue.cpp: the NanoKernel 2's registers at entry,
+trampoline_stage_here, no translator on the stage's CPU, no v1
 interrupt entry under NanoKernel 2 (interrupts reach it through the 0x500
 exception), and open_firmware.cpp, heathrow.cpp and burgundy.cpp
 included.
@@ -29,7 +53,7 @@ diff --git a/SheepShaver/src/kpx_cpu/open_firmware.cpp b/SheepShaver/src/kpx_cpu
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/open_firmware.cpp
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,560 @@
 +/*
 + *  open_firmware.cpp - Open Firmware for Apple's Trampoline, on the NanoKernel 2 route
 + *
@@ -57,6 +81,10 @@ new file mode 100644
 +
 +uint8 gGraft64[0x180000];	// the Trampoline's tree segment (logical 0x64000000), from its products
 +uint32 trampoline_stage, trampoline_stub, trampoline_nk = 0x00f10000;
++// The stage's arguments (trampoline_stage_here): the boot device as a New World Mac's firmware names it (cd:<map
++// entry>, disk:<map entry>, disk), and the file the products go to
++static const char *trampoline_bootdev, *trampoline_products;
++bool trampoline_quit;		// the Trampoline called the client interface's exit
 +static uint32 of_calls;
 +static std::map<std::string, unsigned> of_count;
 +
@@ -283,7 +311,7 @@ new file mode 100644
 +	of_str_prop(chip, "input-encoding-types", "16bit-BE-signed-linear"); of_str_prop(chip, "output-encoding-types", "16bit-BE-signed-linear");
 +	of_int_prop(chip, "sub-frame", {0});
 +	static char of_bootpath[96]; of_bootpath[0] = 0;
-+	if (const char *bd = getenv("OKAPIA_TRAMPOLINE_BOOTDEV")) {	// the boot device as a New World Mac's firmware names it (cd:<map entry>)
++	if (const char *bd = trampoline_bootdev) {	// the boot device as a New World Mac's firmware names it (cd:<map entry>)
 +		// A PCI node of its own that no Apple driver claims; SheepShaver's CD driver answers DriverGestalt for it
 +		// ('nmrg' = this node, 'intf' scsi, 'dvrf' target = the unit address 3, 'ofpt' = the map entry), as Blue does
 +		int cd = of_add(pci, "okapia,cd@3");
@@ -436,7 +464,9 @@ new file mode 100644
 +	} else if (svc == "quiesce") {
 +		OFD("(last call before the Mac OS)");
 +	} else if (svc == "exit") {
-+		fprintf(stderr, "OF exit after %u calls\n", of_calls); exit(3);
++		// The Trampoline gave up: the stage leaves execute() at the next block (ppc-cpu.cpp), with no products
++		fprintf(stderr, "OF exit after %u calls\n", of_calls);
++		trampoline_quit = true;
 +	} else {
 +		OFD("UNKNOWN service (nargs %u nret %u)", nargs, nret); status = (uint32)-1;
 +	}
@@ -453,7 +483,7 @@ new file mode 100644
 +// The BOOT-SCRIPT's work: returns the Trampoline's entry point
 +uint32 trampoline_load(const char *file, uint32 ram)
 +{
-+	FILE *f = fopen(file, "rb"); if (!f) { fprintf(stderr, "NK2 TRAMP: cannot open %s\n", file); exit(1); }
++	FILE *f = fopen(file, "rb"); if (!f) { fprintf(stderr, "NK2 TRAMP: cannot open %s\n", file); return 0; }
 +	std::vector<uint8> d; { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n); fread(d.data(), 1, n, f); fclose(f); }
 +	auto num = [&](const char *key) { const char *s = strstr((const char *)d.data(), key); return s ? (uint32)strtoul(s - 7, 0, 16) : 0u; };
 +	uint32 elf_off = num("constant elf-offset"), elf_size = num("constant elf-size"), lz_off = num("constant lzss-offset"), lz_size = num("constant lzss-size");
@@ -493,14 +523,15 @@ new file mode 100644
 +}
 +
 +// The Trampoline's products, at its entry into the NanoKernel: only what the graft reads, in a sparse file
-+void trampoline_dump(powerpc_cpu *cpu)
++bool trampoline_dump(powerpc_cpu *cpu)
 +{
-+	const char *f = getenv("OKAPIA_TRAMPOLINE_DUMP"); if (!f) return;
-+	FILE *o = fopen(f, "wb"); if (!o) return;
++	const char *f = trampoline_products; if (!f) return false;
++	FILE *o = fopen(f, "wb"); if (!o) { fprintf(stderr, "NK2 TRAMP: cannot write %s\n", f); return false; }
 +	extern uint32 nk2_ram_size;
-+	// The products file has a fixed layout, whatever the RAM size: the page the Trampoline maps at logical 0x68fef000
-+	// at +0x3000, its HWInfo at +0x8000, its tree segment (logical 0x64000000) at +0x5600000: where a 128 MB
-+	// Trampoline puts them. Elsewhere they are where its ConfigInfo (r3) page map says (segment 6) and r9 points.
++	// The products file is compact, 0x182000 bytes whatever the RAM size (a FAT card has no sparse files): the page the
++	// Trampoline maps at logical 0x68fef000 at +0, its HWInfo at +0x1000, its tree segment (logical 0x64000000, 0x180
++	// pages) at +0x2000. In RAM they are where its ConfigInfo (r3) page map says (segment 6) and r9 points; 128 MB puts
++	// them at 0x3000, 0x8000 and 0x5600000.
 +	const uint32 ci = cpu ? cpu->get_register(powerpc_registers::GPR(3)).i : 0x3000;
 +	const uint32 hw = cpu ? cpu->get_register(powerpc_registers::GPR(9)).i : 0x8000;
 +	uint32 page = 0x3000, tree = 0x05600000, tree_pages = 0x180;
@@ -514,17 +545,26 @@ new file mode 100644
 +		}
 +	}
 +	if (tree_pages > 0x180) { fprintf(stderr, "NK2 TRAMP: tree segment of %#x pages, the products keep 0x180\n", tree_pages); tree_pages = 0x180; }
-+	const uint32 part[3][3] = {{0x3000, page, 0x1000}, {0x8000, hw, 0x1000}, {0x05600000, tree, tree_pages << 12}};
++	const uint32 part[3][3] = {{0x0000, page, 0x1000}, {0x1000, hw, 0x1000}, {0x2000, tree, 0x180000}};
++	static const uint8 zero[0x1000] = {0};
++	bool ok = true;
 +	for (int k = 0; k < 3; k++) {
-+		if (part[k][1] + part[k][2] > nk2_ram_size) { fprintf(stderr, "NK2 TRAMP: product at %08x outside RAM\n", part[k][1]); continue; }
-+		fseek(o, part[k][0], SEEK_SET);
-+		for (uint32 a = 0; a < part[k][2]; a += 0x1000) fwrite(Mac2HostAddr(part[k][1] + a), 1, 0x1000, o);
++		const uint32 have = k == 2 ? tree_pages << 12 : part[k][2];
++		const bool in_ram = part[k][1] + have <= nk2_ram_size;
++		if (!in_ram) { fprintf(stderr, "NK2 TRAMP: product at %08x outside RAM\n", part[k][1]); ok = false; }
++		for (uint32 a = 0; a < part[k][2]; a += 0x1000)		// in order: the file is written straight through
++			if (fwrite(in_ram && a < have ? Mac2HostAddr(part[k][1] + a) : zero, 1, 0x1000, o) != 0x1000) ok = false;
 +	}
 +	fprintf(stderr, "NK2 TRAMP: products from RAM %u MB: page 68fef000 at %08x, HWInfo at %08x, tree at %08x (%#x pages)\n",
 +		nk2_ram_size >> 20, page, hw, tree, tree_pages);
-+	fflush(o); if (ftruncate(fileno(o), 0x05780000) != 0) fprintf(stderr, "NK2 TRAMP: ftruncate failed\n");
-+	fclose(o); fprintf(stderr, "NK2 TRAMP: products written to %s\n", f);
++	if (fclose(o) != 0) ok = false;
++	if (!ok) { remove(f); fprintf(stderr, "NK2 TRAMP: products NOT written to %s\n", f); return false; }
++	fprintf(stderr, "NK2 TRAMP: products written to %s\n", f);
++	return true;
 +}
++
++// The compact products file's size (kernel_ppc.cpp checks a cached one against it)
++extern const uint32 trampoline_products_size = 0x182000;
 +
 +// RTAS, tokens as our Open Firmware numbered them (nvram-fetch 1, nvram-store 2, get-time-of-day 3, set-time-of-day 4,
 +// system-reboot 5, power-off 6, set/get-time-for-power-on 7/8, event-scan 9, check-exception 10, read/write-pci-config 11/12)
@@ -549,6 +589,30 @@ new file mode 100644
 +	}
 +	ret(0, st);
 +	return 0;
++}
++
++// The stage (trampoline_stage_here, sheepshaver_glue.cpp): set while it runs, and whether it reached the NanoKernel's
++// entry and trampoline_dump wrote the products whole
++bool trampoline_here, trampoline_done;
++void trampoline_args(const char *bootdev, const char *products) { trampoline_bootdev = bootdev; trampoline_products = products; }
++
++// After it: what the stage left in this file and in the route's models, as a start finds them. Mac RAM, the CPU and
++// its decode cache are the caller's (cleared, deleted).
++void trampoline_reset(void)
++{
++	extern void nk2_route_reset(void), trampoline_watchdog_reset(void);
++	trampoline_stage = 0;		// else the per-block hook and the watchdog stay armed into Mac OS
++	trampoline_watchdog_reset();
++	trampoline_stub = 0;
++	trampoline_bootdev = trampoline_products = NULL;
++	trampoline_quit = false;
++	of_calls = 0; of_ms = 0; of_lzss_phys = 0;
++	of_count.clear();
++	std::vector<OFNode>().swap(of_nodes);
++	std::vector<OFInst>().swap(of_insts);
++	std::vector<std::pair<uint32, uint32>>().swap(of_free);
++	memset(rtas_nvram, 0, sizeof(rtas_nvram));		// its NVRAM partition: a start never saw it
++	nk2_route_reset();
 +}
 diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 --- a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
@@ -578,21 +642,21 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  	// Make sure the SIGSEGV handler can access CPU registers
  	friend sigsegv_return_t sigsegv_handler(sigsegv_info_t *sip);
  };
-@@ -204,8 +215,12 @@ sheepshaver_cpu::sheepshaver_cpu()
- 		enable_jit();
+@@ -205,6 +216,13 @@ sheepshaver_cpu::sheepshaver_cpu()
  #endif
  #if PPC_ENABLE_JIT_ARM64
--	if (PrefsFindBool("jit"))
-+	// Not in the Trampoline stage (the child process that runs Apple's Trampoline, OKAPIA_TRAMPOLINE): it ends at
-+	// the NanoKernel's entry, which only the interpreter's per-block hooks see; it runs once per ROM, products cached
-+	if (PrefsFindBool("jit") && getenv("OKAPIA_TRAMPOLINE") == NULL)
- 		enable_jit_arm64();
-+	else if (PrefsFindBool("jit"))
+ 	bool jit = PrefsFindBool("jit");
++	// Not on the Trampoline stage's CPU (trampoline_stage_here): it ends at the NanoKernel's entry, which only the
++	// interpreter's per-block hooks see; it runs once per ROM, products cached
++	extern bool trampoline_here;
++	if (jit && trampoline_here) {
 +		fprintf(stderr, "ppc-jit: not for the Trampoline stage: the interpreter runs it\n");
++		jit = false;
++	}
+ 	if (jit)
+ 		enable_jit_arm64();
  	ppc_jit_arm64_irq_hook = jit_test_irq;
- #endif
- }
-@@ -940,6 +955,15 @@ void init_emul_ppc(void)
+@@ -941,6 +959,15 @@ void init_emul_ppc(void)
  	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
  	WriteMacInt32(XLM_RUN_MODE, MODE_68K);
  
@@ -608,7 +672,7 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  #if ENABLE_MON
  	// Install "regs" command in cxmon
  	mon_add_command("regs", dump_registers, "regs                     Dump PowerPC registers\n");
-@@ -965,6 +989,15 @@ bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
+@@ -966,6 +993,15 @@ bool ppc_sample(uint32 *p_pc, uint32 *p_r24, int *p_depth)
  	return true;
  }
  
@@ -624,25 +688,54 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  // And how often each GPR was read or written since the last call (32
  // counts, then zeroed): false unless built with PPC_PROFILE_REGS_USE.
  bool ppc_regs_use(uint64 *p_counts)
-@@ -1040,6 +1073,17 @@ void emul_ppc(uint32 entry)
- 	ppc_cpu->start_log();
- #endif
- 	// start emulation loop and enable code translation or caching
-+	if (const char *trampoline = getenv("OKAPIA_TRAMPOLINE")) {	// Apple's Trampoline behind our Open Firmware
-+		extern uint32 trampoline_load(const char *, uint32), trampoline_stub, nk2_msr;
-+		entry = trampoline_load(trampoline, RAMSize);
-+		for (int i = 0; i < 32; i++)
-+			ppc_cpu->set_register(powerpc_registers::GPR(i), any_register((uint32)0));
-+		ppc_cpu->set_register(powerpc_registers::GPR(1), any_register((uint32)0x0007f000));
-+		ppc_cpu->set_register(powerpc_registers::GPR(5), any_register(trampoline_stub));
-+		// ME and FP, real mode, as the boot script asks. FP: Open Firmware's PowerPC binding starts a client with
-+		// MSR[FP] set (8.2.1), and the Trampoline uses the FPU without setting it
-+		nk2_msr = 0x00003000;
-+	}
+@@ -1044,6 +1080,46 @@ void emul_ppc(uint32 entry)
  	ppc_cpu->execute(entry);
  }
  
-@@ -1066,6 +1110,11 @@ void HandleInterrupt(powerpc_registers *r)
++/*
++ *  The Trampoline stage, before InitAll: Apple's Trampoline (the <CHRP-BOOT> file rom) runs on a CPU of its own, in Mac
++ *  RAM nothing uses yet, behind the fake Open Firmware, until its jump into the NanoKernel, where trampoline_dump writes
++ *  the products to the file named and execute() returns. Then everything it touched is put back as a start finds it:
++ *  its CPU and decode cache deleted, Mac RAM cleared, the route's models reset (trampoline_reset). The start that
++ *  follows is the one a cached start makes. False when there are no products: the ROM file unreadable, the Trampoline's
++ *  own exit, the watchdog, a write that failed.
++ */
++
++bool trampoline_stage_here(const char *rom, const char *products, const char *bootdev)
++{
++	extern uint32 trampoline_load(const char *, uint32), trampoline_stub, nk2_msr;
++	extern bool trampoline_here, trampoline_done;
++	extern void trampoline_reset(void), trampoline_args(const char *, const char *);
++	if (rom == NULL || products == NULL || ppc_cpu != NULL)
++		return false;
++	trampoline_args(bootdev, products);
++	trampoline_here = true;		// before the CPU: it keeps the translator off
++	trampoline_done = false;
++	sheepshaver_cpu *cpu = new sheepshaver_cpu();
++	ppc_cpu = cpu;
++	if (const uint32 entry = trampoline_load(rom, RAMSize)) {
++		for (int i = 0; i < 32; i++)
++			cpu->set_register(powerpc_registers::GPR(i), any_register((uint32)0));
++		cpu->set_register(powerpc_registers::GPR(1), any_register((uint32)0x0007f000));
++		cpu->set_register(powerpc_registers::GPR(5), any_register(trampoline_stub));
++		// ME and FP, real mode, as the boot script asks. FP: Open Firmware's PowerPC binding starts a client with
++		// MSR[FP] set (8.2.1), and the Trampoline uses the FPU without setting it
++		nk2_msr = 0x00003000;
++		cpu->execute(entry);
++	}
++	const bool done = trampoline_done;
++	trampoline_here = false;
++	ppc_cpu = NULL;
++	delete cpu;
++	memset(RAMBaseHost, 0, RAMSize);
++	trampoline_reset();
++	return done;
++}
++
+ /*
+  *  Handle PowerPC interrupt
+  */
+@@ -1067,6 +1143,11 @@ void HandleInterrupt(powerpc_registers *r)
  	SDL_PumpEvents();
  #endif
  
@@ -654,7 +747,7 @@ diff --git a/SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp b/SheepShaver/src/kpx_
  	// An interrupt the Mac cannot take now stays asserted until it can, as a VIA's level does. TriggerInterrupt()
  	// is one edge, and an edge that met a nested interrupt, the nanokernel on its own stack or an EMUL_OP under a
  	// raised 68k mask was dropped while its source stayed set in InterruptFlags: the next one merged with it, and
-@@ -1368,3 +1417,7 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
+@@ -1369,3 +1450,7 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
  	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
  	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
  }

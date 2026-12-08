@@ -16,9 +16,10 @@ only when nk2_version is set:
   block that opens with one tests MSR[FP] at its entry.
 - The decrementer and the interrupt controller polled at the translator's
   own poll.
-- PPC_JIT_BLOCK_BITS sets the number of translation slots: 2^16 by
-  default (16 MB of code); a 9.1 boot makes about 118 K translations,
-  so a port with the memory builds with 18.
+- The number of translation slots (PPC_JIT_BLOCK_BITS, 0027): a 9.1
+  boot makes about 118 K translations and with the default 2^16 forgets
+  everything 6-7 times on the way to the Finder, so a port with the
+  memory builds with 18.
 
 With PPC_DIAGNOSTICS: OKAPIA_DIAG_JIT_COLDHIST, _PCHIST and _XLATE
 (where cold accesses, hot PCs and translation time go),
@@ -42,12 +43,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  #include <cstddef>
  #include <cstdio>
-@@ -69,11 +71,77 @@ void (*ppc_jit_arm64_irq_hook)(void);
+@@ -69,23 +71,93 @@ void (*ppc_jit_arm64_irq_hook)(void);
  // The block the port placed (vm.hpp): the only memory translated accesses
  // reach without a call
  extern uint32 gGuestLow, gGuestSize;
--static inline uint32 guest_low(void) { return gGuestLow; }
--static inline uint32 guest_size(void) { return gGuestSize; }
 +// NanoKernel 2 (src/common/sheepshaver/main_okapia.cpp): Mac OS RAM is at
 +// logical 0, backed by the block's RAM (nk2_ram_base), and vm.hpp routes it
 +// before anything else. The direct window is then that RAM alone; everything else
@@ -55,13 +54,29 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +// cold path, which asks vm.hpp, and every cold store goes through vm.hpp's
 +// writer, so that the device models see it.
 +extern uint32 nk2_version, nk2_ram_size, nk2_ram_base;
-+static inline uint32 guest_low(void) { return nk2_version ? 0 : gGuestLow; }
-+static inline uint32 guest_size(void) { return nk2_version ? nk2_ram_size : gGuestSize; }
-+static inline uintptr guest_base(void) { return nk2_version ? (uintptr)VMBaseDiff + nk2_ram_base : (uintptr)VMBaseDiff; }
+ static inline uint32 guest_low(void)
+ {
++	if (nk2_version)
++		return 0;
+ 	return gGuestLow;
+ }
+ static inline uint32 guest_size(void)
+ {
++	if (nk2_version)
++		return nk2_ram_size;
+ 	return gGuestSize;
+ }
+ // The host address of guest address 0
+ static inline uintptr guest_base(void)
+ {
++	if (nk2_version)
++		return (uintptr)VMBaseDiff + nk2_ram_base;
+ 	return (uintptr)VMBaseDiff;
+ }
  #else
  static inline uint32 guest_low(void) { return 0; }
  static inline uint32 guest_size(void) { return 0; }
-+static inline uintptr guest_base(void) { return (uintptr)VMBaseDiff; }
+ static inline uintptr guest_base(void) { return (uintptr)VMBaseDiff; }
 +static const uint32 nk2_version = 0;
 +#endif
 +// The MSR the NanoKernel 2 route models (ppc-execute.cpp), and the flag a
@@ -122,7 +137,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #endif
  
  // What the translator reads in the CPU
-@@ -92,6 +160,10 @@ struct ppc_jit_access {
+@@ -104,6 +176,10 @@ struct ppc_jit_access {
  	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
  	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
  	static void trigger_interrupt(powerpc_cpu *cpu) { cpu->trigger_interrupt(); }
@@ -133,7 +148,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  typedef ppc_jit_access::instr_info_t instr_info_t;
  typedef void (*handler_fn)(powerpc_cpu *, uint32);
-@@ -427,6 +499,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
+@@ -439,6 +515,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
  uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
  uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
  uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
@@ -142,11 +157,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
  uint32 *fsave_thunk, *frestore_thunk;	// d16-d31 to fcache_save and back (a stub's call to C)
  uint64 fcache_save[16];
-@@ -436,11 +510,40 @@ uint64 fcache_save[16];
+@@ -448,11 +526,40 @@ uint64 fcache_save[16];
  uint64 mem_cold_offset(uint32 off)
  {
  	const uint32 ea = off + guest_low();
--	return (uint64)((uintptr)vm_do_get_real_address(ea) - (uintptr)VMBaseDiff);
 +#if PPC_DIAGNOSTICS
 +	if ((++jit_cold_loads & 255) == 0 && jit_coldhist_on) {
 +		jit_coldhist[ea >> 20]++;
@@ -154,7 +168,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			jit_coldhist_kb[(ea - 0x68f00000u) >> 12]++;
 +	}
 +#endif
-+	return (uint64)((uintptr)vm_do_get_real_address(ea) - guest_base());
+ 	return (uint64)((uintptr)vm_do_get_real_address(ea) - guest_base());
  }
 +// NanoKernel 2: a store outside the direct window, through vm.hpp's writer
 +// (the device models hook it there). x0 = the offset from the window's low
@@ -184,13 +198,12 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  typedef uint64 (*enter_fn)(void *code);
  enter_fn jit_enter;
-@@ -476,8 +579,50 @@ void emit_poison(void)
- void build_thunks(powerpc_cpu *cpu)
- {
+@@ -490,6 +597,50 @@ void build_thunks(powerpc_cpu *cpu)
  	powerpc_registers *regs = ppc_jit_access::regs(cpu);
--	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
-+	mem_fast_ok = guest_size() != 0 && (nk2_version || guest_low() >= 0x3000)
+ 	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
  		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
++	if (nk2_version)		// NanoKernel 2: Mac OS RAM at logical 0, which vm.hpp routes before anything else
++		mem_fast_ok = guest_size() != 0 && guest_size() <= 0x5fffe000;
 +	win2_ok = false;
 +	n_xwin = 0;
 +#ifdef VM_PORT_PLACES_GUEST
@@ -236,16 +249,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	write_begin();
  	uint32 *start = code_ptr;
  
-@@ -490,7 +635,7 @@ void build_thunks(powerpc_cpu *cpu)
- 	STP_x(25, 26, SP, 64);
- 	STP_x(27, 28, SP, 80);
- 	MOV_ximm(X_REGS, (uintptr)regs);
--	MOV_ximm(X_BASE, (uintptr)VMBaseDiff);
-+	MOV_ximm(X_BASE, guest_base());
- 	MOV_ximm(X_SIZE, guest_size());
- 	move_pinned(false);
- 	LDR_wi(W_CR, X_REGS, OFF_CR);
-@@ -632,6 +777,39 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -644,6 +795,39 @@ void build_thunks(powerpc_cpu *cpu)
  	ADD_xi(SP, SP, 144);
  	RET();
  
@@ -285,24 +289,16 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	// The cached FPRs (d16-d31) around a stub's call to C, which may
  	// clobber them, while the block goes on with them afterwards. Kept in
  	// memory, not on the stack: a handler that leaves exits from inside
-@@ -730,7 +908,15 @@ struct block_entry {
- 	uint32 head;			// its entry's own first word, while it is marked
- 	bool marked;
- };
--const unsigned BLOCK_BITS = 16;
-+// 2^16 slots, 32 K translations, by default: 4 MB of table, 2 MB of source words,
-+// 16 MB of code. A Mac OS 9.1 boot under NanoKernel 2 makes about 118 K and, with
-+// 2^16, flushes everything 6-7 times on the way to the Finder: a port with the
-+// memory builds with -DPPC_JIT_BLOCK_BITS=18 (16 MB of table, 8 MB of source words;
-+// the code buffer's default grows with it, PPC_JIT_CODE_SIZE).
-+#ifndef PPC_JIT_BLOCK_BITS
-+#define PPC_JIT_BLOCK_BITS 16
-+#endif
-+const unsigned BLOCK_BITS = PPC_JIT_BLOCK_BITS;
- const unsigned BLOCK_SLOTS = 1u << BLOCK_BITS;
- const unsigned BLOCK_MAX = BLOCK_SLOTS / 2;		// beyond that, everything is forgotten
- block_entry *block_table;
-@@ -948,6 +1134,8 @@ struct stub_t {
+@@ -746,6 +930,8 @@ struct block_entry {
+ // 16 MB of code. A port with the memory, for a guest that translates more, builds
+ // with -DPPC_JIT_BLOCK_BITS=18 (16 MB of table, 8 MB of source words; the code
+ // buffer's default grows with it, PPC_JIT_CODE_SIZE).
++// NanoKernel 2: a Mac OS 9.1 boot makes about 118 K translations and, with 2^16,
++// flushes everything 6-7 times on the way to the Finder.
+ #ifndef PPC_JIT_BLOCK_BITS
+ #define PPC_JIT_BLOCK_BITS 16
+ #endif
+@@ -967,6 +1153,8 @@ struct stub_t {
  	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
  	bool fcached;			// d16-d31 hold FPRs there
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
@@ -311,7 +307,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -984,6 +1172,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -1003,6 +1191,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fprf = cx.fprf;
  	t->fprf_single = cx.fprf_single;
  	t->fcached = false;
@@ -320,7 +316,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -1406,11 +1596,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
+@@ -1425,11 +1615,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
  	switch (op >> 26) {
  	case 6: case 17: case 46: case 47:
  		return false;
@@ -335,7 +331,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			return false;
  		}
  	}
-@@ -2217,6 +2410,28 @@ int translate_dcbz(uint32 op)
+@@ -2236,6 +2429,28 @@ int translate_dcbz(uint32 op)
  enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
         M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
  
@@ -364,7 +360,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // The value stfs stores, as fp_store_single_convert computes it, from FPR r
  // into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
  // as the host's FPCR stands, as the handler's C conversion) inside. No flag.
-@@ -2305,6 +2520,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -2324,6 +2539,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	emit(word ^ UXTW);
  	cold->access = word;
  	cold->back = code_ptr;
@@ -375,7 +371,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	switch (kind) {
  	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
  		if (kind == M_LWZ) REV_w(t, t);
-@@ -2637,6 +2856,26 @@ int translate_fp(uint32 op)
+@@ -2656,6 +2875,26 @@ int translate_fp(uint32 op)
  	return r;
  }
  
@@ -402,7 +398,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  int translate_native(uint32 op)
  {
  	switch (op >> 26) {
-@@ -2669,6 +2908,7 @@ int translate_native(uint32 op)
+@@ -2688,6 +2927,7 @@ int translate_native(uint32 op)
  		case 33: return translate_crop(op, 1, false, true);			// crnor
  		case 193: return translate_crop(op, 2, false, false);		// crxor
  		case 289: return translate_crop(op, 2, true, false);		// creqv
@@ -410,7 +406,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		}
  		return T_NONE;
  	}
-@@ -2738,6 +2978,8 @@ int translate_native(uint32 op)
+@@ -2757,6 +2997,8 @@ int translate_native(uint32 op)
  		case 150: return translate_stwcx(op);
  		case 19: return translate_mfcr(op);
  		case 144: return translate_mtcrf(op);
@@ -419,7 +415,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		case 598: case 854:								// sync, eieio
  		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
  			return T_NEXT;								// kpx's nop
-@@ -2812,6 +3054,30 @@ void emit_stubs(void)
+@@ -2831,6 +3073,30 @@ void emit_stubs(void)
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
  		case STUB_MEM:
@@ -450,7 +446,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			// The access again, as vm.hpp routes it: [x20, x16], x16 the
  			// thunk's offset; the block goes on after its own access
  			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
-@@ -2881,15 +3147,137 @@ void emit_stubs(void)
+@@ -2900,15 +3166,137 @@ void emit_stubs(void)
  	n_stubs = 0;
  }
  
@@ -549,14 +545,13 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +	fprintf(stderr, "\n");
 +}
 +void xl_report_exit(void) { xl_report("exit"); }
-+#else
-+#define compile_block_impl compile_block		// no timing around it
++// The translation itself, just below, under the name the wrapper calls
++#define compile_block compile_block_impl
 +#endif
 +
  // Translates the block at pc, into its entry if it has one; everything is
  // forgotten first if any table is short of room (flush_generation then moves)
--uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
-+uint32 *compile_block_impl(powerpc_cpu *cpu, uint32 pc)
+ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  {
  	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
  		flush_all(cpu);
@@ -589,24 +584,22 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	cx.cpu = cpu;
  	cx.pc = pc;
  	blk_pc = pc;
-@@ -2907,9 +3295,15 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
- 	unsigned n = 0;
+@@ -2927,9 +3315,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	bool ended = false;
  	while (n < sw.block_max) {
--		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS)
-+		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS) {
+ 		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS) {
 +#if PPC_DIAGNOSTICS
 +			xl.last_end = XE_SPACE;
 +#endif
  			break;
-+		}
+ 		}
  		const uint32 opcode = vm_read_memory_4(cx.pc);
 +		if (nk2_version && !fp_tested && powerpc_cpu::is_fp_opcode(opcode))
 +			break;	// FP-unavailable: the first FPU instruction opens the next block (above)
  		src_words[n_src + n] = opcode;
  		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
  		gslot_before(opcode);
-@@ -2940,6 +3334,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -2960,6 +3353,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		}
  		if (r == T_END) {
  			ended = true;
@@ -621,7 +614,15 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			break;
  		}
  		cx.pc += 4;
-@@ -3072,10 +3474,16 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
+@@ -3018,6 +3419,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 	write_end(start, code_ptr);
+ 	return start;
+ }
++#undef compile_block		// the wrapper's name again (PPC_DIAGNOSTICS)
+ 
+ /*
+  *  Coherence: marks, and the compare that lifts them
+@@ -3092,10 +3494,16 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
  		if (e->src + e->n == n_src)
  			n_src = e->src;
  		stats.in_place++;
@@ -638,7 +639,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
  	if (generation == flush_generation) {
  		write_begin();
-@@ -3115,12 +3523,296 @@ void print_stats(void)
+@@ -3135,12 +3543,296 @@ void print_stats(void)
  	char line[1024];
  	ppc_jit_arm64_report(line, sizeof line);
  	fprintf(stderr, "ppc-jit: %s\n", line);
@@ -935,7 +936,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #ifndef JIT_PPC_OWN_MEMORY
  void *jit_ppc_host_alloc_code(size_t size)
  {
-@@ -3148,13 +3840,14 @@ void jit_ppc_host_poll(void)
+@@ -3168,6 +3860,7 @@ void jit_ppc_host_poll(void)
  		return;
  	poll_next = now + poll_period;
  	powerpc_check_ticks();
@@ -943,15 +944,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #endif
  }
  #endif
- 
- int ppc_jit_arm64_report(char *buf, size_t size)
- {
--	return snprintf(buf, size,
-+	int n = snprintf(buf, size,
- 		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
- 		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
- 		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
-@@ -3165,6 +3858,12 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+@@ -3185,6 +3878,11 @@ int ppc_jit_arm64_report(char *buf, size_t size)
  		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
  		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
  		stats.gslot_blocks, stats.gslot_loads);
@@ -960,16 +953,11 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +		n += snprintf(buf + n, size - n, " cold_loads=%lu cold_stores=%lu polls=%lu poll_exc=%lu interp_blocks=%lu",
 +			jit_cold_loads, jit_cold_stores, jit_polls, jit_poll_exc, jit_interp_blocks);
 +#endif
-+	return n;
+ 	return n;
  }
  
- bool ppc_jit_arm64_init(void)
-@@ -3209,12 +3908,33 @@ bool ppc_jit_arm64_init(void)
- 			sw.decline[sw.n_decline++] = opcd | (xo << 16);
- 			d = *end ? end + 1 : end;
- 		}
--	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", 16 * 1024 * 1024) & ~(size_t)4095;
-+	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", (size_t)16 * 1024 * 1024 << (BLOCK_BITS - 16)) & ~(size_t)4095;	// grows with the table
+@@ -3233,9 +3931,30 @@ bool ppc_jit_arm64_init(void)
+ 	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", (size_t)16 * 1024 * 1024 << (BLOCK_BITS - 16)) & ~(size_t)4095;	// grows with the table
  	if (sw.code_size < 256 * 1024)
  		sw.code_size = 256 * 1024;
 +#if PPC_DIAGNOSTICS
@@ -999,23 +987,13 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	sw.poison = 0;
  	if (const char *p = getenv("PPC_JIT_POISON")) {
  		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
-@@ -3346,24 +4066,85 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3367,6 +4086,30 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  		if (flush_pending)
  			flush_all(cpu);
  		const uint32 pc = regs->pc;
--		block_entry *e = block_find(pc);
--		uint32 *code;
--		if (e) {
--			code = resolve(cpu, e, &site);
--			lut_set(pc, code);		// whatever sent us here may look this PC up again
--		} else
--			code = compile_block(cpu, pc);
--		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
--			// Its exit branches straight here from now on
--			write_begin();
--			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
--			write_end(site, site + 1);
--			stats.links++;
++#if PPC_DIAGNOSTICS
++		bool chk = false;			// PPC_JIT_CHECK, below
++#endif
 +		if (jit_fp_off) {
 +			// The block left at its entry, MSR[FP] clear: by single steps
 +			jit_fp_off = 0;
@@ -1024,7 +1002,9 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			jit_interp_blocks++;
 +#endif
 +			site = NULL;
-+		} else if (nk2_version && cpu->nk2_jit_hooked(pc)) {
++			goto poll;
++		}
++		if (nk2_version && cpu->nk2_jit_hooked(pc)) {
 +			// PCs where the interpreter's loop runs a NanoKernel 2 hook at a
 +			// block's start are never translated, so nothing translated reaches
 +			// them: the interpreter runs that block here, hook first
@@ -1033,49 +1013,45 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			jit_interp_blocks++;
 +#endif
 +			site = NULL;
-+		} else {
-+			block_entry *e = block_find(pc);
-+			uint32 *code;
-+			if (e) {
-+				code = resolve(cpu, e, &site);
-+				lut_set(pc, code);		// whatever sent us here may look this PC up again
-+			} else
-+				code = compile_block(cpu, pc);
-+			if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
-+				// Its exit branches straight here from now on
++			goto poll;
++		}
+ 		uint32 *code;
+ 		if (block_entry *e = block_find(pc)) {
+ 			code = resolve(cpu, e, &site);
+@@ -3375,15 +4118,58 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+ 			code = compile_block(cpu, pc);
+ 		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
+ 			// Its exit branches straight here from now on
 +#if PPC_DIAGNOSTICS
-+				const uint64 lt = xl.on ? xl_cpu() : 0;
++			const uint64 lt = xl.on ? xl_cpu() : 0;
 +#endif
-+				write_begin();
-+				*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
-+				write_end(site, site + 1);
-+				stats.links++;
+ 			write_begin();
+ 			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
+ 			write_end(site, site + 1);
+ 			stats.links++;
 +#if PPC_DIAGNOSTICS
-+				if (xl.on) {
-+					xl.link_ns += xl_cpu() - lt;
-+					xl.links++;
-+				}
-+#endif
-+			}
-+#if PPC_DIAGNOSTICS
-+			if (DIAG_GETENV("OKAPIA_DIAG_TRAPS"))		// with PPC_JIT_LUT=0
-+				DiagTrapAt(pc, regs->gpr);
-+			const bool chk = chk_on && pc - chk_lo < chk_hi - chk_lo && chk_before(cpu, pc);	// PPC_JIT_CHECK
-+#endif
-+			site_generation = flush_generation;
-+			site = (uint32 *)(uintptr)jit_enter(code);
-+			stats.entries++;
-+#if PPC_DIAGNOSTICS
-+			if (chk) {
-+				chk_after(cpu, pc);
-+				if ((chk_blocks & 0xfffff) == 0)
-+					fprintf(stderr, "ppc-jit: CHECK %lu blocks checked, %lu skipped, %lu with differences\n", chk_blocks, chk_skipped, chk_diffs);
++			if (xl.on) {
++				xl.link_ns += xl_cpu() - lt;
++				xl.links++;
 +			}
 +#endif
  		}
--		site_generation = flush_generation;
--		site = (uint32 *)(uintptr)jit_enter(code);
--		stats.entries++;
++#if PPC_DIAGNOSTICS
++		if (DIAG_GETENV("OKAPIA_DIAG_TRAPS"))		// with PPC_JIT_LUT=0
++			DiagTrapAt(pc, regs->gpr);
++		chk = chk_on && pc - chk_lo < chk_hi - chk_lo && chk_before(cpu, pc);
++#endif
+ 		site_generation = flush_generation;
+ 		site = (uint32 *)(uintptr)jit_enter(code);
+ 		stats.entries++;
++#if PPC_DIAGNOSTICS
++		if (chk) {
++			chk_after(cpu, pc);
++			if ((chk_blocks & 0xfffff) == 0)
++				fprintf(stderr, "ppc-jit: CHECK %lu blocks checked, %lu skipped, %lu with differences\n", chk_blocks, chk_skipped, chk_diffs);
++		}
++#endif
++	poll:
  		jit_ppc_host_poll();
 +		if (jit_polled && nk2_version) {
 +			jit_polled = false;
