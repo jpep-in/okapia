@@ -255,6 +255,9 @@ setting from `SPVolCtl` — see [Input](input.md).
         vector path, and the default stays a 7400
         ([reading](../notes/research/jit-ppc.md#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter),
         2026-11-29)
+  - [x] `lvx`, `lvxl`, `stvx`, `stvxl` inline (`0057`): Mac OS 9.2.2 runs its own AltiVec code, 695 M handler calls
+        in one OkapiaBench run; on the M4, best of five, 74.6 to 71.5 s of tests, `qd_text` ×1.17 over five depths
+        ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-08)
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep

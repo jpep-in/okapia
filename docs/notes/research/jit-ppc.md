@@ -146,6 +146,69 @@
 allocates, a loop with no seam). PocketShaver has none of our three constraints: it runs on a desktop thread with a
 heap.
 
+#### Its three leads, measured on ours (2026-12-08)
+
+- **Setup**: desktop headless on the M3, `OKAPIA_JIT_PPC=1`, `jitppc true`, `PPC_JIT_STATS` (handler calls by form).
+  - **Volumes**: the PowerMac workspace's Mac HD 8.6 and Mac OS 9.2.2 (ROM 8.7), on APFS clones. Both are HFS+ in an
+    HFS wrapper, which hfsutils cannot write and `hdiutil attach` refuses. OkapiaBench (`0e655fad…`) went into
+    Startup Items through `hdiutil attach -nomount -section <embedded volume>` and `mount_hfs`.
+  - **Workload**: one run each, 74 s of tests on 8.6, 92 s on 9.2.2.
+  - **Per form**: costs through the handler from `testppc-jit` loops (67 M iterations of four copies, best of three,
+    minus the empty loop): `vor`, `vaddubm` and `vcmpequw` 1.5 ns, `vperm` 6.1 ns, `lvx` 14.3 ns, `stvx` 18 ns or
+    more (the loop hit the harness's limit).
+- **AltiVec: the one lead that pays, on Mac OS 9.**
+  - **Calls**: 9.2.2 makes 1.34 G vector handler calls in the run: `lvx` 361 M, `stvx` 334 M, `vperm` 122 M, then
+    `vcmpequw`, `vor`, `vaddubm`, `vsrb`, `vmladduhm` and the merges.
+  - **Where they fall**: in the QuickDraw and text tests, with none in the processor, Embench and CoreMark families.
+    These are the tests where 9.2.2 is slower than 8.6: `qd_text` at each depth by 1.2 to 3.3 s, `qd_textedit` by
+    1.7 s, `qd_windows` by 1.2 s.
+  - **Cost**: at the costs above, about 12.7 s of the 92 s, 11 s of it in `lvx`/`stvx` alone. That is most of
+    9.2.2's lead over 8.6 in text (`qd_text` +10 s over five depths), which [Benchmarks](../../contributing/benchmarks.md)
+    put down to font smoothing without checking. It is the System's own AltiVec code (the anti-aliased text
+    blender, `0045`).
+  - **Order of work**:
+    1. **Done, `0057`**: `lvx`, `lvxl`, `stvx`, `stvxl` inline, as `dcbz` is: EA & ~15, the 16-byte range check,
+       one `LDP`/`STP` pair with `REV32` between guest memory and `regs.vr[vD]`, the handler outside the block.
+       - **Per form**: `lvx` 14.3 to 0.1 ns, `stvx` 18 or more to 0.2 ns.
+       - **9.2.2 on the M4** (desktop headless, best of five per test, the two binaries alternated on fresh clones
+         of one card, each run started once other processes used under 50 % of a core, the user held active by
+         `caffeinate -u`): 74.6 to 71.5 s of tests (×1.044), checksums identical; a first series of three, with
+         Spotlight holding a core, gave the same 74.6 to 71.4 s. `qd_text` 23.6 to 20.1 s over five depths (×1.17),
+         every round of one binary within 1 % of the others; `tb_memory` ×1.51, `tb_textwidth` ×1.12, `qd_textedit`
+         ×1.08. `tb_events` takes 0.15 or 0.25 s, nothing between, in both binaries (before: 5 rounds of 8 low;
+         `0057`: 0 of 8): a quantum of the event loop's timing whose phase the faster earlier tests move, not a cost
+         of the translated forms. The M3 shows 0.36 and 0.33 s.
+       - **8.6 on the M4**, best of two, same method: 61.7 and 61.8 s, `qd_text` 15.61 s both, checksums identical.
+         8.6 has no AltiVec code of its own in these tests; no regression.
+       - **9.2.2 on the M3**, one run each: 92.5 to 85.1 s. A single run moves by ±10 % per test, which is why this
+         gain is larger than the M4's. The 11 s estimated above came from loop timings, and is well above both.
+       - **What is left**: `vcmpequw` and `vperm` now lead the handler calls, with the NK2 `invalid` and `mfspr`/`mtspr`
+         of the SPRGs.
+    2. Then the lane-wise forms on NEON, VRs still in memory: `vperm` (`TBL` with `^3`), logic, modular adds,
+       compares.
+  - **Vector FP**: AltiVec rounds to nearest whatever FPSCR[RN] says, and our FPCR follows RN inside blocks. Vector FP
+    on NEON therefore needs its own rounding (`FADD` under a fixed FPCR or an explicit mode).
+- **A New World ROM announces AltiVec to 8.6 too.** 8.6 starts from its own volume's "Mac OS ROM" 1.4 (SheepShaver's
+  route; the card's `romppc`, an Old World ROM, is only the fallback), and with `cpuppc 7400` it reports a Power Mac
+  G4 PCI (Gestalt `machine 406`) and `ppcf 0000003b`: vector instructions (bit 4), `stfiwx` (bit 1), `dcba`, data
+  streams. The `ppcf none` above (Phase 5) was read with the Beige G3's Old World ROM. With its own ROM, applications
+  can take their vector paths on 8.6, and their `stfiwx` paths. kpx did not decode `stfiwx` before `0054`, and its handler
+  skipped it as illegal.
+- **SheepShaver opcodes: not worth it.**
+  - **8.6**: 4.1 M `EMUL_OP`/`EXEC_NATIVE` calls in the whole run, about 50,000 a second. Ending a block there costs
+    an exit through the lookup table, tens of nanoseconds, so well under 0.5 % of the run.
+  - **9.2.2**: on the NanoKernel 2 route, none appear among the thirty most frequent forms.
+  - **Instead, on 9.x, the NanoKernel 2 route's own forms**: SPRG moves (`mfspr`/`mtspr` 272–275) 551 M, `sc`
+    80 M, and the invalid-form handler 146 M. The SPRG moves are a load or a store into the register file and can
+    be emitted as one.
+- **The address check: already caught up (2026-11-30).**
+  - **Ours**: the access is `[x20, wEA, UXTW]`, with the check (`mov`, `sub`, `sub`, `tbz`) beside it and its branch
+    taken only outside the block ([after Phase 4](#where-the-time-goes-after-phase-4-2026-11-29), item 3).
+  - **PocketShaver's**: three instructions, also beside the access, on one flat window.
+  - **The difference**: the `mov` of the window's base, which needs a free register. Removing the check altogether
+    would mean fastmem through host faults, as Dolphin does: a bigger change, and on the Pi a fault handler in
+    Circle.
+
 ## What `kpx_cpu` provides
 
 Okapia builds it interpreted with `SS/Unix/sysdeps.h`: `PPC_REENTRANT_JIT`, `PPC_CHECK_INTERRUPTS`,
@@ -1227,6 +1290,10 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   exit, interrupt and C call.
 - **`dcbz`** zeroes the 32 bytes at ea & ~31 (`ppc-execute.cpp:1289-1294`): the store check on the line, then two
   `STP xzr, xzr`; never `DC ZVA`, whose block size belongs to the core.
+- **`lvx`/`stvx`** move the 16 bytes at ea & ~15 as four big-endian words (`execute_vector_load`,
+  `execute_vector_store`), and kpx keeps guest word i of a VR in host order at `w[i]`: one `LDP`/`STP` pair of
+  x registers with `REV32` on each, no lane shuffle. `lvxl`/`stvxl` are the same moves (LRU hint only). Neither the
+  interpreter nor the translator tests MSR[VEC]. A mutant without the load's `REV32` fails every inline vector (`0057`).
 - **`sync`, `eieio` and the `dcb*` hints** emit nothing (`ppc-translate.cpp:1125-1138`).
 - **`isel`** does not exist here: not a 750/7400 instruction, and kpx does not decode it.
 

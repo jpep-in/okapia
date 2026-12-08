@@ -1,0 +1,129 @@
+ppc-jit: lvx and stvx inline
+
+lvx, lvxl, stvx and stvxl went through kpx's handlers: four
+vm_read_memory_4 or vm_write_memory_4 calls each, about 14 and 18 ns a
+form on the M3 against a fraction of a nanosecond for a translated
+integer load. Mac OS 9.2.2 runs its own AltiVec code without any
+application asking (the anti-aliased text blender, QuickDraw), and one
+OkapiaBench run makes 361 M lvx and 334 M stvx: about 11 s of its 92 s,
+in the text and QuickDraw tests.
+
+They are now emitted as dcbz is: the EA with its low four bits cleared,
+the block's range check for 16 bytes, then one pair of 64-bit moves
+between guest memory and the vector register, with REV32 on each half.
+kpx keeps a vector register's guest word i in host order at w[i], which
+is what four big-endian word reads give, so no other shuffle is needed.
+Outside the block (a bank, a stray, a device) the stub runs the handler,
+as before. MSR[VEC] is not tested, as the interpreter does not test it.
+The forms join cr_effect and gpr_use, so CR liveness and the GPR copy
+see past them. In a testppc-jit loop, lvx takes 0.1 ns and stvx 0.2 ns.
+
+jit-test's AltiVec vectors gain four: an unaligned EA, lvxl/stvxl, a
+load from Low Memory's bank and a store to the Kernel Data's second
+address, the last two through the handler. A translator built without
+the load's REV32 fails every vector that goes through the inline path.
+
+diff --git a/SheepShaver/jit-test/vectors/altivec.txt b/SheepShaver/jit-test/vectors/altivec.txt
+index db37688d..b387d710 100644
+--- a/SheepShaver/jit-test/vectors/altivec.txt
++++ b/SheepShaver/jit-test/vectors/altivec.txt
+@@ -23,3 +23,12 @@ vsldoi_vd_is_vb|7c2050ce 7c4058ce 1022092c 7c2069ce 806d0000 808d0004 80ad0008 8
+ vupkhsb_vd_is_vb|7c2050ce 10200a0e 7c2069ce 806d0000 808d0004 80ad0008 80cd000c|GPR10=10008000 GPR13=10008030 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00|GPR3=00110022 GPR4=00330044 GPR5=00550066 GPR6=0077ff88
+ # vpkuhum v1,v2,v1: vD = vB
+ vpkuhum_vd_is_vb|7c2050ce 7c4058ce 1022080e 7c2069ce 806d0000 808d0004 80ad0008 80cd000c|GPR10=10008000 GPR11=10008010 GPR13=10008030 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00 M10008010=a0a1a2a3 M10008014=a4a5a6a7 M10008018=a8a9aaab M1000801c=acadaeaf|GPR3=a1a3a5a7 GPR4=a9abadaf GPR5=22446688 GPR6=aaccee00
++#
++# lvx and stvx themselves (translated inline since 0057): the EA's low four bits
++# are ignored, lvxl and stvxl are the same moves, and an access outside the
++# block (Low Memory's bank, the Kernel Data seen at its second address) goes
++# through the handler
++lvx_stvx_unaligned|7c2a58ce 7c2069ce 806e0000 808e0004 80ae0008 80ce000c|GPR10=10008000 GPR11=00000007 GPR13=1000803b GPR14=10008030 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00|GPR3=11223344 GPR4=55667788 GPR5=99aabbcc GPR6=ddeeff00
++lvxl_stvxl|7c2a5ace 7c206bce 806e0000 808e0004 80ae0008 80ce000c|GPR10=10008000 GPR11=0000000f GPR13=10008030 GPR14=10008030 M10008000=a0a1a2a3 M10008004=a4a5a6a7 M10008008=a8a9aaab M1000800c=acadaeaf|GPR3=a0a1a2a3 GPR4=a4a5a6a7 GPR5=a8a9aaab GPR6=acadaeaf
++lvx_low_memory|90600100 90800104 90a00108 90c0010c 7c2050ce 7c2069ce 806e0000 808e0004 80ae0008 80ce000c|GPR3=01020304 GPR4=05060708 GPR5=090a0b0c GPR6=0d0e0f10 GPR10=00000100 GPR13=10008030 GPR14=10008030|GPR3=01020304 GPR4=05060708 GPR5=090a0b0c GPR6=0d0e0f10 STRAYS=0
++stvx_kernel_data_alias|7c2050ce 7c2069ce 3ce06900 80c7e00c 80a7e008 8087e004 8067e000|GPR10=10008000 GPR13=5fffe000 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00|GPR3=11223344 GPR4=55667788 GPR5=99aabbcc GPR6=ddeeff00 STRAYS=0
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+index 758778bf..0f250398 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -348,6 +348,7 @@ inline void ADR_to(int rd, const uint32 *to)
+ inline void CSET_w(int rd, int cc) { emit(0x1a800400 | (XZR << 16) | ((cc ^ 1) << 12) | (XZR << 5) | rd); }
+ inline void REV_w(int rd, int rn) { emit(0x5ac00800 | (rn << 5) | rd); }
+ inline void REV16_w(int rd, int rn) { emit(0x5ac00400 | (rn << 5) | rd); }
++inline void REV32_x(int rd, int rn) { emit(0xdac00800 | (rn << 5) | rd); }	// the bytes of each word
+ inline void SXTH_w(int rd, int rn) { bitfield(false, 0, rd, rn, 0, 15); }
+ inline void BFI_w(int rd, int rn, int lsb, int width) { bitfield(false, 1, rd, rn, (32 - lsb) & 31, width - 1); }
+ inline void UBFX_w(int rd, int rn, int lsb, int width) { bitfield(false, 2, rd, rn, lsb, lsb + width - 1); }
+@@ -470,6 +471,8 @@ const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
+ const uint32 OFF_RESERVE_VALID = offsetof(powerpc_registers, reserve_valid);
+ const uint32 OFF_RESERVE_ADDR = offsetof(powerpc_registers, reserve_addr);
+ const uint32 OFF_FPSCR = offsetof(powerpc_registers, fpscr);
++const uint32 OFF_VR = offsetof(powerpc_registers, vr);
++static_assert(offsetof(powerpc_registers, vr) + 16 * 32 <= 4096, "the vector registers within an ADD's immediate of &regs");
+ // powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
+ // order (ppc_jit_arm64_init checks it)
+ const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
+@@ -1376,6 +1379,8 @@ int cr_effect(uint32 op, int f)
+ 		case 790: case 918: case 20: case 1014: case 86: case 54: case 278: case 246:
+ 		case 598: case 854: case 339: case 467: case 371:	// indexed loads and stores, cache hints, mfspr mtspr mftb
+ 			return rc ? CR_LIVE : CR_NEUTRAL;
++		case 103: case 359: case 231: case 487:			// lvx lvxl stvx stvxl
++			return CR_NEUTRAL;
+ 		case 28: case 60: case 124: case 284: case 316: case 412: case 444: case 476:
+ 		case 24: case 536: case 792: case 824: case 26: case 922: case 954:	// logic, shifts, cntlzw, extsh, extsb
+ 			return rc && f == 0 ? CR_KILL : CR_NEUTRAL;
+@@ -1499,6 +1504,7 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
+ 		case 151: case 215: case 407: case 662: case 150: case 918: rd_mask = D | B | A0; return true;
+ 		case 183: case 247: case 439: rd_mask = D | A | B; wr_mask = A; return true;
+ 		case 86: case 54: case 278: case 246: case 1014: case 982: case 470: rd_mask = A0 | B; return true;
++		case 103: case 359: case 231: case 487: rd_mask = A0 | B; return true;	// lvx lvxl stvx stvxl
+ 		case 598: case 854: return true;								// sync, eieio
+ 		case 339: case 19: case 371: wr_mask = D; return true;			// mfspr mfcr mftb
+ 		case 467: case 144: rd_mask = D; return true;					// mtspr mtcrf
+@@ -2421,6 +2427,39 @@ int translate_dcbz(uint32 op)
+ 	return T_NEXT;
+ }
+ 
++// lvx, lvxl, stvx, stvxl: the 16 bytes at EA & ~15 to or from vD, as four
++// big-endian words (execute_vector_load, execute_vector_store). kpx keeps a
++// vector register's guest word i in host order at w[i], so a pair of 64-bit
++// moves with REV32 on each half is the whole copy. Outside the block, the
++// handler (a bank, a stray, a device). MSR[VEC] is not tested, as the
++// interpreter does not test it.
++int translate_vector_mem(uint32 op, bool load)
++{
++	if (!mem_fast_ok || !sw.mem)
++		return T_NONE;
++	const int vd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++	materialise();
++	const int b = rget(rb, 2);
++	if (ra == 0) MOV_ww(0, b);
++	else addsub_reg(false, false, false, 0, rget(ra, 1), b);
++	logic_wimm(0, 0, 0, ~15u);
++	stub_t *t = emit_range_check(16, op);
++	ADD_xi(IP0, X_REGS, OFF_VR + 16 * vd);
++	if (load) {
++		LDP_x(2, 3, IP1, 0);
++		REV32_x(2, 2);
++		REV32_x(3, 3);
++		STP_x(2, 3, IP0, 0);
++	} else {
++		LDP_x(2, 3, IP0, 0);
++		REV32_x(2, 2);
++		REV32_x(3, 3);
++		STP_x(2, 3, IP1, 0);
++	}
++	t->back = code_ptr;
++	return T_NEXT;
++}
++
+ // Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
+ // [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
+ // gGuestSize with no flag set. Outside the block, a stub has the cold thunk
+@@ -2993,6 +3032,8 @@ int translate_native(uint32 op)
+ 		case 727: return translate_mem(op, M_STFD, false, true);	// stfdx
+ 		case 759: return translate_mem(op, M_STFD, true, true);	// stfdux
+ 		case 1014: return translate_dcbz(op);
++		case 103: case 359: return translate_vector_mem(op, true);	// lvx lvxl
++		case 231: case 487: return translate_vector_mem(op, false);	// stvx stvxl
+ 		case 20: return translate_lwarx(op);
+ 		case 150: return translate_stwcx(op);
+ 		case 19: return translate_mfcr(op);
