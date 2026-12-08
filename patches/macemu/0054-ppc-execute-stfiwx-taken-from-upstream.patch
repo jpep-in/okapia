@@ -1,0 +1,72 @@
+ppc-execute: stfiwx, taken from upstream
+
+Upstream: kanjitalk755/macemu 40bbf669e2be31acab5a59297ceb9ee06ba3e051,
+"SheepShaver: implement stfiwx instruction in kpx_cpu" (Alexei Svitkine,
+2026-11-11, pull request #327). The diff is upstream's, unchanged: drop
+this patch when the pin reaches that commit.
+
+stfiwx (X-form 31/983) stores the low word of an FPR, whatever it holds,
+the usual way to get fctiw's or fctiwz's integer into memory. kpx had no
+entry for it in its decode table, so it went to execute_illegal. Okapia's
+translator (0027) calls the new handler from inside a block like any form
+it does not emit itself; 0049 already lists 983 among the forms that need
+MSR[FP]. Tested by vectors/extra.txt in jit-test (0056).
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+index cbeacc24..6219daa7 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -511,6 +511,7 @@ protected:
+ 	void execute_fp_compare(uint32 opcode);
+  	template< class RA, class RB, bool LD, bool DB, bool UP >
+ 	void execute_fp_loadstore(uint32 opcode);
++	void execute_stfiwx(uint32 opcode);
+ 	template< class RN, class Rc >
+ 	void execute_fp_int_convert(uint32 opcode);
+ 	template< class Rc >
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+index af9edc56..930107ef 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp
+@@ -920,6 +920,11 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
+ 	  PPC_I(STFDX),
+ 	  X_form, 31, 727, CFLOW_NORMAL
+ 	},
++	{ "stfiwx",
++	  EXECUTE_0(stfiwx),
++	  PPC_I(STFIWX),
++	  X_form, 31, 983, CFLOW_NORMAL
++	},
+ 	{ "stfs",
+ 	  EXECUTE_FP_LOADSTORE(RA_or_0, D, false, false, false),
+ 	  PPC_I(STFS),
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+index 638f0423..f37d1d78 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -890,6 +890,13 @@ void powerpc_cpu::execute_fp_loadstore(uint32 opcode)
+ 	increment_pc(4);
+ }
+ 
++void powerpc_cpu::execute_stfiwx(uint32 opcode)
++{
++	const uint32 ea = operand_RA_or_0::get(this, opcode) + operand_RB::get(this, opcode);
++	vm_write_memory_4(ea, (uint32)operand_fp_dw_RS::get(this, opcode));
++	increment_pc(4);
++}
++
+ /**
+  *	Load/Store String Word instruction
+  *
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+index c8ba8f19..2065d85e 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-instructions.hpp
+@@ -189,6 +189,7 @@ enum powerpc_instruction {
+ 	PPC_I(STFDU),
+ 	PPC_I(STFDUX),
+ 	PPC_I(STFDX),
++	PPC_I(STFIWX),
+ 	PPC_I(STFS),
+ 	PPC_I(STFSU),
+ 	PPC_I(STFSUX),

@@ -1,0 +1,21 @@
+jit-test: vectors for stfiwx
+
+Three known answers in vectors/extra.txt for stfiwx (0054): the low word
+of an FPR holding a NaN, its payload stored as it is; rA = 0, no base;
+and fctiwz followed by stfiwx, the idiom the form exists for, which in
+the translated build (testppc-jit) passes an FPR cached in d16-d31 to the
+handler. Before 0054 each one is an illegal instruction and a zero word.
+
+diff --git a/SheepShaver/jit-test/vectors/extra.txt b/SheepShaver/jit-test/vectors/extra.txt
+index 7ddefdfd..8055f7c5 100644
+--- a/SheepShaver/jit-test/vectors/extra.txt
++++ b/SheepShaver/jit-test/vectors/extra.txt
+@@ -34,3 +34,8 @@ twi_eq_true|0c830000|GPR3=00000000|ILLEGAL=1
+ tw_lt_true|7e032008|GPR3=ffffffff GPR4=00000001|ILLEGAL=1
+ tw_lt_false|7e032008|GPR3=00000002 GPR4=00000001|ILLEGAL=0
+ tw_unconditional|7fe32008||ILLEGAL=1
++# stfiwx stores the low word of the FPR, whatever its value: a NaN's payload; rA=0
++# means no base; and the idiom it exists for, fctiwz then stfiwx (not a valid form before)
++stfiwx_low_word|7c212fae 8061fffc|FPR1=fff80000deadbeef GPR5=fffffffc|GPR3=deadbeef ILLEGAL=0
++stfiwx_ra0|7c202fae 80600100|FPR1=4004000012345678 GPR5=00000100|GPR3=12345678 ILLEGAL=0
++stfiwx_after_fctiwz|fc40081e 7c412fae 8061fffc|FPR1=c004000000000000 GPR5=fffffffc|GPR3=fffffffe ILLEGAL=0

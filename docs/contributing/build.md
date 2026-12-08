@@ -216,7 +216,8 @@ body, `0053` adds its `if (nk2_version)`. `scripts/check-patch-series.sh [patche
 this: it commits the patches one by one over the pin's files in a scratch repository, blames every line a patch
 removes on its parent, and fails on any that an earlier patch wrote. A rewritten patch is developed in a clone of
 the pin with one commit per patch, amended at its own commit, the rest rebased over it, and exported; the exported
-series must rebuild the clone's tree exactly. Which patches are in is asked of the series, taken off in reverse
+series must rebuild the clone's tree exactly. A patch taken from upstream says so in an `Upstream:` paragraph (the commit, its title, its pull request) and keeps
+upstream's diff unchanged, so that it is dropped, not merged, when the pin reaches that commit (`0054`, `0055`). Which patches are in is asked of the series, taken off in reverse
 order from a scratch copy of the files it touches, not of each patch alone.
 
 | Patch | What it does |
@@ -269,6 +270,9 @@ order from a scratch copy of the files it touches, not of each patch alone.
 | macemu `0046` rsrc_patches: the LocalTalk patches for every 'ltlk' | the speed test's zero divide and the SCC writes, tests and waits patched in any `'ltlk'`, not only 0: 8.5 and 9.1's Setup Assistant also loads `'ltlk'` 2 and either quit on an "error of type 4" or froze ([PowerPC engine](../topics/engine-powerpc.md#pitfalls)) |
 | macemu `0047` rsrc_patches: a process that has run is charged at least one tick | Mac OS 8.5 to 9.2.2's Process Manager adds the whole Ticks since the last switch to the outgoing process's `processActiveTime`, nothing when no tick passed; Mac OS Install waits for its Installer Engine's to become non-zero, so under the translator "Customized Installation…" never opened. A slice with no tick lifts it from 0 to 1, once: in the 68k 'scod' -16465 as it loads (8.5, 8.6, 9.0; the A5 offset of the last-switch Ticks found, not assumed), in the native code in RAM at the first idle (9.1 to 9.2.2, `PatchProcessMgrActiveTime`) ([PowerPC engine](../topics/engine-powerpc.md#pitfalls)) |
 | macemu `0048` sheepshaver_glue: an interrupt the Mac cannot take yet stays pending | `HandleInterrupt()` dropped the edge under a nested interrupt, the nanokernel's stack or a masked EMUL_OP while the source stayed in `InterruptFlags`; it now triggers again, as a level: 8.6 idle 41 → 61 Ticks a second ([PowerPC engine](../topics/engine-powerpc.md#pitfalls)) |
+| macemu `0054` ppc-execute: stfiwx, taken from upstream | upstream `40bbf669` (#327) as it stands: `stfiwx` was not decoded and ran `execute_illegal`; the translator calls its handler from inside a block. Tested by `0056` |
+| macemu `0055` extfs: Mac OS 9's File Manager calls, taken from upstream | upstream `9107beb2` (#330) as it stands: guest buffers bounded in PBGetVol, PBGetFInfo/PBSetFInfo and fs_get_vol_parms, kFSMOpenDF and kFSMMakeFSSpec, deleted items retired; `errno2oserr()` no longer maps errno 0 to `noErr`, so a short write is `ioErr`, not a success |
+| macemu `0056` jit-test: vectors for stfiwx | three known answers in `vectors/extra.txt`: a NaN's low word, rA = 0, `fctiwz` then `stfiwx` (an FPR cached by the translator passed to the handler) |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
 | hfsutils `0001` libhfs: scavenge a boot volume marked inconsistent | `v_mount()` scavenged only without drAtrb bit 8; Mac OS 7.6 and later leave `0900` (bit 11) after a pulled plug, which went to the Mac unscavenged ([Storage](../topics/storage.md#status)) |

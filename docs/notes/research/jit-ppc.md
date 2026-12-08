@@ -791,7 +791,8 @@ harness's timing kernels (V1). Every other form goes through its handler from da
 - **No guest exception model.** kpx raises no program, DSI, alignment or FP exception:
   - `sc` is `execute_illegal` (`ppc-execute.cpp:985-993`);
   - `tw`/`twi`, `mtmsr`, `isel`, `stfiwx` and `fsqrt` are not decoded and run `execute_illegal`, which prints and
-    skips while `ignoreillegal` is set (`:57-66`; default true, `SS/prefs_items.cpp:100`);
+    skips while `ignoreillegal` is set (`:57-66`; default true, `SS/prefs_items.cpp:100`). `tw`/`twi` are decoded since
+    `0025`, `stfiwx` since `0054` (upstream's, 2026-12-08);
   - `mfmsr` returns `0xf072` (`ppc-execute.cpp:1146-1150`); unknown SPRs read 0 and ignore writes (`:1152-1195`).
   The translator calls `execute_illegal` for the same opcodes and needs no precise state beyond a handler call's.
 - **Nesting**: at `execute_depth > 1` the interpreter runs, until the profile says nesting matters.
@@ -959,7 +960,7 @@ harness's timing kernels (V1). Every other form goes through its handler from da
   7.6.1 on the TNT ROM has no `ppcf` at all (OkapiaBench's header, 2026-11-28), so on it no software takes a vector path
   through Gestalt and the pair measures nothing; nor on 8.6, which has no `ppcf` either (the pair read after Phase 4,
   [Phase 5](#phase-5--altivec-when-the-counter-shows-vector-forms-in-the-workloads-that-matter)). OkapiaBench's header prints `ppcf` beside `cput`
-  (`tools/okapiabench/okapiabench.c:98`); the same word says whether `stfiwx` is announced, which kpx does not decode
+  (`tools/okapiabench/okapiabench.c:98`); the same word says whether `stfiwx` is announced, which kpx did not decode before `0054`
   ([Calling the interpreter](#calling-the-interpreter)).
 - **With a New World ROM**, once one boots: SuperMario's start manager gives the ROM's 68k emulator an AltiVec buffer
   when `ppcf` reports vector instructions (`reference/supermario/patchset/Custer/8-source.patch:27504`,
