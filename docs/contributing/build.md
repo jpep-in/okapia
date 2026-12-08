@@ -4,7 +4,8 @@
 
 > Building the desktop application, Pi/QEMU kernels and public website: tools, dependencies, targets and the patches
 > Okapia applies to its upstreams. Main files: `scripts/install-tools.sh`, `scripts/bootstrap.sh`,
-> `scripts/build-libs.sh`, `scripts/target.sh`, `scripts/env.sh`, `scripts/apply-patches.sh`, `src/kernel/Makefile`.
+> `scripts/build-libs.sh`, `scripts/target.sh`, `scripts/env.sh`, `scripts/apply-patches.sh`,
+> `scripts/check-patch-series.sh`, `src/kernel/Makefile`.
 
 ## Using it
 
@@ -209,9 +210,14 @@ where a fork silently accumulates rebase debt. `apply-patches.sh` is idempotent 
 applied is skipped. A series may stack, a later patch adding lines beside an earlier one's (`0043` adds a line to the
 accessors `0034` wraps), but **a patch never rewrites a line an earlier patch added**: a correction goes into the
 patch that wrote the line, and an extension is written as lines of its own (`0041` accepts the SE's ROM on a line
-beside `0039`'s Mac II one), so that each patch reads as its final state. Still to fold (2026-12-08): `0049`, `0050`,
-`0053` and `0054` rewrite lines of `0017`, `0025`, `0027` and `0049` to `0052`. Which patches are in is asked of the
-series, taken off in reverse order from a scratch copy of the files it touches, not of each patch alone.
+beside `0039`'s Mac II one), so that each patch reads as its final state. Where the later line would change an
+earlier one, the earlier patch takes a shape the later one only adds to: `0027` writes `guest_low()` as a function
+body, `0053` adds its `if (nk2_version)`. `scripts/check-patch-series.sh [patches/<submodule>]` holds every set to
+this: it commits the patches one by one over the pin's files in a scratch repository, blames every line a patch
+removes on its parent, and fails on any that an earlier patch wrote. A rewritten patch is developed in a clone of
+the pin with one commit per patch, amended at its own commit, the rest rebased over it, and exported; the exported
+series must rebuild the clone's tree exactly. Which patches are in is asked of the series, taken off in reverse
+order from a scratch copy of the files it touches, not of each patch alone.
 
 | Patch | What it does |
 |---|---|
@@ -241,7 +247,7 @@ series, taken off in reverse order from a scratch copy of the files it touches, 
 | macemu `0024` spcflags: set and clear atomically | the spinlock is empty on AArch64; a timer thread's flag could be lost (8,000 of 4,000,000 in jit-test's race) |
 | macemu `0025` ppc-execute: tw and twi trap only when their condition holds | not decoded before: every `twi 4,r3,0` null check went through `execute_illegal` |
 | macemu `0026` glue: let a port sample where the CPU is | `ppc_sample()`: PC, r24, `execute()` depth; read by the PowerPC profile (`OKAPIA_PPC_PROFILE`) |
-| macemu `0027` kpx: a PowerPC to AArch64 translator | `PPC_ENABLE_JIT_ARM64`, `cpu/jit_arm64/ppc-jit-arm64.cpp`: sixteen GPRs pinned, CR in a register with one field lazy in NZCV, left unmade at an exit to the block's own words that write it before reading it, one unpinned GPR per block kept in w29 (results included), loads and stores indexing the host base of guest 0 with the EA, their range check beside the access, the common integer, branch and load/store forms emitted, and the FPU's (FPRF lazy, NaNs and infinities through the handler, FPRs cached in d16-d31 within a block), every other form through its kpx handler from inside the block; blocks chained by patched branches and an inline lookup table, a budget bounding the time between returns to the loop; an invalidation marks the blocks whose source it touches, compared with memory before they run again; test modes (`PPC_JIT_PARANOID`, `PPC_JIT_POISON`, `PPC_JIT_IRQ`, `PPC_JIT_FLUSH`, `PPC_JIT_MARK`); desktop `OKAPIA_JIT_PPC=1` and the card's `jitppc` ([PowerPC JIT](../notes/research/jit-ppc.md#phase-2--the-skeleton-in-its-final-shape)). One patch rewritten as it grows, as `0012`: a later patch over a file an earlier one creates defeats `apply-patches.sh`'s per-patch check |
+| macemu `0027` kpx: a PowerPC to AArch64 translator | `PPC_ENABLE_JIT_ARM64`, `cpu/jit_arm64/ppc-jit-arm64.cpp`: sixteen GPRs pinned, CR in a register with one field lazy in NZCV, left unmade at an exit to the block's own words that write it before reading it, one unpinned GPR per block kept in w29 (results included), loads and stores indexing the host base of guest 0 with the EA, their range check beside the access, the common integer, branch and load/store forms emitted, and the FPU's (FPRF lazy, NaNs and infinities through the handler, FPRs cached in d16-d31 within a block), every other form through its kpx handler from inside the block; blocks chained by patched branches and an inline lookup table, a budget bounding the time between returns to the loop; an invalidation marks the blocks whose source it touches, compared with memory before they run again; test modes (`PPC_JIT_PARANOID`, `PPC_JIT_POISON`, `PPC_JIT_IRQ`, `PPC_JIT_FLUSH`, `PPC_JIT_MARK`); desktop `OKAPIA_JIT_PPC=1` and the card's `jitppc` ([PowerPC JIT](../notes/research/jit-ppc.md#phase-2--the-skeleton-in-its-final-shape)). `0053` extends the file it creates on lines of its own, as the series rule asks |
 | macemu `0028` jit-test: vectors for the PowerPC translator's own forms | `gen-jit-forms.py` → `vectors/jit-forms.txt`, 33,186 vectors on the forms and conventions of `0027`, a family per group of forms it takes over |
 | macemu `0029` jit-test: the FPU on its edge cases, with a PowerPC's answers | `gen-fpu.py` → `vectors/fpu.txt`, 28,162 vectors with the answers computed from the architecture (exact rationals, each rounding mode); `known_` vectors for what kpx leaves out by design (exception bits, FI, FR, OE/UE scaling) |
 | macemu `0030` ppc-execute: NaN results and enabled exceptions as a PowerPC gives them | a NaN result is the first NaN operand in the order frA, frB, frC, quiet, sign kept (the host took a signalling NaN first and negated through `-x`); VE=1 with an invalid operation and ZE=1 with a zero divide leave FRT and FPRF; FPRF set under VE=1 |
