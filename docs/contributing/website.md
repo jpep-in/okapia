@@ -27,12 +27,19 @@ Both `dev` and `build` regenerate the boot-menu preview before starting Astro. T
 
 ## Content and interaction
 
-- `site/src/pages/index.astro`: the landing page and the two first-run paths.
+- `site/src/pages/index.astro`: the landing page and the two first-run paths. The illustrated Mac or Pi
+  moves slightly with the first scroll. The compatibility section uses a split-flap board to step through
+  eleven milestones in either direction. The sticky content is centred below the header and stays pinned through the spacing before the next section.
+  The boot-menu preview has its own section after the board. It and the following sections appear when
+  that section reaches the middle of the viewport after the timeline. Scrolling back reverses the reveal.
+  Until then, the green background extends below the board without changing the scroll distance.
+  Reduced motion, short viewports, and browsers without JavaScript show the milestone list and the remaining
+  sections immediately.
 - `site/src/components/BootIllustration.astro`, `styles/boot.css`, `scripts/boot.js`: the illustrated startup,
   derived from the approved illustration. It is an animation, not an emulator or a measured boot recording.
 - `tests/host/render_website.cpp` and `site/scripts/menu-preview.mjs`: current firmware renders six PNG pages
-  (System, Settings, Network, Display, Information, Logs) at 1280×960, with fictional workspace/network data.
-  The renderer exports each tab's actual hit rectangle to `tabs.json`, consumed by `BootMenuPreview.astro`.
+  (System, Settings, Network, Display, Information, Logs) and the New Volume dialog at 1280×960, with
+  fictional workspace/network data. The renderer exports each tab's actual hit rectangle to `tabs.json`, consumed by `BootMenuPreview.astro`.
   FFmpeg converts the PPM frames to PNG; no ROM, guest, private workspace or real credentials are accessed.
 - `BootMenuPreview.astro` appears on Discover and in Help. Its native buttons highlight the tabs on hover/focus
   and select the corresponding PNG. Pages advance every four seconds while visible. A selection suspends this
@@ -45,6 +52,10 @@ Both `dev` and `build` regenerate the boot-menu preview before starting Astro. T
   where the host changes the content. The animation reflects that choice; it has no second platform selector.
 - `docs/using/`: the public guides, imported as Markdown at build time. Keep product facts in these documents and
   the relevant topic page. `astro.config.mjs` maps their relative links to the public routes or technical docs.
+- `site/src/components/OkapiaMark.astro`: the existing logo with an animated screen. The header powers it
+  on when hovered or keyboard-focused. About uses a larger version that powers on after it enters view and
+  stays dark while hovered. The face winks every three seconds while the display is on, with a static face
+  under reduced motion.
 - `site/src/layouts/Layout.astro`: navigation, metadata, footer and English language declaration. A later French
   version can add `/fr/` routes without changing the English URLs.
 
@@ -85,7 +96,7 @@ Guide bodies are single-column, with a descriptive page title and no breadcrumbs
 are part of the Advanced content, not a mixed sidebar of guides and platforms.
 
 Advanced has a consistent tab strip above its page heading: **Overview · Architecture · Benchmarks · Making Of**. Overview is
-the existing introduction and setup reference, Architecture contains the stacked illustration, and Benchmarks
+the introduction, G4 and AltiVec details, and the four PowerPC startup paths. Architecture contains the stacked illustration, and Benchmarks
 presents the dated development CPU/FPU records, with explicit configurations and limitations. These are page links with
 `aria-current`, so normal keyboard navigation, direct URLs and browser history work. The tab strip stays at the
 same position across these shared pages; none has a Mac/Pi picker. Keep historical development runs distinct from packaged-release performance, and cite the technical benchmark record for every table.
@@ -191,8 +202,14 @@ Benchmarks replaces its placeholder with the dated Pi CPU comparison (6.53 → 3
 The public homepage retains the interpreter’s >5× Quadra CPU baseline. The author’s preliminary ×20/×200 and GHz
 extrapolations stay withheld. QuickDraw and its worker are described as set aside on `wip-quickdraw`.
 
-The public benchmark page renders its three Markdown tables as retro-styled paired bar diagrams through
-`BenchmarkChart.astro`. `benchmark-charts.mjs` reads values directly from `docs/using/benchmarks.md`, so the charts
-and their expandable raw tables cannot acquire different numbers. Each plot starts at zero and uses one shared
-scale for its test rows. Derived FPU averages and summed M4 times are summary callouts, not additional test bars.
-Scores use longer-is-better; ticks use shorter-is-better. No animation or chart library is required.
+## Compatibility and OkapiaBench 2 (2026-12-08)
+
+Help matches startup Systems to their ROMs and records whether each route was tested on a desktop or with the
+Pi kernel. Advanced adapts the layer-by-layer diagram in
+[Mac OS boot paths](../notes/research/macos9-boot-paths.md#side-by-side-layer-by-layer) for the two original Mac
+routes and the two Okapia routes. Keep physical board validation separate from the Pi kernel checks.
+
+The benchmark page keeps the earlier three measurements and adds OkapiaBench 2 charts for interpreter vs JIT,
+performance by System and application workloads. `benchmark-charts.mjs` reads each marked table directly from
+`docs/using/benchmarks.md`. Its values feed the zero-based paired bars in `BenchmarkChart.astro`; the rendered
+table is available below the chart. The marker names the chart’s units, scale and optional summary.

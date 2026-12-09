@@ -13,8 +13,10 @@ the welcome and boot-menu pages. Hardware-specific work stays in the host implem
 
 The 68K engine can interpret instructions or translate blocks to AArch64. Translation belongs to the engine,
 above the Circle/Desktop host boundary, and calls the shared 80-bit softfloat FPU for floating-point work.
-Apple silicon desktop builds include the translator; the Pi interpreter remains the default and its translator
-is an experimental build option. PowerPC stays interpreted.
+Apple silicon desktop builds include the translator. The Pi interpreter remains the default and its translator
+is an experimental build option. The PowerPC engine emulates a G4 7400 with AltiVec and has a separate optional
+AArch64 translator on both hosts. Its New World startup path runs Apple’s Trampoline and NanoKernel 2.
+See [how Mac OS 9 starts](advanced.md#how-mac-os-9-starts).
 
 The Pi engines run on core 0. Moving display work to another core remains a goal; the former QuickDraw worker
 has been set aside with the QuickDraw experiment. See [Advanced](advanced.md#the-68k-translator-and-fpu).

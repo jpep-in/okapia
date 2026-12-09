@@ -78,8 +78,12 @@ That is the experience I want Okapia to offer.
 
 ## Still plenty to explore
 
-System 6 is one of the challenges I would like to return to. Its 24-bit memory world does not fit Basilisk II’s
-current assumptions. My attempts have not succeeded. For now.
+For a long time, System 6 was the one I could not get to work. Supporting its 24-bit memory layout finally made
+room for the Mac II and SE ROMs, and with them for the earliest days of the Finder.
+
+At the other end of the timeline, I wanted to take the PowerPC engine further. It gained its own AArch64
+translator, and I got to see Mac OS 9.2.2 reach the Finder using Apple’s NanoKernel 2 from the startup disk.
+The [boot paths diagram](advanced.md#how-mac-os-9-starts) shows the pieces that made that possible.
 
 The display path also has room to improve. Moving more display work onto a separate CPU core is a direction I
 want to explore, to improve smoothness and leave more time for emulation. These are goals, rather than features

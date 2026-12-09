@@ -14,6 +14,19 @@ if (header) {
   measureHeader();
   new ResizeObserver(measureHeader).observe(header);
 }
+const aboutMark = document.querySelector('[data-auto-wake]');
+if (aboutMark && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  let timer;
+  const observer = new IntersectionObserver(([entry]) => {
+    clearTimeout(timer);
+    if (entry.intersectionRatio < .35) return;
+    timer = setTimeout(() => {
+      aboutMark.toggleAttribute('data-powered', true);
+      observer.disconnect();
+    }, 1350);
+  }, { threshold: .35 });
+  observer.observe(aboutMark);
+}
 export function getTarget() { return activeTarget; }
 function applyTarget(target) {
   activeTarget = target;

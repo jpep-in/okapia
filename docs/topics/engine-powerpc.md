@@ -28,13 +28,17 @@
   | `powermac9600v1.rom` | 4 MB raw, checksum `960E4BE9` | `Boot TNT 0.1p` (Old World) | **7.5.2 → 9.0.4** |
   | `macosrom16.rom` | `<CHRP-BOOT>`, 1,900 KB, LZSS | `NewWorld v1.0` | **8.1 → 9.0.4** — refuses anything older |
 
-  `scripts/check-rom.py` recognises both forms, decompresses in memory, names the type and the Mac OS range it
-  allows. Only the New World files 1.1 to 1.6 start, with NanoKernel v1.02. Every file from 1.7.1 on carries a
-  NanoKernel 2, including all those shipped with 9.0.2 and later, and stops at "Unsupported ROM type" — see
-  [Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md).
-- **Systems**: 7.5.2, 7.5.3, 7.5.5, 7.6, 7.6.1, 8.0, 8.1, 8.5, 8.6, 9.0 and 9.0.4 are the versions upstream
-  patches (`SheepShaver/src/rsrc_patches.cpp`, `NEWS`). Nothing beyond 9.0.4: 9.1 and later need the NanoKernel 2
-  interface, not an MMU ([study](../notes/research/macos9-nanokernel2.md)).
+  On the legacy SheepShaver route, `DecodeROM()` copies a raw 4 MB image or decodes a `<CHRP-BOOT>` file.
+  `PatchROM()` then checks the NanoKernel prefix at `0x30d064` (TNT, Alchemy, Zanzibar, Gazelle, Gossamer or
+  NewWorld), checks that its reserved patch areas are free and requires the ROM patches to apply. The
+  stored checksum and version are logged for identification. The Power Macintosh 9500 v1 (`96CD923D`), 9500
+  v2 (`9630C68B`), 9600 v1 (`960E4BE9`) and 9600 v2 (`960FC647`) images inspected all have the `Boot TNT 0.1p`
+  signature and passed the patch-area check. `scripts/check-rom.py` recognises the image format and signature;
+  the startup itself checks the patches. ROMs with NanoKernel 2 require the startup volume’s own compatible
+  file for the Trampoline stage. See [the implementation and tests](../notes/research/nk2-on-pi.md).
+- **Systems**: the legacy route follows the versions upstream patches, 7.5.2 through 9.0.4
+  (`SheepShaver/src/rsrc_patches.cpp`, `NEWS`). Okapia’s NanoKernel 2 route reached the Finder on 9.0, 9.1
+  and 9.2.2 with matching New World ROM files on desktop and the Pi kernel under QEMU.
 - **Which engine starts a System**: 8.5 and later only SheepShaver; before 7.5.2 only Basilisk; a universal
   System in between, what its `engine` line says — see [Boot menu](boot-menu.md#engines).
 - **Restart** is instant when the startup does not change — see [Startup and shutdown](startup-and-shutdown.md).

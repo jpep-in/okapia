@@ -3,7 +3,8 @@
 
 ## Before you begin
 
-You’ll need Okapia for macOS, a compatible **Macintosh ROM**, and a **disk image with Mac OS already installed**. Okapia supplies the application; you supply the Apple software.
+You’ll need Okapia for macOS and a **disk image with Mac OS already installed**. Bring a compatible **Macintosh
+ROM**, or a New World PowerPC disk that carries its own **Mac OS ROM** in the System Folder.
 
 A ROM is a copy of the startup software from a Macintosh. A disk image is a file that acts as that Macintosh’s hard disk. A System installer alone is not the same as a ready-to-start disk.
 
@@ -23,7 +24,13 @@ A workspace is an ordinary folder that holds the Macintosh’s ROMs, disks and s
 
 ## Add your ROM and disk
 
-Under **Macintosh ROM**, choose your ROM file. Okapia identifies it and explains which systems it can start. For a 68K Macintosh, the recommended ROM is the 1 MB Quadra/Centris 610, 650 or 800 ROM. PowerPC systems use an appropriate Old World ROM or New World **Mac OS ROM** file.
+Choose the ROM for your System. For System 1 to 4.0 use an **SE** ROM, for System 4.1 to 6.x a **Mac II** ROM,
+and for System 7 to Mac OS 8.1 on 68K a **Quadra/Centris 610, 650 or 800** ROM. PowerPC uses a compatible
+**Old World** ROM or the startup disk’s own **New World Mac OS ROM**. The [compatibility table](help.md#which-systems)
+has the full ranges and tested combinations.
+
+Use **Macintosh ROM** to add and identify a separate ROM file. If your New World disk already carries its
+matching **Mac OS ROM**, add the disk below.
 
 Under **The Mac’s disk**, choose **Add a disk image…** and select your bootable image. Files chosen this way are copied into the workspace. You can also copy the files into that folder yourself; the welcome page refreshes as the folder changes.
 
@@ -62,6 +69,7 @@ The workspace’s **shared** folder can appear inside the classic Macintosh as a
 ## End a session
 
 Inside the classic Macintosh, choose **Special → Shut Down** before closing Okapia. Let Mac OS finish writing its disks.
+For a System without the usual Shut Down command, follow the [early System shutdown notes](../notes/research/macii-rom.md#what-the-probe-found-in-the-engine).
 
 Want to take the same kind of setup to a dedicated machine? Follow [the Raspberry Pi guide](pi.md).
 

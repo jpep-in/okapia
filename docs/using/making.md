@@ -9,7 +9,7 @@ are much larger jobs.
 
 The work combines knowledge of period Macintosh hardware and Mac OS with reading Apple’s technical
 documentation, books published at the time and the source of established emulators. It includes host tests, comparisons
-between emulators, execution traces, custom benchmarks, QEMU runs and checks on real Raspberry Pi hardware.
+between emulators, execution traces, custom benchmarks and checks on real Raspberry Pi hardware.
 Testing has been a substantial part of the project, and remains so.
 
 The [architecture](architecture.md) explains the layers. [About Okapia](about.md) tells the personal story behind
@@ -36,7 +36,7 @@ contributors and terms.
 | [Basilisk II](https://github.com/kanjitalk755/macemu) — Christian Bauer and contributors; maintained in the kanjitalk755 fork | 68K Macintosh emulation and Macintosh integration | GPL-2.0-or-later |
 | [SheepShaver](https://github.com/kanjitalk755/macemu) — Christian Bauer, Marc Hellwig and contributors | PowerPC Macintosh emulation | GPL-2.0-or-later |
 | UAE / WinUAE and the ARAnyM developers | The lineage of the `uae_cpu_2021` 68K core | GPL-2.0-or-later; retained source notices |
-| SoftFloat and its 68K/FPSP adaptations — John R. Hauser, Andreas Grabher, the QEMU, Previous, WinUAE and Hatari contributors; Motorola’s FPSP work | 80-bit floating-point arithmetic and transcendental functions | SoftFloat-2a, BSD and GPL-2.0-or-later notices, by file |
+| SoftFloat and its 68K/FPSP adaptations — John R. Hauser, Andreas Grabher, [the emulator contributors named in the source notices](../topics/engine-68k.md#fpu-the-68881-in-80-bit-softfloat); Motorola’s FPSP work | 80-bit floating-point arithmetic and transcendental functions | SoftFloat-2a, BSD and GPL-2.0-or-later notices, by file |
 | [Circle](https://github.com/rsta2/circle) — Rene Stange and contributors | Raspberry Pi bare-metal environment and drivers | GPL-3.0 |
 | [circle-stdlib](https://github.com/smuehlst/circle-stdlib) — smuehlst and contributors | C/C++ runtime integration for Circle | GPL-3.0 integration; bundled libraries retain their terms |
 | [hfsutils / libhfs](https://github.com/JotaRandom/hfsutils) — Robert Leslie; fork maintained by Pablo Lezaeta and contributors | HFS inspection and repair | GPL-2.0-or-later |

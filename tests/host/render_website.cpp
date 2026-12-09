@@ -13,6 +13,7 @@
 #include "okapia_chooser.h"
 #include "okapia_display.h"
 #include "okapia_network.h"
+#include "okapia_newvolume.h"
 #include "okapia_settings.h"
 #include "okapia_info.h"
 #include "okapia_journal.h"
@@ -82,28 +83,57 @@ int main (int argc, char **argv)
     PageChromeBootMenu (true, false);
 
     TChooser Chooser = {};
-    Chooser.nCount = 2;
+    Chooser.nCount = 3;
+    Chooser.nStartup = 0;
     Chooser.Built = CPU68k;
+    Chooser.bVolumeRomFirst = true;
+    strcpy (Chooser.Rom68k, "/quadra.rom");
+    strcpy (Chooser.Rom68kName, "Quadra 650");
+    strcpy (Chooser.Rom68kOld[1], "/macii.rom");
+    strcpy (Chooser.Rom68kOldName[1], "Macintosh II");
+
+    const char *Paths[] = { "/macos922.img", "/system76.img", "/system6.img" };
+    const char *Names[] = { "Mac OS 9", "Macintosh HD", "System 6" };
+    const char *Versions[] = { "9.2.2", "7.6.1", "6.0.8" };
     for (unsigned i = 0; i < Chooser.nCount; ++i)
     {
         TChooserVolume &V = Chooser.Volumes[i];
-        snprintf (V.Path, sizeof V.Path, "/%s.img", i ? "macos9" : "system7");
-        snprintf (V.Name, sizeof V.Name, "%s", i ? "Mac OS 9" : "Macintosh HD");
-        snprintf (V.System, sizeof V.System, "%s", i ? "9.0" : "7.5");
-        V.CPU = V.Engine = i ? CPUPowerPC : CPU68k;
-        V.bBootable = V.bClean = V.bMounted = true;
+        strcpy (V.Path, Paths[i]);
+        strcpy (V.Name, Names[i]);
+        strcpy (V.System, Versions[i]);
+        V.CPU = V.Engine = i == 0 ? CPUPowerPC : CPU68k;
+        V.bBootable = V.bClean = true;
+        V.bMounted = i == 0;
         V.Mount = MountHD;
         V.nFreeKB = 240 * 1024;
         V.nTotalKB = 500 * 1024;
     }
+    strcpy (Chooser.Volumes[0].Rom, "Mac OS ROM");
+    strcpy (Chooser.Volumes[0].RomVersion, "8.8");
+    Chooser.Volumes[0].bFastStart = true;
+    Chooser.Volumes[2].bAddr24 = true;
+    Chooser.Volumes[2].nRom68k = 2;
+    Chooser.Volumes[2].nFreeKB = 28 * 1024;
+    Chooser.Volumes[2].nTotalKB = 40 * 1024;
+    ChooserSort (&Chooser);
     ChooserDraw (&Surface, &Chooser);
     if (!Save (argv[1], "startup", &Surface, ChooserWidgets, ChooserRepaint)) return 1;
-    Chooser.nStartup = 1;
-    ChooserDraw (&Surface, &Chooser);
-    if (!Save (argv[1], "powerpc", &Surface, ChooserWidgets, ChooserRepaint)) return 1;
+
+    TNewVolume New = {};
+    strcpy (New.Name, "Projects");
+    strcpy (New.SizeText, "320");
+    const unsigned long Sizes[] = {20, 40, 80, 120, 250, 500, 1024, 2048, 3072};
+    for (unsigned long nSize : Sizes) New.SizeMB[New.nSizes++] = nSize;
+    New.nFreeMB = 3200;
+    New.nMaxMB = Sizes[New.nSizes - 1];
+    NewVolumeDraw (&Surface, &New);
+    if (!Save (argv[1], "new-volume", &Surface, NewVolumeWidgets, NewVolumeRepaint)) return 1;
 
     TSettings Settings = {};
     Settings.V.nMemoryMB = 256;
+    Settings.V.nMouseDpi = 800;
+    Settings.bJitAvailable = true;
+    Settings.bJitPpcAvailable = true;
     Settings.V.nSound = SoundHDMI;
     Settings.V.bShared = true;
     strcpy (Settings.V.SharedPath, "/shared");
@@ -132,12 +162,13 @@ int main (int argc, char **argv)
     TDisplaySettings Display = {};
     Display.Output = Display.Preferred = {1920, 1080};
     Display.Start = {640, 480};
+    Display.nStartBits = 16;
     DisplayDraw (&Surface, &Display);
     if (!Save (argv[1], "display", &Surface, DisplayWidgets, DisplayRepaint)) return 1;
     TInfo Info = {};
     InfoAdd (&Info, "Machine", "Raspberry Pi 4");
     InfoAdd (&Info, "Display", "1920 x 1080");
-    InfoAdd (&Info, "Startup disk", "Macintosh HD");
+    InfoAdd (&Info, "Startup disk", "Mac OS 9");
     InfoCredit (&Info, "Okapia", "Jonathan Pepin / GPLv3+");
     InfoCredit (&Info, "Basilisk II / SheepShaver", "Christian Bauer et al.");
     InfoCredit (&Info, "Circle", "Rene Stange");
@@ -146,7 +177,7 @@ int main (int argc, char **argv)
 
     static TJournal Journal;
     JournalClear (&Journal);
-    const char *Lines = "Example session\nOkapia: 256 MB RAM, 68040\nNetwork: Wi-Fi connected\nStartup disk: Macintosh HD\n";
+    const char *Lines = "Example session\nNetwork: Wi-Fi connected\nStartup disk: Mac OS 9\n";
     JournalAppend (&Journal, Lines, (unsigned) strlen (Lines));
     JournalDraw (&Surface, &Journal);
     if (!Save (argv[1], "journal", &Surface, JournalWidgets, JournalRepaint)) return 1;

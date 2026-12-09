@@ -1,0 +1,46 @@
+---
+// Copyright (C) 2026 Jonathan Pepin
+// SPDX-License-Identifier: GPL-3.0-or-later
+const milestones = [
+  { family: 'System', version: '1.0', engine: '68K', detail: 'Macintosh SE ROM' },
+  { family: 'System', version: '2.0', engine: '68K', detail: 'Macintosh SE ROM' },
+  { family: 'System', version: '4.1', engine: '68K', detail: 'Macintosh II ROM' },
+  { family: 'System', version: '5.1', engine: '68K', detail: 'Macintosh II ROM' },
+  { family: 'System', version: '6.0.8', engine: '68K', detail: '24-bit addressing' },
+  { family: 'System', version: '7.1', engine: '68K', detail: 'Quadra / Centris ROM' },
+  { family: 'System', version: '7.5.3', engine: '68K / PowerPC', detail: 'Quadra or Power Macintosh' },
+  { family: 'Mac OS', version: '8.1', engine: '68K / PowerPC', detail: 'Quadra or Power Macintosh' },
+  { family: 'Mac OS', version: '8.6', engine: 'PowerPC', detail: 'New World Mac OS ROM' },
+  { family: 'Mac OS', version: '9.0.4', engine: 'PowerPC', detail: 'Old World ROM' },
+  { family: 'Mac OS', version: '9.2.2', engine: 'PowerPC', detail: 'Apple NanoKernel 2' },
+];
+const first = milestones[0];
+const plates = [first.family, ...first.version.padEnd(5, '\u00a0')];
+---
+<div class="era-board" role="group" aria-labelledby="era-board-title" data-era-board>
+  <div class="era-board-head">
+    <div class="era-board-label" id="era-board-title">Compatible systems</div>
+    <span class="era-scroll-hint" aria-hidden="true">Scroll to explore</span>
+  </div>
+  <div class="era-board-motion" aria-hidden="true">
+    <div class="era-plates">
+      {plates.map(plate => <div class="era-plate">
+        <span data-plate-value>{plate}</span>
+        <span class="era-hinge" data-plate-hinge><span data-plate-old></span></span>
+      </div>)}
+    </div>
+    <div class="era-board-meta">
+      <strong data-era-engine>{first.engine}</strong>
+      <span data-era-detail>{first.detail}</span>
+    </div>
+    <div class="era-track"><i></i></div>
+  </div>
+  <ol class="era-milestones" aria-label="Selected compatible systems">
+    {milestones.map(({family, version, engine, detail}) => (
+      <li data-era-milestone data-family={family} data-version={version} data-engine={engine} data-detail={detail}>
+        <strong>{family} {version}</strong><span>{engine} · {detail}</span>
+      </li>
+    ))}
+  </ol>
+  <div class="era-board-note">And many versions in between.</div>
+</div>

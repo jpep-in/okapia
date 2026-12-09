@@ -17,7 +17,7 @@ function run(command,args) {
 const ffmpeg = ['-hide_banner','-loglevel','error','-y'];
 run('make',['-C','tests/host','render_website']);
 run(fileURLToPath(new URL('tests/host/render_website',root)),[fileURLToPath(frames)]);
-for (const page of ['startup','settings','network','display','info','journal']) {
+for (const page of ['startup','settings','network','display','info','journal','new-volume']) {
   run('ffmpeg',[...ffmpeg,'-i',fileURLToPath(new URL(page + '.ppm',frames)),'-frames:v','1',
     fileURLToPath(new URL('boot-menu-' + page + '.png',output))]);
 }

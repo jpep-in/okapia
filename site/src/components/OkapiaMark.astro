@@ -1,0 +1,87 @@
+---
+// Copyright (C) 2026 Jonathan Pepin
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { link } from '../lib/links';
+const { large = false } = Astro.props;
+---
+<span class:list={['okapia-mark', { 'okapia-mark--large': large }]} data-auto-wake={large ? '' : undefined} aria-hidden="true">
+  <img src={link('assets/okapia.svg')} width="176" height="176" alt="" />
+  <span class="okapia-screen">
+    <svg class="okapia-face" viewBox="0 0 104 80" fill="none" stroke="currentColor"
+      stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 27v7" />
+      <path class="okapia-winking-eye" d="M72 26v7" />
+      <path d="M52 32c-.5 4.4-1.6 8.3-3.3 11.6-.7 1.4.3 2.4 1.9 2.4h4.2" />
+      <path d="M34 55c4.4 4.4 10.1 6.7 16.7 6.5 7.3-.1 13.6-3.1 18.3-8" />
+    </svg>
+  </span>
+</span>
+
+<style>
+  .okapia-mark { display:block; position:relative; flex:none; width:33px; aspect-ratio:1; }
+  .okapia-mark--large { width:100%; }
+  .okapia-mark img { display:block; width:100%; height:auto; }
+
+  .okapia-screen {
+    /* The screen rectangle in the logo's 176×176 viewBox. */
+    position:absolute;
+    left:20.45%;
+    top:11.93%;
+    width:59.09%;
+    height:45.45%;
+    overflow:hidden;
+    border-radius:7.7% / 10%;
+    color:#1e412d;
+    background:
+      repeating-linear-gradient(0deg,#234e3510 0 1px,transparent 1px 3px),
+      radial-gradient(ellipse at 50% 44%,#edf6d9,#b6d6ad);
+    opacity:0;
+    transition:opacity .15s ease-out;
+  }
+
+  .okapia-face { display:block; width:100%; height:100%; }
+  .okapia-winking-eye { transform-box:fill-box; transform-origin:center; }
+
+  :global(.brand:is(:hover,:focus-visible)) .okapia-screen,
+  .okapia-mark[data-powered] .okapia-screen { opacity:1; }
+
+  @media(prefers-reduced-motion:no-preference) {
+    :global(.brand:is(:hover,:focus-visible)) .okapia-screen,
+    .okapia-mark[data-powered] .okapia-screen { animation:okapia-crt-on .42s ease-out both; }
+
+    :global(.brand:is(:hover,:focus-visible)) .okapia-face,
+    .okapia-mark[data-powered] .okapia-face { animation:okapia-smile-in .2s ease-out .23s both; }
+
+    :global(.brand:is(:hover,:focus-visible)) .okapia-winking-eye,
+    .okapia-mark[data-powered] .okapia-winking-eye { animation:okapia-wink 3s ease-in-out .2s infinite; }
+  }
+
+  @keyframes okapia-crt-on {
+    0% { opacity:0; clip-path:inset(48% 45%); }
+    30% { opacity:1; clip-path:inset(46% 0); }
+    100% { opacity:1; clip-path:inset(0); }
+  }
+  @keyframes okapia-smile-in {
+    from { opacity:0; }
+    to { opacity:1; }
+  }
+
+  @keyframes okapia-wink {
+    0%, 91%, 100% { transform:rotate(0); }
+    94%, 96% { transform:rotate(90deg) scaleY(.8); }
+  }
+
+  @media(max-width:760px) {
+    .okapia-mark:not(.okapia-mark--large) { width:27px; }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .okapia-screen { transition:none; }
+    .okapia-mark--large .okapia-screen { opacity:1; }
+  }
+  @media(hover:hover) {
+    .okapia-mark--large:hover .okapia-screen { opacity:0; }
+    .okapia-mark--large:hover .okapia-screen,
+    .okapia-mark--large:hover .okapia-face,
+    .okapia-mark--large:hover .okapia-winking-eye { animation:none; }
+  }
+</style>

@@ -11,7 +11,7 @@
 flowchart BT
     subgraph Engines["Macintosh engines — included in both hosts"]
         B["Basilisk II · 68K / 68040<br/>uae_cpu_2021 · 80-bit softfloat FPU"]
-        S["SheepShaver · PowerPC<br/>kpx_cpu · nanokernel ROM"]
+        S["SheepShaver · PowerPC G4<br/>AltiVec · optional AArch64 translator"]
     end
     B --> Common["Shared Okapia platform<br/>src/common/ + src/common/sheepshaver/"]
     S --> Common

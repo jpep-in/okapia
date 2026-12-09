@@ -9,12 +9,13 @@ application prepares the card; it is not an operating system running on the Pi.
 
 The Pi 4 interpreter baseline measured over **five times a Quadra 650’s CPU performance** in Speedometer. This is
 the 68K CPU test, not a claim that every application or disk operation runs five times faster. See the
-[benchmark and method](benchmarks.md). Experimental translator results are documented separately there;
+[benchmark and method](benchmarks.md#the-quadra-baseline). Experimental translator results are documented separately there;
 translation is not the default Pi configuration.
 
 - A **Raspberry Pi 4**, a suitable power supply, an HDMI screen, a USB keyboard and a USB mouse.
 - A microSD card and a reader connected to a computer.
-- A compatible Macintosh ROM and a disk image with Mac OS installed.
+- A disk image with Mac OS installed and a compatible Macintosh ROM. A New World PowerPC image can carry its
+  own **Mac OS ROM**. Check [which systems and ROMs go together](help.md#which-systems).
 
 The card holds Okapia itself and your Macintosh files. Once prepared, the Pi is a standalone Macintosh setup.
 
@@ -45,9 +46,12 @@ Formatting erases a card, so save anything you need before formatting it. The [m
 
 ### Bring your ROM and disks
 
-Choose your Macintosh ROM and add a bootable Mac OS disk image. Okapia copies the files onto the card and checks which disks can start with the ROMs you supplied.
+Add a bootable disk image and its matching ROM. Use **SE** for System 1 to 4.0, **Mac II** for System 4.1 to 6.x,
+or **Quadra/Centris** for System 7 to Mac OS 8.1 on 68K. For PowerPC, add a compatible **Old World** ROM if the
+startup disk has no matching **New World Mac OS ROM** in its System Folder.
 
-A 68K ROM and a suitable System are enough to begin. Add a compatible PowerPC ROM and disk when you want to use the PowerPC Macintosh too.
+Okapia copies the files onto the card and checks the setup. See the [compatibility table](help.md#which-systems)
+for tested combinations and the current Pi hardware validation.
 
 ### Prepare the card
 
@@ -92,8 +96,9 @@ disk /macintosh.img
 bootmenu true
 ```
 
-You can keep other filenames by changing these paths. For PowerPC ROMs and additional disks, see the
-[preferences reference](../preferences.md). Keep each individual file below FAT32’s 4 GB limit.
+You can keep other filenames by changing these paths. For a PowerPC setup, point `disk` at the startup image.
+If that image has no compatible **Mac OS ROM** in its System Folder, add `romppc /your-rom-file`. See the
+[preferences reference](../preferences.md) for additional disks and settings. Keep each file below FAT32’s 4 GB limit.
 
 Eject the card safely when the copies have finished. Continue with **Connect and start** below; both preparation
 methods lead to the same standalone Macintosh.
@@ -127,6 +132,7 @@ for tested setups and troubleshooting.
 ## Shut down before switching off
 
 Inside the Macintosh, choose **Special → Shut Down**. When shutdown has completed and the screen has gone dark, switch off the Pi’s power.
+For a System without the usual Shut Down command, follow the [early System shutdown notes](../notes/research/macii-rom.md#what-the-probe-found-in-the-engine).
 
 Keep the card in the Pi while it is running. To inspect or update it on your Mac, shut the Macintosh down first.
 

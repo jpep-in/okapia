@@ -5,6 +5,8 @@
 
 ### Sound
 
+SE and Mac II setups before System 7 use the original Macintosh sound hardware emulation.
+
 - **System 7.0 to 7.1:** install **Sound Manager 3.1** and its **Sound control panel**.
 - **System 7.5 and later:** built in.
 

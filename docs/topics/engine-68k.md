@@ -10,14 +10,15 @@
 
 ## Using it
 
-- **ROM**: a 1 MB 32-bit-clean ROM, set by `rom`. The reference is `F1ACAD13`, the 1993 ROM of the
-  Quadra/Centris 610, 650 and 800. Check it with `scripts/check-rom.py`.
-- **Systems**: System 7.0.1 to Mac OS 8.1 (the range Basilisk's resource patches name); System 7.0 and 7.1
-  work with the right `modelid`.
+- **ROM and Systems**: Macintosh SE (`B2E362A8`, `romse`) for System 1 to 4.0, Macintosh II
+  (`9779D2C4`, `romii`) for System 4.1 to 6.x, and Quadra/Centris 610, 650 or 800 (`F1ACAD13`, `rom`) for
+  System 7.0 to Mac OS 8.1. The early ROMs use 24-bit addressing. Check a ROM with `scripts/check-rom.py`.
+  See [the ROM selection rules](../notes/research/macii-rom.md#which-rom-for-which-system).
 - **Model**: leave `modelidauto true` — Okapia reads the System on the startup volume and picks the model.
-- **CPU and FPU**: `cpu 4` (68040) and `fpu true`. The Mac II ROM, for Systems 4.1 to 6.x, always runs a 68020 with
-  its 68881 (`patches/macemu/0039`): the ROM takes a later CPU for a 68020, and Gestalt then reads the 68040's `FSAVE`
-  frame as no FPU at all.
+- **CPU and FPU**: `cpu 4` (68040) and `fpu true`. The Mac II ROM, for Systems 4.1 to 6.x, sets `CPUType` to 2
+  and uses 68881 floating-point behaviour when enabled (`patches/macemu/0039`). It shares the 68040 instruction
+  table in `uae_cpu_2021`. The ROM takes a later processor for a 68020 and Gestalt reads a 68040 `FSAVE` frame
+  as no FPU at all.
 - **Translator** (experimental): a kernel built with `OKAPIA_JIT_ARM64=1` and `jit true`, or the boot menu's *JIT*
   box. On a Pi 4 it gives 5.4× the interpreter's Speedometer CPU score ([below](#the-translator-okapia_jit_arm641-experimental)).
 
@@ -90,8 +91,26 @@ patcher takes `9779D2C4` alone, its offsets being that ROM's). The checksum is t
 word from offset 4. `ROMSize` is only known once the ROM is loaded, which is why the boot menu measures the
 file instead.
 
-Two 1 MB ROMs were checked good; despite similar names they come from different lines: `F1ACAD13`
-(retained) and `F1A6F343` (the Centris 610 line).
+#### System 7.1 ROM checks on desktop
+
+On 2026-12-08, Okapia at `f13221f` on Apple silicon used the 68K interpreter and a fresh copy of the same
+`boot71.img` for each of 24 ROMs. All 24 reported version `$067C` and matched their stored checksum. The
+upstream `CheckROM()` checks the version word, and Okapia’s welcome page checks the checksum as well.
+A 32-bit-clean ROM can still fail while applying patches or while booting. The Finder was checked from
+screen captures after nine seconds. The ROMs still on a welcome or grey screen were run again for
+up to 20 seconds on fresh copies.
+
+| Result with the System 7.1 test disk | ROM checksums |
+| --- | --- |
+| Finder | `F1ACAD13`, `F1A6F343`, `EC904829`, `ECBBC41C`, `E33B2724`, `ECFA989B` |
+| Finder system error 12 | `420DBFF3`, `3DC27823`, `4957EB49`, `368CADFE`, `4147DD77`, `350EACF0`, `36B7FB6C`, `35C28F5F` |
+| Welcome screen | `ECD99DC0`, `0024D346`, `EDE66CBD`, `FF7439EE`, `015621D7`, `06684214`, `FDA22562`, `064DC91D` |
+| Grey screen, before the Finder | `B6909089` |
+| Host process exited before a screen capture | `3193670E` |
+
+A follow-up on the same desktop build used fresh copies of System 7.5.3 and Mac OS 8.1. All six ROMs that
+reached the System 7.1 Finder also reached the Finder on both of those disks. `F1ACAD13` remains the reference
+ROM for the 68K engine.
 
 ### Model ID
 

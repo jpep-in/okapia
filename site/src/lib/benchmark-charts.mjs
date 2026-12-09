@@ -1,33 +1,60 @@
 // Copyright (C) 2026 Jonathan Pepin
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Read the same Markdown numbers that the documentation displays.
+const chartOptions = {
+  'm4-68k': {
+    title: 'APPLE M4 / 68K TRANSLATOR', units: 'Seconds · shorter is faster', step: 10,
+    comparison: 'time', summaryLabel: 'TOTAL MEASURED TIME', summaryUnit: ' s',
+  },
+  'm3-ppc': {
+    title: 'APPLE M3 / POWERPC TRANSLATOR', units: 'Speed-up over each System’s interpreter · longer is faster', step: 4, suffix: '×',
+  },
+  'ppc-systems': {
+    title: 'APPLE M3 / POWERPC SYSTEMS', units: 'Time relative to Mac OS 8.6 · shorter is faster', step: 0.4,
+  },
+  'ppc-workloads': {
+    title: 'APPLE M3 / APPLICATION WORKLOADS', units: 'Speed-up over each System’s interpreter · longer is faster', step: 3, suffix: '×',
+  },
+  'pi-quadra': {
+    title: 'PI 4 / QUADRA 650 BASELINE', units: 'Speedometer score relative to the Quadra 650 · longer is faster', step: 2,
+    comparison: 'score',
+  },
+  'pi-cpu': {
+    title: 'PI 4 / 68K TRANSLATOR', units: 'Speedometer score · longer is faster', step: 10,
+    comparison: 'score', highlightFirst: true,
+  },
+  'pi-fpu': {
+    title: 'PI 4 / FLOATING POINT', units: 'Speedometer score · longer is faster', step: 2,
+    comparison: 'score', summaryLabel: 'COMPUTED AVERAGE',
+  },
+  'm4-fpu': {
+    title: 'APPLE M4 / FLOATING POINT', units: 'Guest ticks · shorter is faster', step: 10,
+    comparison: 'time', summaryLabel: 'TOTAL · FIVE TESTS', summaryUnit: ' ticks',
+  },
+};
+
+// The published Markdown tables carry the data for both the plots and raw numbers.
+const sourceChart = /^<!-- benchmark-chart:([\w-]+) -->\s*\n((?:\|[^\n]+(?:\n|$))+)/gm;
+
 export function benchmarkCharts(source) {
-  const tables = [];
-  let lines = [];
-  function flush() {
-    if (lines.length) {
-      tables.push(lines.filter((_,i) => i !== 1).map(line => line.trim().slice(1,-1).split('|').map(cell => cell.trim())));
-      lines = [];
-    }
-  }
-  for (const line of source.split('\n')) {
-    if (line.startsWith('|')) lines.push(line); else flush();
-  }
-  flush();
-  if (tables.length !== 3) throw new Error('Expected the three documented benchmark tables');
-  return tables.map((table,index) => {
-    const rows = table.slice(1).map(([name,a,b]) => {
-      const before = Number(a), after = Number(b);
-      if (!Number.isFinite(before) || !Number.isFinite(after) || before <= 0 || after <= 0) throw new Error('Invalid benchmark row: ' + name);
-      return {name,before,after,beforeLabel:a,afterLabel:b};
+  const charts = new Map();
+  for (const [, id, markdownTable] of source.matchAll(sourceChart)) {
+    const options = chartOptions[id];
+    if (!options || charts.has(id)) throw new Error('Invalid benchmark chart ID: ' + id);
+    const [header, , ...body] = markdownTable.trim().split('\n')
+      .map(line => line.trim().slice(1, -1).split('|').map(cell => cell.trim()));
+    const rows = body.map(([name, beforeLabel, afterLabel]) => {
+      const before = Number(beforeLabel);
+      const after = Number(afterLabel);
+      if (!name || !Number.isFinite(before) || !Number.isFinite(after) || before <= 0 || after <= 0) {
+        throw new Error('Invalid benchmark row: ' + name);
+      }
+      return { name, before, after, beforeLabel, afterLabel };
     });
-    const summary = index === 0 ? rows[0] : rows.pop();
-    const lower = index === 2;
-    const max = Math.max(...rows.flatMap(row => [row.before,row.after]));
-    const step = max > 10 ? 10 : 2;
-    const ceiling = Math.ceil(max / step) * step;
-    return {rows,summary,lower,ceiling,steps:ceiling / step,labels:table[0].slice(1,3),
-      gain:lower ? summary.before / summary.after : summary.after / summary.before,
-      reduction:Math.round((1-summary.after/summary.before)*100)};
-  });
+    const summary = options.summaryLabel ? rows.pop() : null;
+    if (!rows.length) throw new Error('Missing benchmark rows: ' + id);
+    const max = Math.max(...rows.flatMap(row => [row.before, row.after]));
+    const steps = Math.ceil(max / options.step);
+    charts.set(id, { ...options, rows, summary, steps, ceiling: steps * options.step, labels: header.slice(1, 3) });
+  }
+  return charts;
 }

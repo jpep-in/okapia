@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Jonathan Pepin
 // SPDX-License-Identifier: GPL-3.0-or-later
 import '../styles/site.css';
+import OkapiaMark from '../components/OkapiaMark.astro';
 import { link, repository } from '../lib/links';
 import { targetFromPath } from '../lib/navigation.mjs';
 const { title = 'Run System 7 through Mac OS 9.', description = 'A classic Macintosh, on your Mac or on Raspberry Pi 4. Meet Okapia: one application, two generations of Macintosh.', home = false } = Astro.props;
@@ -30,7 +31,7 @@ const hasTargetPicker = home || current.includes('/start/');
   <body data-target={target}>
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="site-header-shell"><header class="site-header wrap">
-      <a class="brand" href={link()} aria-label="Okapia home"><img src={link('assets/okapia.svg')} width="33" height="40" alt="" />Okapia</a>
+      <a class="brand" href={link()} aria-label="Okapia home"><OkapiaMark />Okapia</a>
       <nav aria-label="Main navigation">
         <a href={link()} aria-current={home ? 'page' : undefined}>Discover</a>
         <a href={link('start/' + target + '/')} data-start-link aria-current={current.includes('/start/') || current.includes('/downloads/') ? 'page' : undefined}>Get started</a>

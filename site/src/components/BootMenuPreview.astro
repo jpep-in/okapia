@@ -14,7 +14,7 @@ const names = ['System','Settings','Network','Display','Information','Logs'];
       {names.map((name,i) => <button type="button" aria-label={'Show ' + name} aria-pressed={i === 0 ? 'true' : 'false'} data-menu-page={i} style={`left:${bounds[i].x / 12.8}%;top:${bounds[i].y / 9.6}%;width:${bounds[i].width / 12.8}%;height:${bounds[i].height / 9.6}%;`}></button>)}
     </div>
   </div>
-  <figcaption>Explore Okapia’s boot menu · select a tab</figcaption>
+  <figcaption>Try Okapia’s boot menu. Select any tab.</figcaption>
 </figure>
 <script>
   import '../scripts/menu-preview.js';
