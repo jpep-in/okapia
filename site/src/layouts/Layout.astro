@@ -5,7 +5,7 @@ import '../styles/site.css';
 import OkapiaMark from '../components/OkapiaMark.astro';
 import { link, repository } from '../lib/links';
 import { targetFromPath } from '../lib/navigation.mjs';
-const { title = 'Run System 7 through Mac OS 9.', description = 'A classic Macintosh, on your Mac or on Raspberry Pi 4. Meet Okapia: one application, two generations of Macintosh.', home = false } = Astro.props;
+const { title = 'Run System 1 through Mac OS 9.', description = 'A classic Macintosh, on your Mac or on Raspberry Pi 4. Meet Okapia: one application, two generations of Macintosh.', home = false } = Astro.props;
 const current = Astro.url.pathname;
 const canonical = new URL(current, Astro.site);
 const target = targetFromPath(current, import.meta.env.BASE_URL) || 'mac';

@@ -5,41 +5,42 @@
 # Okapia
 
 **Run classic Mac OS on an Apple silicon Mac or boot it directly on a Raspberry Pi 4.** Okapia combines
-[Basilisk II and SheepShaver](https://github.com/kanjitalk755/macemu) in one macOS app and one bare-metal
-Pi kernel built on [Circle](https://github.com/rsta2/circle). Both hosts share a boot menu for choosing the
-startup disk, switching engines and changing settings. The macOS app also prepares and updates Pi SD cards.
+[Basilisk II and SheepShaver](https://github.com/kanjitalk755/macemu) in one macOS app and one bare-metal Pi kernel.
+The Mac app offers crisp Retina scaling and prepares Pi SD cards. The Pi boots straight into classic Mac OS
+without Linux or a host operating system, using [Circle](https://github.com/rsta2/circle).
+
+[**Okapia website**](https://jpep-in.github.io/okapia/) ·
+[Get started on Mac](https://jpep-in.github.io/okapia/start/mac/) ·
+[Get started on Pi 4](https://jpep-in.github.io/okapia/start/pi/) ·
+[Downloads](https://jpep-in.github.io/okapia/downloads/)
 
 | Engine | Compatible systems |
 |---|---|
-| [68k · Basilisk II](docs/topics/engine-68k.md) | System 7.0.1 through Mac OS 8.1, with a 68040 and an 80-bit softfloat 68881 |
-| [PowerPC · SheepShaver](docs/topics/engine-powerpc.md) | Mac OS 7.5.2 through 9.0.4 with a compatible Old World or New World ROM |
+| [68k · Basilisk II](docs/topics/engine-68k.md) | System 1 to 6 with the SE or Mac II ROM in 24-bit mode. System 7 through Mac OS 8.1 with the Quadra/Centris ROM. |
+| [PowerPC · SheepShaver](docs/topics/engine-powerpc.md) | Mac OS 7.5.2 through 9.0.4 on the legacy route, plus Mac OS 9.0, 9.1 and 9.2.2 with a matching New World ROM and Apple’s NanoKernel 2. Emulates a G4 7400 with AltiVec. |
 
-Bring a compatible Macintosh ROM and a bootable disk image for the System you want to run. You supply the Apple
-software and disk images.
+Bring a bootable disk image and a compatible Macintosh ROM. A New World startup disk can supply its own
+**Mac OS ROM** from the System Folder. See the [ROM and System compatibility table](https://jpep-in.github.io/okapia/help/#which-systems).
 
 ## Get started
 
-**On macOS**, open Okapia, choose **This computer**, and create or open an **Okapia Workspace**. Add your ROM and
-bootable disk image, then choose **Continue** to open the boot menu. The workspace folder holds your images and
-preferences. See the [desktop guide](docs/topics/desktop.md#using-it).
+**On macOS**, create or open an **Okapia Workspace**, add your Macintosh files, then choose **Continue**.
+**On Raspberry Pi 4**, prepare your SD card in the Mac app or install the Pi release files by hand.
+[Mac guide](https://jpep-in.github.io/okapia/start/mac/) · [Pi guide](https://jpep-in.github.io/okapia/start/pi/)
 
-**On a Raspberry Pi 4**, choose **Raspberry Pi 4** and **SD Card…** in the macOS app. With a release available,
-**Prepare the Card** installs the Pi files. You can also copy the staged files or the contents of a Pi 4 release
-archive to a FAT32 card with 32 KB clusters and add your ROM and disk images by hand.
-See [the card preparation guide](docs/topics/desktop.md#using-it) and the [Pi setup guide](docs/getting-started.md).
-
-Hold **Option** at startup to open the boot menu. On the Pi, choose **Special → Shut Down** in Mac OS before
-switching off the power.
-
-Check [GitHub Releases](https://github.com/jpep-in/okapia/releases) for published builds, or build from source below.
+Hold **Option** at startup to open the shared boot menu. On the Pi, use **Special → Shut Down** in Mac OS
+before switching off the power.
 
 ## Current status
 
-Both engines reach the Finder on macOS and Raspberry Pi 4. The Pi has been tested over Wi-Fi and Ethernet.
-The experimental 68k-to-AArch64 translator is built into the Apple silicon app. On the Pi it requires a kernel
-built with `OKAPIA_JIT_ARM64=1`. On either host, the `jit` preference controls whether it runs.
-See [Desktop status](docs/topics/desktop.md#status), [Network status](docs/topics/network.md#status) and
-[Benchmarks](docs/contributing/benchmarks.md).
+Both engines have reached the Finder on Apple silicon and Raspberry Pi 4. The Pi supports Wi-Fi and Ethernet.
+The early 24-bit ROMs and the NanoKernel 2 route have been tested on Apple silicon and with the Pi kernel
+without a physical board. Pi 4 hardware validation of those routes is pending.
+
+Apple silicon builds include the 68k-to-AArch64 translator, controlled by `jit`. Pi builds can opt in with
+`OKAPIA_JIT_ARM64=1`. The PowerPC translator is optional on both hosts through `OKAPIA_JIT_PPC=1` and `jitppc`.
+[Architecture](https://jpep-in.github.io/okapia/advanced/architecture/) ·
+[Benchmarks](https://jpep-in.github.io/okapia/advanced/benchmarks/)
 
 ## Build from source
 
