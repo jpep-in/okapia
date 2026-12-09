@@ -93,7 +93,7 @@ file instead.
 
 #### System 7.1 ROM checks on desktop
 
-On 2026-12-08, Okapia at `f13221f` on Apple silicon used the 68K interpreter and a fresh copy of the same
+On 2026-12-08, Okapia at `be20471` on Apple silicon used the 68K interpreter and a fresh copy of the same
 `boot71.img` for each of 24 ROMs. All 24 reported version `$067C` and matched their stored checksum. The
 upstream `CheckROM()` checks the version word, and Okapia’s welcome page checks the checksum as well.
 A 32-bit-clean ROM can still fail while applying patches or while booting. The Finder was checked from

@@ -317,7 +317,7 @@ history ([68k JIT](jit-68k.md), [Emu68](emu68.md#route-g-an-emu68-shaped-jit-for
 **Process**
 
 - Written in upstream Basilisk II on macOS, harness and benchmark first, before any Mac booted (`0012:48-52`).
-- On Circle the same day (`a6e93db`, 2026-11-15): a 93-line glue file, 17 Makefile lines, a QEMU boot,
+- On Circle the same day (`d7772c0`, 2026-11-15): a 93-line glue file, 17 Makefile lines, a QEMU boot,
   `run-test.sh`, a Pi session ended with Shut Down.
 - Then the Pi's numbers chose the work: the FPU at 1.3× against 5.4× on CPU set off the softfloat work, and the
   decline report chose `FMOVEM` and the immediates ([68k engine](../../topics/engine-68k.md#development-notes)).

@@ -103,7 +103,7 @@ kernel. The M4 FPU comparison uses OkapiaBench version 1 and a separate build of
 
 ## Raspberry Pi 4: the 68K translator
 
-Speedometer 4.0.2, Pi 4 at **1.5 GHz**, Macintosh display **1280×720, thousands of colours**. Kernel `a6e93db`,
+Speedometer 4.0.2, Pi 4 at **1.5 GHz**, Macintosh display **1280×720, thousands of colours**. Kernel `d7772c0`,
 built with `OKAPIA_JIT_ARM64=1` and run with `jit true`. Higher scores are better.
 
 <!-- benchmark-chart:pi-cpu -->

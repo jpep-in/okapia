@@ -194,7 +194,7 @@ configuration. Preliminary translator results do not describe every public build
 
 ## JIT documentation alignment (2026-11-26)
 
-The `wip-jit-qdgfx` changes through `1912420` are already ancestors of website merge `627897d`.
+The `wip-jit-qdgfx` changes through `b65a692` are already ancestors of website merge `627897d`.
 This content update reflects those technical records without merging emulator code again. Advanced and Architecture
 now distinguish the in-tree translator, the reference macemu-jit backend and the interpreted PowerPC engine.
 Benchmarks replaces its placeholder with the dated Pi CPU comparison (6.53 → 35.01), the Pi FPU comparison

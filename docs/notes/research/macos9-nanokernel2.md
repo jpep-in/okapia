@@ -19,7 +19,7 @@
 > experiments, the jit-ppc translator and a boot-time fast clock on that route.
 > That evening: **9.2.2 at the Finder on its own ROM file 8.8**, and the route made to adapt to the startup volume (its
 > own ROM file, Apple's Trampoline run once per file, patches found by name); the probe committed on the research
-> branch `nk2-probe` (5c487a5), not for `main`.
+> branch `nk2-probe` (ce79626), not for `main`.
 > 2026-12-03: 9.2.2's freeze at its first sound and 9.1's short holes fixed; an AltiVec interpreter bug that tore 9.2.2's
 > menus at 32 bits per pixel fixed (patch 0045); the G4 said to run at 1 GHz; a Restart back to the boot menu; any Mac
 > RAM size up to 256 MB.

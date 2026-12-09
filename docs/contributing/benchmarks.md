@@ -329,7 +329,7 @@ Basilisk. Subsystems do not scale with Geekbench: they include maths libraries, 
 
 ### Raspberry Pi 4 with the 68k translator (2026-11-15)
 
-Kernel `a6e93db` built with `OKAPIA_JIT_ARM64=1`, `jit true`, ARM clock 1500 MHz, Mac at 1280×720 in thousands of
+Kernel `d7772c0` built with `OKAPIA_JIT_ARM64=1`, `jit true`, ARM clock 1500 MHz, Mac at 1280×720 in thousands of
 colours shown at ×2. Speedometer 4.0.2 run by the owner, once with `qdaccel off` and once with `qdaccel sync`,
 each session ended with Shut Down. The reference column is a record made on the same board without the
 translator. System version and `frameskip` were not noted. In a session of the same day the Mac's tick count
@@ -444,7 +444,7 @@ Desktop Basilisk II built from the translator's clone, System 7.5.5, 8-bit 640×
 ### Raspberry Pi 4, the night of 2026-11-15
 
 Run by the owner: `jit true`, System 7.6.1, Mac at 1280×720 in thousands of colours (16 bits), a kernel built
-after the softfloat FPU and the boot-menu commits (`80cb577`, `f47f91e`; the exact revision was not noted, nor
+after the softfloat FPU and the boot-menu commits (`54dfad4`, `519d55d`; the exact revision was not noted, nor
 `frameskip` or the clock). One run of each. The result files and screenshots stayed with the owner.
 
 **OkapiaBench**, `qdaccel` off then on: 152.0 s → 132.2 s for the twenty tests, the same checks in both files.
@@ -472,7 +472,7 @@ above:
 
 | | CPU | Graf | Disk | Math | FPU Ave. | B&W | 2 Bit | 4 Bit | 8 Bit | 16 Bit | Color Ave. |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Afternoon, `a6e93db` | 35.01 | 28.08 | 3.53 | 177.67 | 3.81 | 23.18 | 24.07 | 29.16 | 34.51 | 58.81 | 33.94 |
+| Afternoon, `d7772c0` | 35.01 | 28.08 | 3.53 | 177.67 | 3.81 | 23.18 | 24.07 | 29.16 | 34.51 | 58.81 | 33.94 |
 | Night | 34.53 | 27.14 | 2.31 | 241.45 | 3.79 | 22.84 | 18.02 | 18.15 | 18.91 | 25.92 | 20.77 |
 
 - **Math is up by a third** (K'Whet 36.09 → 44.97), with the 68881 now in softfloat.
@@ -583,7 +583,7 @@ above, most within 3 % (they stand).
 
 ### OkapiaBench 2 on the 68k Systems 6.0.8 to 8.1, the M3 (2026-12-07)
 
-Does the System change the 68k engine's speed? Desktop Okapia of `system6` merged into `main` (`a5afe1a`), headless
+Does the System change the 68k engine's speed? Desktop Okapia of `system6` merged into `main` (`d8ed366`), headless
 on the Apple M3, `--engine 68k`, 640×480 (8.1 at 32 bits, the others at 16, the Mac II at 8). 6.0.8 starts itself in
 24-bit mode (8 MB) through `bbHelloName`, the others in 32-bit (256 MB) from Startup Items. OkapiaBench 68k built
 with `-DSHUTDOWN` (sha256 `da2e2059…`), two runs per configuration, two configurations at a time, every run ended
