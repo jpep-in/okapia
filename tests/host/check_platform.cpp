@@ -31,6 +31,7 @@ extern "C" {
 #include "mac_layout.h"
 #include "mac_ram_okapia.h"
 #include "compositor_okapia.h"
+#include "okapia_memmove.h"
 #include "video_sizes_okapia.h"
 #include "sysdeps.h"
 #include "prefs.h"
@@ -1333,6 +1334,43 @@ int main (void)
             Expect (bOK, Cases[c].pWhat);
             free (pMac); free (pShadow); free (pOut);
         }
+    }
+
+    /*
+     *  The PowerPC engine's memmove (okapia_memmove.h)
+     *
+     *  Against the C library's, byte for byte: every length up to 300 (each
+     *  size class and the 32-byte loop's ends), every source and destination
+     *  offset within a 48-byte window of the same buffer, so the moves overlap
+     *  in both directions by every distance, and apart. The bytes around the
+     *  destination must not move.
+     */
+    printf ("\n  The PowerPC engine's memmove\n");
+    {
+        static uint8_t Want[512], Got[512];
+        unsigned nWrong = 0, nCases = 0;
+        for (unsigned n = 0; n <= 300; n++)
+        {
+            for (unsigned nFrom = 64; nFrom < 64 + 48; nFrom++)
+            {
+                for (unsigned nTo = 64; nTo < 64 + 48; nTo++)
+                {
+                    for (unsigned i = 0; i < sizeof Want; i++)
+                    {
+                        Want[i] = Got[i] = (uint8_t) (i * 7 + 3);
+                    }
+                    memmove (Want + nTo, Want + nFrom, n);
+                    OkapiaMemMove (Got + nTo, Got + nFrom, n);
+                    nCases++;
+                    if (memcmp (Want, Got, sizeof Want) != 0 && nWrong++ < 3)
+                    {
+                        printf ("    %u bytes from +%u to +%u differ\n", n, nFrom, nTo);
+                    }
+                }
+            }
+        }
+        Expect (nWrong == 0, "every length, offset and overlap moves what the C library moves");
+        (void) nCases;
     }
 
     /*

@@ -252,7 +252,7 @@ PLATFORM_SRCS = $(COMMON)/compositor_okapia.cpp $(COMMON)/video_shared_okapia.cp
                 $(COMMON)/mac_encoding_okapia.cpp $(COMMON)/ether_okapia.cpp \
                 $(MACEMU)/CrossPlatform/video_blit.cpp \
                 $(wildcard $(COMMON)/sheepshaver/*.cpp) \
-                $(OKAPIA)/jit_ppc_circle.cpp
+                $(OKAPIA)/jit_ppc_circle.cpp $(OKAPIA)/memmove_circle.cpp
 endif
 # Upstream Unix files reused unchanged.
 REUSED_SRCS = $(MACEMU)/Unix/extfs_unix.cpp $(MACEMU)/Unix/sys_unix.cpp
@@ -476,6 +476,12 @@ ENGINE_WRAPS = --wrap=_Z11extfs_writeiPvm --wrap=_Z6EmulOptP13M68kRegisters \
                --wrap=_Z25macroman_to_host_encodingPKc \
                --wrap=_Z16InitStreamModulePv --wrap=_Z21TerminateStreamModulev \
                --wrap=_Z10ether_openP5queuePviiS1_
+
+# The PowerPC half's memmove: Circle's copies byte by byte at any alignment
+# QuickDraw's rows have, and NQD_bitblt calls it once per row. Its callers move
+# ordinary memory only, which the wide unaligned copy needs; the rest of the
+# kernel keeps Circle's (memmove_circle.cpp, okapia_memmove.h).
+ENGINEPPC_WRAPS = --wrap=memmove
 
 # Diagnostics, off by default: build with OKAPIA_TRACE=1 to hook upstream
 # functions at link time rather than patching external/ (docs/contributing/build.md). Circle
@@ -723,7 +729,7 @@ merge: $(SHARED_OBJS)
 	@printf '  LD -r  emu-basilisk\n'
 	@$(LD) -r $(ENGINE_WRAPS) $(ENGINE68K_WRAPS) -o engine-68k.o emu-basilisk/*.o
 	@printf '  LD -r  emu-sheepshaver\n'
-	@$(LD) -r $(ENGINE_WRAPS) -o engine-ppc.o emu-sheepshaver/*.o
+	@$(LD) -r $(ENGINE_WRAPS) $(ENGINEPPC_WRAPS) -o engine-ppc.o emu-sheepshaver/*.o
 	@../../scripts/check-wraps.sh $(PREFIX)nm engine-68k.o engine-ppc.o
 	@printf '  RENAME engine-ppc.o\n'
 	@{ $(PREFIX)nm --defined-only --extern-only engine-ppc.o | awk '$$3 != "" { print $$3 }'; \

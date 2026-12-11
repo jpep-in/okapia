@@ -206,7 +206,12 @@ be challenged again against the translator ([Decisions](../project/decisions.md#
 - **Circle's `memcpy` copies byte by byte** unless both pointers are aligned on eight *and* the length reaches
   128; its `memmove` does whenever it must run backwards; its `memset` until the address is a multiple of 32.
   A row of pixels meets none of these: a native copy of a 300×200 rectangle measured slower than the translated
-  ROM's until it stopped calling them (found by the QuickDraw work, `wip-quickdraw`).
+  ROM's until it stopped calling them (found by the QuickDraw work, `wip-quickdraw`). The PowerPC engine's native
+  QuickDraw (`NQD_bitblt`, one `memmove` per row) now goes through `OkapiaMemMove` (`okapia_memmove.h`): 16-byte
+  unaligned loads, aligned stores, either direction, bound by `--wrap=memmove` on that engine's partial link only,
+  because Circle's drivers copy to and from the coherent region, which is Device memory. Mac OS 8.6 on a Pi 4:
+  `cqd_gworld` ×2.39, `qd_scroll` ×1.76, `qd_textedit` ×1.31, the whole bench ×1.058 at 16 bits; Mac OS 9.2.2 at
+  32 bits: `cqd_gworld@16` ×2.36, `qd_scroll` ×1.30, the whole bench ×1.045; checksums unchanged (2026-12-10).
 - **A QEMU window makes frame buffer writes 12× more expensive**: QEMU tracks dirty pages once a display is attached.
   The same composite measured 1.5 ms headless at 640×480, 6 ms headless at 1280×960 and **74 ms with
   `-display cocoa`**. Never tune headless and assume it holds with a window. The window also costs about a third of
