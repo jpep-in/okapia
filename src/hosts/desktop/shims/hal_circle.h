@@ -37,6 +37,23 @@ bool BoardFineTick (unsigned nPeriodUsec, TBoardTickHandler *pHandler);
 void BoardTickSpeed (unsigned nSpeed);
 void BoardWatchClock (bool bReport);
 void BoardLogFlush (void);
+// The board's second processor, for work that need not stop the Macintosh:
+// the compositor (video_shared_okapia.cpp). A Pi's core 1 here, a thread on a
+// desktop (board_desktop.cpp); the same three calls on both.
+//
+// BoardWorkerStart: once per power-on, after the board is up; false when there
+// is no second processor, and the caller then does the work itself.
+// BoardWorkerPost: hands one job over and returns at once; false while the last
+// one is still running (or there is no worker), and the job is not taken.
+// BoardWorkerWait: returns when no job is running. Before anything the job
+// reads is changed or freed, and before the engine stops.
+// The job runs with nothing else of the board's: no log, no allocation, no
+// device but memory.
+typedef void TBoardWorkerJob (void *pParam);
+bool BoardWorkerStart (void);
+bool BoardWorkerPost (TBoardWorkerJob *pJob, void *pParam);
+void BoardWorkerWait (void);
+
 void BoardOutputShows (unsigned nX, unsigned nY, unsigned nWidth, unsigned nHeight,
                        unsigned nScale);
 void BoardSerialLog (bool bOn);

@@ -1335,6 +1335,75 @@ int main (void)
         }
     }
 
+    /*
+     *  The compositor on another processor (docs/topics/display.md)
+     *
+     *  With the board's worker the Mac writes its frame buffer while a frame
+     *  reads it. A pixel that goes from A to B between the frame's copy to the
+     *  shadow and its conversion, and back to A afterwards — a cursor drawn and
+     *  erased in XOR does exactly that — must not stay B on screen. Converted
+     *  from the guest's bytes it did: the output got B, the shadow kept A, the
+     *  guest went back to A, and no comparison ever found the tile different
+     *  again. Converted from the shadow, the output is always what the next
+     *  comparison compares against. The write is made from inside the
+     *  conversion, so the race is hit every time.
+     */
+    printf ("\n  A pixel written while its frame is drawn\n");
+    {
+        const unsigned w = 640, h = 480;
+        static u32 *s_pRaceGuest;
+        static bool s_bRaceArmed;
+        u32 *pMac    = (u32 *) calloc ((size_t) w * h, 4);
+        u8  *pShadow = (u8 *) calloc ((size_t) w * h, 4);
+        u8  *pOut    = (u8 *) aligned_alloc (16, (size_t) w * h * 4);
+        memset (pOut, 0xEE, (size_t) w * h * 4);
+        const u32 A = 0x44332211, B = 0x88776655;
+        for (unsigned i = 0; i < w * h; i++)
+        {
+            pMac[i] = A;
+        }
+        s_pRaceGuest = pMac;
+        s_bRaceArmed = false;
+
+        TCompositor K;
+        memset (&K, 0, sizeof K);
+        K.pSource = (u8 *) pMac; K.nWidth = w; K.nHeight = h;
+        K.nBytesPerRow = w * 4; K.nSourceBits = 32;
+        K.pOutput = pOut; K.nOutputWidth = w; K.nOutputHeight = h;
+        K.nOutputPitch = w * 4; K.nOutputBits = 32;
+        // The first row converted is row 0 of a full redraw: the Mac writes
+        // its first pixel just before
+        K.pConvertRow = [] (u8 *pDest, const u8 *pSource, u32 nBytes)
+        {
+            if (s_bRaceArmed)
+            {
+                s_bRaceArmed = false;
+                s_pRaceGuest[0] = B;
+            }
+            CompositorConvert32To32Bgr (pDest, pSource, nBytes);
+        };
+        K.pShadow = pShadow; K.nShadowBytes = w * h * 4;
+
+        bool bOK = CompositorPlan (&K);
+        s_bRaceArmed = true;
+        CompositorRun (&K);             // the full redraw, raced
+        pMac[0] = A;                    // and the Mac puts the pixel back
+        for (unsigned nFrame = 0; bOK && nFrame < 16; nFrame++)
+        {
+            CompositorRun (&K);         // the rotation visits every tile twice
+        }
+        u32 nShown;
+        memcpy (&nShown, pOut, 4);
+        const u8 *p = (const u8 *) &A;
+        const u32 nWant = 0xFF000000u | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3];
+        if (nShown != nWant)
+        {
+            printf ("    pixel 0 shows %08x, the Mac's is %08x\n", nShown, nWant);
+        }
+        Expect (bOK && nShown == nWant, "a pixel written and put back during its frame is shown as the Mac left it");
+        free (pMac); free (pShadow); free (pOut);
+    }
+
     // A volume made from end to end, here, with no card: hfs_format() writes
     // over a file that already has its size, so the test makes it the way FatFs
     // will and then checks what the Macintosh would read. A format that writes

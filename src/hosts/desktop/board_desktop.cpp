@@ -282,6 +282,102 @@ bool BoardFineTick (unsigned nPeriodUsec, TBoardTickHandler *pHandler)
     return true;
 }
 
+/*
+ *  The board's second processor: a thread
+ *
+ *  The same contract as the Pi's core 1 (hal_circle.cpp): one job at a time,
+ *  posted without waiting, refused while the last one runs. A mutex and a
+ *  condition variable rather than the Pi's counters and WFE: the thread sleeps
+ *  in the kernel between frames.
+ */
+static pthread_mutex_t    s_WorkerLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t     s_WorkerWake = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t     s_WorkerIdle = PTHREAD_COND_INITIALIZER;
+static TBoardWorkerJob   *s_pWorkerJob;
+static void              *s_pWorkerParam;
+static bool               s_bWorkerBusy;
+static bool               s_bWorkerUp;
+
+static void *WorkerThread (void *)
+{
+    pthread_mutex_lock (&s_WorkerLock);
+    for (;;)
+    {
+        while (!s_bWorkerBusy)
+        {
+            pthread_cond_wait (&s_WorkerWake, &s_WorkerLock);
+        }
+        TBoardWorkerJob *pJob = s_pWorkerJob;
+        void *pParam = s_pWorkerParam;
+        pthread_mutex_unlock (&s_WorkerLock);
+        (*pJob) (pParam);
+        pthread_mutex_lock (&s_WorkerLock);
+        s_bWorkerBusy = false;
+        pthread_cond_broadcast (&s_WorkerIdle);
+    }
+    return 0;
+}
+
+bool BoardWorkerStart (void)
+{
+    static bool s_bTried;
+    if (!s_bTried)
+    {
+        s_bTried = true;
+        // OKAPIA_COMPOSITOR_INLINE=1: the engine's thread composites, as on a
+        // board without a second processor; for measuring what the thread buys
+        const char *pInline = getenv ("OKAPIA_COMPOSITOR_INLINE");
+        if (pInline != 0 && *pInline == '1')
+        {
+            CLogger::Get ()->Write ("okapia-board", LogNotice, "Compositor on the engine's thread (OKAPIA_COMPOSITOR_INLINE)");
+            return false;
+        }
+        pthread_t Thread;
+        s_bWorkerUp = pthread_create (&Thread, 0, WorkerThread, 0) == 0;
+        if (s_bWorkerUp)
+        {
+            pthread_detach (Thread);
+        }
+        CLogger::Get ()->Write ("okapia-board", s_bWorkerUp ? LogNotice : LogWarning,
+                                s_bWorkerUp ? "Compositor thread started"
+                                            : "No compositor thread: the engine's thread composites");
+    }
+    return s_bWorkerUp;
+}
+
+bool BoardWorkerPost (TBoardWorkerJob *pJob, void *pParam)
+{
+    if (!s_bWorkerUp)
+    {
+        return false;
+    }
+    pthread_mutex_lock (&s_WorkerLock);
+    const bool bTaken = !s_bWorkerBusy;
+    if (bTaken)
+    {
+        s_pWorkerJob = pJob;
+        s_pWorkerParam = pParam;
+        s_bWorkerBusy = true;
+        pthread_cond_signal (&s_WorkerWake);
+    }
+    pthread_mutex_unlock (&s_WorkerLock);
+    return bTaken;
+}
+
+void BoardWorkerWait (void)
+{
+    if (!s_bWorkerUp)
+    {
+        return;
+    }
+    pthread_mutex_lock (&s_WorkerLock);
+    while (s_bWorkerBusy)
+    {
+        pthread_cond_wait (&s_WorkerIdle, &s_WorkerLock);
+    }
+    pthread_mutex_unlock (&s_WorkerLock);
+}
+
 void BoardWatchClock (bool)      {}
 void BoardLogFlush (void)        {}   // every line is in the file already
 void BoardOutputShows (unsigned nX, unsigned nY, unsigned nWidth, unsigned nHeight,

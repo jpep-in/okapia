@@ -123,7 +123,8 @@ built for, and every script that runs a kernel checks it — a Pi 4 kernel addre
 `NO_SDHOST` and dies silently on a board.
 
 circle-stdlib's `configure` is run with `--kernel-max-size` 16 MB (Circle alone reserves 2 MB; the stamp below
-includes it); newlib is built with
+includes it) and `-o ARM_ALLOW_MULTI_CORE` (`CIRCLE_OPTIONS`, in the stamp too: the compositor runs on core 1,
+[Architecture](../project/architecture.md#multicore)); newlib is built with
 `-O2` thanks to `patches/circle-stdlib/0001`. A target's libraries carry a stamp of what they were built from
 (`install/.okapia-patches`): the digest of the circle-stdlib patches and the revisions of circle-stdlib, Circle,
 circle-newlib and hostap. A target brought back with another stamp is cleaned and built again, and so is the active

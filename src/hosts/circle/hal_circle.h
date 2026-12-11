@@ -194,6 +194,23 @@ void BoardWatchClock (bool bReport);
  */
 void BoardLogFlush (void);
 
+// The board's second processor, for work that need not stop the Macintosh:
+// the compositor (video_shared_okapia.cpp). A Pi's core 1 here, a thread on a
+// desktop (board_desktop.cpp); the same three calls on both.
+//
+// BoardWorkerStart: once per power-on, after the board is up; false when there
+// is no second processor, and the caller then does the work itself.
+// BoardWorkerPost: hands one job over and returns at once; false while the last
+// one is still running (or there is no worker), and the job is not taken.
+// BoardWorkerWait: returns when no job is running. Before anything the job
+// reads is changed or freed, and before the engine stops.
+// The job runs with nothing else of the board's: no log, no allocation, no
+// device but memory.
+typedef void TBoardWorkerJob (void *pParam);
+bool BoardWorkerStart (void);
+bool BoardWorkerPost (TBoardWorkerJob *pJob, void *pParam);
+void BoardWorkerWait (void);
+
 // Where the compositor put the Macintosh's screen in the output at each mode
 // change: its origin in output pixels, its own size, and the whole factor it
 // was scaled by. A desktop shows that rectangle alone while the Macintosh runs,

@@ -49,6 +49,15 @@ esac
 KERNEL_MAX_SIZE_MB=16
 CONFIGURE_ARGS+=(--kernel-max-size "$KERNEL_MAX_SIZE_MB")
 
+# Circle's multi-core support, on every target: the compositor runs on core 1
+# (BoardWorker*, hal_circle.cpp; docs/project/architecture.md#multicore). It
+# makes CSpinLock a real lock and reserves a stack per core, so it is compiled
+# into Circle and newlib alike and goes into the stamp below.
+CIRCLE_OPTIONS=(ARM_ALLOW_MULTI_CORE)
+for option in "${CIRCLE_OPTIONS[@]}"; do
+    CONFIGURE_ARGS+=(-o "$option")
+done
+
 # macOS ships Bash 3.2 (no mapfile) and BSD getopt (no --long): circle-stdlib's
 # configure needs GNU versions of both. install-tools.sh puts GNU getopt on PATH.
 BASH5="$(brew --prefix bash)/bin/bash"
@@ -192,6 +201,7 @@ build_stamp ()
     cat "${REPO_ROOT}"/patches/circle-stdlib/*.patch 2>/dev/null | shasum | cut -d' ' -f1
     # The reservation is compiled into newlib and Circle alike.
     printf 'kernel-max-size %s\n' "$KERNEL_MAX_SIZE_MB"
+    printf 'option %s\n' "${CIRCLE_OPTIONS[@]}"
     for tree in . libs/circle libs/circle-newlib libs/circle/addon/wlan/hostap; do
         printf '%s %s\n' "$(git -C "${STDLIB}/${tree}" rev-parse HEAD 2>/dev/null)" "$tree"
     done

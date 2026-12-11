@@ -293,13 +293,17 @@ What a user of the upstream macOS build (kanjitalk755's SDL Basilisk II) sees ch
 
 ## How it works
 
-**Two threads.**
+**Threads.**
 
 - **The main thread** owns SDL. It takes the window's events, runs the script's steps, and presents the surface at
   the display's pace (`DesktopMainLoop`, `okapia_host_desktop.cpp`).
 - **The emulation thread** runs what the board runs, `okapia_boot.cpp`'s loop: `OkapiaRun68k()`, then
   `OkapiaRunPowerPC()` when the startup volume asks for it, so `CKernel` and `CKernelPPC` from `src/kernel/`,
   unchanged. The boot menu and the Macintosh are on this thread.
+- **The compositor's thread** plays the Pi's core 1 (`BoardWorker*`, `board_desktop.cpp`): the emulation thread
+  hands it each frame at the VBL and goes on ([Display](display.md#on-the-boards-second-processor)).
+  `OKAPIA_COMPOSITOR_INLINE=1` keeps the compositor on the emulation thread, for measuring. The tick thread
+  below is the fourth.
 
 **The picture.** Two outputs, `0x00RRGGBB` as on the Pi's (2026-11-22). The menu's (`HostOutputClaim`) is in the
 screen's device pixels, the window's points times their density, so its text is rasterised at the size it is
@@ -327,7 +331,7 @@ libhfs. They compile against `src/hosts/desktop/shims/`:
   devices.
 - **A `hal_circle.h`** declaring the board's functions.
 - **`board_desktop.cpp`**, which plays the board: a tick thread on an absolute schedule for `BoardFineTick()`, the
-  host's clock for `Clock*()`, and the Mac RAM block with its heap.
+  compositor's thread for `BoardWorker*()`, the host's clock for `Clock*()`, and the Mac RAM block with its heap.
 - **`sound_desktop.cpp`**: the board's sound device as an `SDL_AudioStream` on the default output, for the Pi's pump
   (`audio_okapia.cpp`), and the chime, rendered by `rom_chime.cpp` and queued whole.
 - **`board_net_desktop.cpp`**: the board's network interface as slirp, for the Pi's Ethernet driver

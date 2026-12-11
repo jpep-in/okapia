@@ -113,6 +113,7 @@ restart does to it — and log the free heap per round; a number that does not m
 | Mac RAM block, cleared at every claim | `MacRamClaim()` (`mac_ram_circle.cpp`) | a second 256 MB block is not there on a 1 GB board; DRAM keeps the last Macintosh across a Restart's board reset |
 | Executable code arena of the translators | `ExecMemArena()` (`execmem_circle.cpp`) | a second 16 MB claim at every engine switch with both translators on |
 | Periodic timer slots | Circle keeps four, with no way to return one | the fifth start asserts |
+| Core 1, the compositor's | `BoardWorkerStart()` (`hal_circle.cpp`) | Circle starts the secondary cores once (`CMultiCoreSupport::Initialize`); a core that returned from `Run` is halted |
 
 `COkapiaBoard` is a singleton whose `Start*()` methods are idempotent. Circle's own objects that can fail
 at construction (the USB host) are built with `new` after the logger exists, never as members: a member
@@ -187,7 +188,9 @@ Time Manager, cursor blink and application delays all rest on it.
 
 ## Multicore
 
-**Status: the S1 split below is pending.** Both engines run on core 0 with the interrupts.
+**Status: S2 first, on core 1.** Both engines run on core 0 with the interrupts; the compositor runs on
+core 1 (2026-12-10), and S1 is pending. Circle is built with `ARM_ALLOW_MULTI_CORE` on every target
+(`scripts/build-libs.sh`).
 With Wi-Fi on, Circle's cooperative scheduler exists too and the emulation
 thread is its main task: the Wi-Fi's tasks run when the 1 kHz seam yields ([Network](../topics/network.md#wi-fi)).
 
@@ -195,7 +198,15 @@ Circle's constraints (`doc/multicore.txt`): every peripheral IRQ is handled on c
 scheduler runs on core 0 only; `ARM_ALLOW_MULTI_CORE` costs a little even single-core; most classes need a
 `CSpinLock` to be used from another core.
 
-The original plan, kept as the goal:
+The board's second processor is one interface on every host (`hal_circle.h`): `BoardWorkerStart()`,
+`BoardWorkerPost(job, param)` (one job at a time, refused while the last runs) and `BoardWorkerWait()`.
+On a Pi it is core 1 in a `CMultiCoreSupport::Run` loop, handed jobs by two counters with WFE/SEV
+(`hal_circle.cpp`); on a desktop a thread (`board_desktop.cpp`). Cores 2 and 3 are started by Circle and
+halt at once. A job uses memory only: no log, no allocation, no device — Circle's classes are not
+written for a second core, and everything that touches hardware stays on core 0.
+
+The original plan, kept as the goal (the compositor went to core 1 first, because it was ready to be
+cut out and the emulation loop is not):
 
 | Stage | Core 0 | Core 1 | Core 2 | Core 3 |
 |---|---|---|---|---|

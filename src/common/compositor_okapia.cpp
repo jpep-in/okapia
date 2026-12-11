@@ -179,7 +179,18 @@ void CompositorRun (TCompositor *pC)
     memset (Dirty, 0, sizeof Dirty);
     memset (Moving, 0, sizeof Moving);
 
-    bool bAnything = pC->bFullRedraw;
+    // What the engine said since the last frame, taken whole: with the board's
+    // worker this runs on another processor while the engine goes on
+    // announcing and invalidating (BoardWorkerPost, hal_circle.h), and a bit
+    // set between a read and a clear would be lost. Exchanged, never cleared.
+    const bool bFullRedraw = __atomic_exchange_n (&pC->bFullRedraw, false, __ATOMIC_ACQ_REL);
+    u16 Announced[16];
+    for (unsigned by = 0; by < nBoxes; by++)
+    {
+        Announced[by] = __atomic_exchange_n (&pC->Announced[by], (u16) 0, __ATOMIC_ACQ_REL);
+    }
+
+    bool bAnything = bFullRedraw;
 
     for (unsigned nPass = 0; nPass < 2; nPass++)
     {
@@ -189,7 +200,7 @@ void CompositorRun (TCompositor *pC)
         {
             break;
         }
-        if (nPass == 1 && pC->bFullRedraw)
+        if (nPass == 1 && bFullRedraw)
         {
             break;                      // the first pass already looked at all
         }
@@ -214,8 +225,8 @@ void CompositorRun (TCompositor *pC)
                     continue;           // already known
                 }
 
-                const bool bCheap = pC->bFullRedraw
-                                 || (pC->Announced[by] & (1 << bx)) != 0
+                const bool bCheap = bFullRedraw
+                                 || (Announced[by] & (1 << bx)) != 0
                                  || (pC->Watched[by] & (1 << bx)) != 0
                                  || ((by * nBoxes + bx) % SCAN_PHASES) == pC->nScanPhase;
                 if (nPass == 0 ? !bCheap : bCheap)
@@ -233,7 +244,7 @@ void CompositorRun (TCompositor *pC)
                 }
                 const unsigned nSpan = (x1 - x0) * pC->nSourceBits / 8;
 
-                bool bDirty = pC->bFullRedraw || (pC->Announced[by] & (1 << bx)) != 0;
+                bool bDirty = bFullRedraw || (Announced[by] & (1 << bx)) != 0;
                 for (unsigned y = y0; !bDirty && y < y1; y++)
                 {
                     const u32 nOff = y * pC->nBytesPerRow + x0 * pC->nSourceBits / 8;
@@ -303,10 +314,17 @@ void CompositorRun (TCompositor *pC)
             for (unsigned y = y0; y < y1; y++)
             {
                 const u32 nOff = y * pC->nBytesPerRow + x0 * pC->nSourceBits / 8;
-                const u8 *pSrc = pC->pSource + nOff;
-
-                memcpy (pC->pShadow + nOff, pSrc, nSpan);
-                (*pC->pConvertRow) (RowBuffer, pSrc, nSpan);
+                // The shadow first, and the picture from the shadow: the Mac
+                // may be writing this row while it is read (another processor,
+                // BoardWorkerPost), and what goes out must be exactly what the
+                // next comparison compares against. Converted from the guest's
+                // bytes, a pixel that went from A to B between the two reads
+                // and back to A afterwards — a cursor drawn and erased in XOR —
+                // showed B with A in the shadow and in the guest, and no
+                // comparison ever looked at it again (check_platform).
+                u8 *pShadowRow = pC->pShadow + nOff;
+                memcpy (pShadowRow, pC->pSource + nOff, nSpan);
+                (*pC->pConvertRow) (RowBuffer, pShadowRow, nSpan);
 
                 u8 *pDst = pC->pOutput
                          + (pC->nOriginY + y * pC->nScale) * pC->nOutputPitch
@@ -338,7 +356,6 @@ void CompositorRun (TCompositor *pC)
         }
     }
 
-    pC->bFullRedraw = false;
     pC->nScanPhase = (pC->nScanPhase + 1) % SCAN_PHASES;
 
     /*
@@ -378,7 +395,6 @@ void CompositorRun (TCompositor *pC)
         }
         pC->Watched[by] = nWatch;
     }
-    memset (pC->Announced, 0, sizeof pC->Announced);
     pC->nDirtyBoxes += nDirty;
     pC->nUsec += (unsigned) (CTimer::GetClockTicks () - nStart);
     pC->nFrames++;
@@ -420,7 +436,7 @@ void CompositorAnnounce (TCompositor *pC, int x, int y, int w, int h)
             const int tx1 = (int) ((bx + 1) * pC->nWidth / nBoxes);
             if (x1 > tx0 && x0 < tx1)
             {
-                pC->Announced[by] |= (u16) (1 << bx);
+                __atomic_fetch_or (&pC->Announced[by], (u16) (1 << bx), __ATOMIC_RELEASE);
             }
         }
     }

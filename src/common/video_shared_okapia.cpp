@@ -34,6 +34,7 @@ static u8              *s_pShadow;
 static u32              s_nShadowBytes;
 static TCompositor      s_Compositor;
 static bool             s_bReady;
+static bool             s_bWorker;      // the board's worker composites (BoardWorkerPost, hal_circle.h)
 
 // How many output pixels a Mac pixel takes: the old ROMs' mouse (input_okapia.cpp)
 unsigned VideoOutputScale (void)
@@ -102,9 +103,18 @@ bool VideoScreenOpen (void)
                             s_pOutput->GetWidth (), s_pOutput->GetHeight (),
                             s_pOutput->GetDepth (), s_pOutput->GetPitch ());
 
+    // The compositor on the board's second processor when there is one: a Pi's
+    // core 1, a desktop's thread. Started once per power-on, asked here at each
+    // open; without one the VBL composites itself, as it always did.
+    s_bWorker = BoardWorkerStart ();
+    if (s_bWorker && s_bDynamic)
+    {
+        s_nFrameSkip = 1;               // Retune() rations core 0's time; the worker's is its own
+    }
+
     // Nothing on the output belongs to this Macintosh yet: the firmware drew a
     // whole screen of its own between the two.
-    s_Compositor.bFullRedraw = true;
+    __atomic_store_n (&s_Compositor.bFullRedraw, true, __ATOMIC_RELEASE);
     s_nVBLs = 0;
     return true;
 }
@@ -141,6 +151,8 @@ bool VideoScreenShadow (u32 nBytes)
 
 void VideoScreenClose (void)
 {
+    // The output goes back to the firmware: no frame may still be drawing into it
+    BoardWorkerWait ();
     s_nLastComposite = 0;
     memset (s_CompositeIntervals, 0, sizeof s_CompositeIntervals);
     // The output was never ours to release, and the shadow stays: see above.
@@ -264,6 +276,10 @@ bool VideoScreenApply (const u8 *pSource, unsigned nWidth, unsigned nHeight,
         return false;
     }
 
+    // Everything below changes what a running frame reads: its source, its
+    // shadow, its geometry and the output it clears
+    BoardWorkerWait ();
+
     const u32 nNeeded = (u32) nBytesPerRow * nHeight;
     if (nNeeded > s_nShadowBytes)
     {
@@ -339,7 +355,7 @@ bool VideoScreenApply (const u8 *pSource, unsigned nWidth, unsigned nHeight,
         return false;
     }
 
-    s_Compositor.bFullRedraw = true;
+    __atomic_store_n (&s_Compositor.bFullRedraw, true, __ATOMIC_RELEASE);
     s_bReady = true;
 
     CLogger::Get ()->Write (FROM, LogNotice,
@@ -378,12 +394,14 @@ void VideoScreenPalette (const u8 *pRGB, unsigned nEntries)
 
     // Every pixel now maps to a different colour, so what the output shows no
     // longer follows from the guest's bytes: the shadow is stale everywhere.
-    s_Compositor.bFullRedraw = true;
+    // A frame running meanwhile may mix the two palettes; the next one redraws
+    // everything. Not waited for: a palette can change at every VBL.
+    __atomic_store_n (&s_Compositor.bFullRedraw, true, __ATOMIC_RELEASE);
 }
 
 void VideoScreenInvalidate (void)
 {
-    s_Compositor.bFullRedraw = true;
+    __atomic_store_n (&s_Compositor.bFullRedraw, true, __ATOMIC_RELEASE);
 }
 
 void VideoScreenAnnounce (int x, int y, int w, int h)
@@ -433,7 +451,10 @@ static bool GuestHasContent (void)
 // — phase 12's dirty regions — and not a slower clock.
 static void Retune (unsigned nPerComposite)
 {
-    if (!s_bDynamic || nPerComposite == 0)
+    // With the board's worker a composite costs the Macintosh nothing, and a
+    // frame that comes due while the last one is still drawing is skipped by
+    // BoardWorkerPost: the rate finds itself. Only "Dynamic" is a ration.
+    if (!s_bDynamic || nPerComposite == 0 || s_bWorker)
     {
         return;
     }
@@ -457,6 +478,12 @@ static void Retune (unsigned nPerComposite)
     }
 }
 
+// The job the board's worker runs: one frame
+static void CompositeJob (void *pParam)
+{
+    CompositorRun ((TCompositor *) pParam);
+}
+
 bool VideoScreenVBL (void)
 {
     if (!s_bReady)
@@ -464,15 +491,18 @@ bool VideoScreenVBL (void)
         return false;
     }
 
-    // The compositor runs inside the Mac's VBL, so its cost comes straight out
-    // of the guest's execution time — and it costs twelve times more once a
-    // display is attached, because QEMU then tracks dirty pages on the frame
-    // buffer. Hence a rate, and by default a measured one.
+    // Without the board's worker the compositor runs inside the Mac's VBL, so
+    // its cost comes straight out of the guest's execution time — and it costs
+    // twelve times more once a display is attached, because QEMU then tracks
+    // dirty pages on the frame buffer. Hence a rate, and by default a measured
+    // one. With the worker the frame is handed over and the Mac goes on; one
+    // that comes due while the last is still drawing waits for the next VBL.
     bool bComposited = false;
-    if (++s_nVBLsSinceComposite >= s_nFrameSkip)
+    if (++s_nVBLsSinceComposite >= s_nFrameSkip
+        && (s_bWorker ? BoardWorkerPost (CompositeJob, &s_Compositor)
+                      : (CompositorRun (&s_Compositor), true)))
     {
         s_nVBLsSinceComposite = 0;
-        CompositorRun (&s_Compositor);
         bComposited = true;
         if (s_bReport)
         {

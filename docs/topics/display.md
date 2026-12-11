@@ -53,7 +53,8 @@ The firmware/EDID/`config.txt` advice below applies to the **Pi host**.
   their Display Preferences) switches to it as it starts; a new card or a forgotten PRAM no longer leaves it in 256
   colours. The 68k engine stays at 256 below the 32-bit clean ROMs (`ROM_VERSION_32`): a Mac II ROM under System 6
   has no 32-Bit QuickDraw to draw a direct depth.
-- **Refresh** is in the Mac display group. `frameskip 0` (dynamic, the default) holds the compositor to about an eighth of wall time.
+- **Refresh** is in the Mac display group. `frameskip 0` (dynamic, the default) composites at every VBL the board's
+  second processor can keep up with; without one, it holds the compositor to about an eighth of wall time.
 
 ## How it works
 
@@ -135,9 +136,43 @@ output test in `tests/host/check_platform.cpp` covers odd origins and pitches th
 
 `frameskip` follows upstream's Window Refresh Rate menu: 1 = 60 Hz, 2 = 30, 4 = 15, 6 = 10 (upstream's default),
 8 = 7.5, 12 = 5, and **0 = Dynamic**. Dynamic re-measures every second and composites one VBL in
-`composite_time × 8 / 16,667 + 1`, capped at 12 (`Retune()`, `video_shared_okapia.cpp:410`). The Mac draws its own
+`composite_time × 8 / 16,667 + 1`, capped at 12 (`Retune()`, `video_shared_okapia.cpp`) — when the compositor runs on
+the engine's processor. On the board's second processor (below) the composite costs the Mac nothing, Dynamic
+asks for every VBL, and a frame that comes due while the last is still drawing waits for the next VBL; a fixed
+rate is still honoured. The Mac draws its own
 cursor into its own buffer, so the pointer can never move more often than the compositor runs: a 10 Hz screen reads
 as a laggy mouse. Report the composite rate, not the VBL rate — calling 55 VBL/s "fps" once hid a 9 Hz screen.
+
+### On the board's second processor
+
+`VideoScreenOpen()` asks for the board's worker (`BoardWorkerStart()`, `hal_circle.h`): core 1 on a Pi, a thread
+on a desktop ([Architecture](../project/architecture.md#multicore)). With one, `VideoScreenVBL()` hands the frame
+over (`BoardWorkerPost(CompositeJob)`) and returns; the Mac goes on writing its frame buffer while the frame is
+read. Three rules make that safe:
+
+- **The output is converted from the shadow, not from the guest.** Each dirty row is copied to the shadow first,
+  then converted from it, so what went out is exactly what the next comparison compares against. Converted from
+  the guest's bytes, a pixel that went from A to B between the two reads and back to A afterwards — a cursor drawn
+  and erased in XOR — stayed B on screen with A in the shadow and in the guest, and no comparison ever found its
+  tile different again. `tests/host/check_platform.cpp` makes that write from inside the conversion.
+- **What the engine says is taken by exchange.** `bFullRedraw` and `Announced[]` are set by the engine (an atomic
+  store, an atomic or) and taken whole by `CompositorRun` (an atomic exchange), never cleared at the end: a bit set
+  while a frame runs belongs to the next frame.
+- **Nothing a frame reads changes under it.** `VideoScreenApply()` (mode, source, geometry, shadow) and
+  `VideoScreenClose()` (the output goes back to the firmware) call `BoardWorkerWait()` first. A palette change
+  does not wait — it can come at every VBL — and a frame running meanwhile may mix two palettes until the full
+  redraw it asked for.
+
+Measured with OkapiaBench under Mac OS 9.2.2 and the PowerPC translator, 1280×800 (2026-12-10), against the same
+kernel without the worker and without the profiler. On a Pi 4, the total of the tests' times drops from 652.5 to
+595.1 s (×1.10): QuickDraw gains most (`qd_rects` ×1.52, `qd_copybits@16` ×1.50, `cqd_rgb` ×1.25), the CPU tests
+×1.05 to ×1.12 — the composite came out of every VBL whatever the test — and Mac OS reaches the Finder in 46.5 s
+instead of 47.8. On the M4 it is ×1.004 over three rounds, within the 1.7 % spread: a composite there costs a few
+hundred microseconds. Every checksum, the Pi's included, matches the M4's.
+
+The counters the five-second report reads (`nUsec`, `nFrames`, …) are reset by the engine while the worker may be
+adding to them; a frame's worth of statistics can be lost, nothing else. `OKAPIA_COMPOSITOR_INLINE=1` keeps the
+desktop's compositor on the engine's thread, for measuring.
 
 ### 68k QuickDraw acceleration: set aside
 
@@ -158,7 +193,8 @@ be challenged again against the translator ([Decisions](../project/decisions.md#
 - [x] Alignment-safe output writes (2026-09-13)
 - [x] Same resolution list for both engines, 16 MB frame buffers, stable identifiers (2026-09-14)
 - [ ] Vertical sync and a double buffer where the board allows
-- [ ] Compositor on core 2 (S2) — see [Architecture](../project/architecture.md#multicore)
+- [x] Compositor on the board's second processor: core 1 on a Pi, a thread on a desktop (2026-12-10) — see
+  [Architecture](../project/architecture.md#multicore)
 - [ ] Gamma for direct modes (it would also have to set `bFullRedraw`)
 - [ ] Re-measure the old anomaly "270 µs with 6 modes offered, 1,224 µs with 22" under the current compositor
 - [ ] Doom target: 35 stable updates per second on a 60 Hz output

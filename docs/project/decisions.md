@@ -216,8 +216,11 @@ hosts ([PowerPC engine](../topics/engine-powerpc.md#status), [plan](../notes/res
 ## Goals that are not decisions yet
 
 - **Multicore.** The plan was "S1": the emulation loop on a secondary core, core 0 for interrupts and I/O.
-  It is **not implemented** — both Pi engines run on core 0 today. Desktop uses host threads. S1 remains a goal, measured against the
-  bottleneck study, not a settled fact. See [Architecture](architecture.md#multicore).
+  It is **not implemented** — both Pi engines run on core 0 today. What is done is S2's half: the compositor
+  on the board's second processor (core 1 on a Pi, a thread on a desktop), with Circle's
+  `ARM_ALLOW_MULTI_CORE` on in every build (2026-12-10; the profile had the display path at 15 % of core 0).
+  S1 remains a goal, measured against the bottleneck study, not a settled fact. See
+  [Architecture](architecture.md#multicore).
 - **Clock chain NTP → RTC → card.** Only the card floor exists. See
   [Clock and PRAM](../topics/clock-and-pram.md).
 - **Network by sharing the Pi's MAC address.** Designed, not written. See [Network](../topics/network.md).

@@ -702,3 +702,142 @@ COkapiaBoard &OkapiaBoard (void)
     static COkapiaBoard s_Board;
     return s_Board;
 }
+
+/*
+ *  The board's second processor: core 1
+ *
+ *  Circle starts the secondary cores in CMultiCoreSupport::Initialize and calls
+ *  Run on each (multicore.cpp); every peripheral interrupt stays on core 0
+ *  (libs/circle/doc/multicore.txt). Core 1 waits for a job and runs it, cores 2
+ *  and 3 return and halt. A job is handed over through two counters: core 0
+ *  writes the job, then publishes it by moving s_nPosted (release); core 1
+ *  takes it once s_nPosted is ahead of s_nDone (acquire), runs it, and moves
+ *  s_nDone (release). WFE and SEV make the wait cost no bus traffic. Once per
+ *  power-on, a claim of the board's (docs/project/architecture.md): a restart
+ *  or an engine switch finds core 1 already waiting.
+ */
+#include <circle/multicore.h>
+
+#ifdef ARM_ALLOW_MULTI_CORE
+
+namespace
+{
+struct TWorkerJob
+{
+    TBoardWorkerJob *pJob;
+    void            *pParam;
+};
+
+TWorkerJob   s_WorkerJob;
+unsigned     s_nPosted, s_nDone;        // read and written with __atomic_*
+bool         s_bWorkerUp;
+
+class COkapiaCores : public CMultiCoreSupport
+{
+public:
+    COkapiaCores (void)
+    :   CMultiCoreSupport (CMemorySystem::Get ())
+    {
+    }
+
+    void Run (unsigned nCore) override
+    {
+        if (nCore != 1)
+        {
+            return;
+        }
+        __atomic_store_n (&s_bWorkerUp, true, __ATOMIC_RELEASE);
+        unsigned nTaken = 0;
+        for (;;)
+        {
+            while (__atomic_load_n (&s_nPosted, __ATOMIC_ACQUIRE) == nTaken)
+            {
+                asm volatile ("wfe");
+            }
+            const TWorkerJob Job = s_WorkerJob;
+            (*Job.pJob) (Job.pParam);
+            nTaken++;
+            __atomic_store_n (&s_nDone, nTaken, __ATOMIC_RELEASE);
+            asm volatile ("dsb ish; sev" ::: "memory");
+        }
+    }
+};
+}
+
+bool BoardWorkerStart (void)
+{
+    static bool s_bTried;
+    if (s_bTried)
+    {
+        return __atomic_load_n (&s_bWorkerUp, __ATOMIC_ACQUIRE);
+    }
+    s_bTried = true;
+
+    COkapiaCores *pCores = new COkapiaCores;
+    if (pCores == 0 || !pCores->Initialize ())
+    {
+        CLogger::Get ()->Write (FROM, LogWarning, "Core 1 did not start: the compositor runs on core 0");
+        return false;
+    }
+    for (unsigned i = 0; i < 100 && !__atomic_load_n (&s_bWorkerUp, __ATOMIC_ACQUIRE); i++)
+    {
+        CTimer::SimpleMsDelay (1);
+    }
+    const bool bUp = __atomic_load_n (&s_bWorkerUp, __ATOMIC_ACQUIRE);
+    CLogger::Get ()->Write (FROM, bUp ? LogNotice : LogWarning,
+                            bUp ? "Core 1 started: it runs the compositor"
+                                : "Core 1 did not answer: the compositor runs on core 0");
+    return bUp;
+}
+
+bool BoardWorkerPost (TBoardWorkerJob *pJob, void *pParam)
+{
+    if (!__atomic_load_n (&s_bWorkerUp, __ATOMIC_ACQUIRE))
+    {
+        return false;
+    }
+    const unsigned nPosted = s_nPosted;     // only core 0 writes it
+    if (__atomic_load_n (&s_nDone, __ATOMIC_ACQUIRE) != nPosted)
+    {
+        return false;                   // the last one is still running
+    }
+    s_WorkerJob.pJob = pJob;
+    s_WorkerJob.pParam = pParam;
+    __atomic_store_n (&s_nPosted, nPosted + 1, __ATOMIC_RELEASE);
+    asm volatile ("dsb ish; sev" ::: "memory");
+    return true;
+}
+
+void BoardWorkerWait (void)
+{
+    if (!__atomic_load_n (&s_bWorkerUp, __ATOMIC_ACQUIRE))
+    {
+        return;
+    }
+    // Core 0 takes interrupts while it waits; WFE also wakes on them, so the
+    // loop only has to look again
+    while (__atomic_load_n (&s_nDone, __ATOMIC_ACQUIRE) != s_nPosted)
+    {
+        asm volatile ("wfe");
+    }
+}
+
+#else
+
+bool BoardWorkerStart (void)
+{
+    CLogger::Get ()->Write (FROM, LogWarning, "Circle built without ARM_ALLOW_MULTI_CORE: "
+                            "the compositor runs on core 0 (scripts/build-libs.sh)");
+    return false;
+}
+
+bool BoardWorkerPost (TBoardWorkerJob *, void *)
+{
+    return false;
+}
+
+void BoardWorkerWait (void)
+{
+}
+
+#endif

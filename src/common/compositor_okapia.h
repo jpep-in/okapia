@@ -51,10 +51,13 @@ struct TCompositor
     // Set whenever what the screen should show no longer follows from the
     // guest's bytes — a mode switch, a palette change, a gamma ramp. The
     // shadow is then stale everywhere and comparing it would skip everything.
+    // Set with __atomic_store_n and taken by CompositorRun with an exchange:
+    // with the board's worker the two run on different processors.
     bool      bFullRedraw;
 
     // Tiles the guest said it changed since the last frame, one bit per tile.
-    // Filled by CompositorAnnounce, cleared by CompositorRun.
+    // Filled by CompositorAnnounce (atomic or), taken by CompositorRun (atomic
+    // exchange), for the same reason.
     u16       Announced[16];
 
     // Where the screen has been moving lately, plus a tile of margin all round.
