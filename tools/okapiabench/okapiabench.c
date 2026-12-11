@@ -26,6 +26,8 @@
  *  tests of real work (docs/contributing/benchmarks.md#okapiabench).
  *  2026-11-28: the `ppcf` header line, -DFAMILY and -DSHUTDOWN, for judging
  *  a PowerPC engine with run.py (docs/notes/research/jit-ppc.md).
+ *  2026-12-10: the Control Strip hidden for the run (stripHide), and again
+ *  before every test, for a strip that comes up late (Mac OS 8.6).
  */
 
 #include <Quickdraw.h>
@@ -51,6 +53,45 @@ static const Rect winBounds = { 40, 10, 440, 610 };
 unsigned char *bufA, *bufB, *bufC;
 long g_cpu, g_fpu, g_qd, g_sysVersion;
 int g_colorQD;
+
+/* The Control Strip (System 7.5 on) floats above every window, and
+   hashWindow() reads the screen: a strip that an earlier session at a smaller
+   screen left over the window changed every drawing test's hash (a Pi run
+   after one at 320x240, 2026-12-10). Hidden for the run, shown again at the
+   end if it was showing. _ControlStripDispatch, trap AAF2, selector in D0:
+   inline on the 68k, through Mixed Mode on the PowerPC, so that no import of
+   ControlStripLib keeps the application from starting where there is no strip. */
+#if defined(__ppc__)
+static Boolean stripVisible(void)
+{	/* kD0DispatchedPascalStackBased, a one-byte result, a two-byte selector */
+	return (Boolean)CallUniversalProc((UniversalProcPtr)NGetTrapAddress(0xAAF2, kToolboxTrapType), 0x0098, 0x0000);
+}
+static void stripShow(Boolean show)
+{	/* the same, no result, one one-byte parameter */
+	CallUniversalProc((UniversalProcPtr)NGetTrapAddress(0xAAF2, kToolboxTrapType), 0x0188, 0x0101, show);
+}
+#else
+pascal Boolean stripVisible(void) M68K_INLINE(0x7000, 0xAAF2);
+pascal void stripShow(Boolean show) M68K_INLINE(0x303C, 0x0101, 0xAAF2);
+#endif
+
+static int stripHidden;
+
+/* Called before every test (run, bench.c) and not only at the start: under
+   Mac OS 8.6 the strip comes up after the Startup Items have started, and was
+   seen over the run on a Pi (2026-12-10) although none showed when this first
+   looked. */
+void stripHide(void)
+{
+	long attr;
+	if (Gestalt('sdev', &attr) != noErr || !(attr & 1)) return;	/* gestaltControlStripExists */
+	if (stripVisible()) { stripShow(false); stripHidden = 1; }
+}
+
+static void stripRestore(void)
+{
+	if (stripHidden) { stripShow(true); stripHidden = 0; }
+}
 
 static void makeWindow(void)
 {
@@ -343,6 +384,7 @@ int main(void)
 #ifdef DEPTH	/* start at this many bits a pixel, when the screen can */
 	{ GDHandle screen = GetMainDevice(); if (benchHasTrap(0xAAA2) && HasDepth(screen, DEPTH, 0, 0)) SetDepth(screen, DEPTH, 0, 0); }
 #endif
+	stripHide();
 	makeWindow();
 	HideCursor();
 
@@ -362,6 +404,7 @@ int main(void)
 	put("END\r");
 	closeResults();
 	ShowCursor();
+	stripRestore();
 #if !defined(NO_RECAP) && !defined(SHUTDOWN)
 	recap(fileName);
 #endif

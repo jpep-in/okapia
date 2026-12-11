@@ -659,6 +659,14 @@ between runs 1.1 to 2.9 %.
   version 1 file.
 - **QuickDraw checks compare only with the same System and ROM**: the Quadra ROM's QuickDraw and a Power Mac's
   native one may differ by a pixel, and Mac OS 8.5's font smoothing changes text (turn it off in Appearance).
+- **The checks read the screen, so a window over the bench's is in them.** On a Pi 4 with no monitor, the first run
+  had a 320×240 Mac screen; Mac OS moved the Control Strip into it and saved the position on the volume, and every
+  later run at 1280×800 had the strip a third of the way down, over the bench's window: all 42 QuickDraw checks
+  differed from the M4's, and from one Pi run to the next, and looked like a translator fault on the Pi. With the
+  strip folded at the bottom the Pi matched the M4 on all 116 lines (2026-12-10). OkapiaBench now hides the Control
+  Strip for the run and shows it again at the end (`stripHide()`, trap `AAF2` inline on the 68k, through Mixed Mode
+  on the PowerPC so that a System with no strip still starts it). A volume run at one screen size carries traces
+  into runs at another: bench from a copy of a reference volume.
 - **A hand-made PowerPC transition vector needs a barrier.** `cpu_codegen` calls its generated code through a
   `{ code, toc }` descriptor of its own; GCC did not see that the indirect call reads it and dropped the store of
   the code address, so the call jumped anywhere and SheepShaver logged 79 million illegal instructions (4 GB) before

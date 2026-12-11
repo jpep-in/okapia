@@ -190,6 +190,7 @@ void run(const char *name, TestProc proc)
 #ifdef REPEAT	/* the same test again and again: is its check the same every time? */
 	for (pass = 0; pass < REPEAT; pass++) {
 #endif
+	stripHide();
 	title[0] = n; memcpy(title + 1, name, n);
 	SetWTitle(win, title);
 	SetPort(win);

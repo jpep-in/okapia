@@ -31,6 +31,7 @@ typedef unsigned long (*TestProc)(void);
 /* ---- the run (bench.c) ---- */
 
 void run(const char *name, TestProc proc);
+void stripHide(void);		/* the Control Strip out of the way, if it showed (okapiabench.c) */
 unsigned long benchMicros(void);	/* the Time Manager's microseconds, or ticks scaled */
 int benchHasMicroseconds(void);		/* 0: the times are ticks scaled (System 7.1) */
 void skip(const char *name, const char *why);
