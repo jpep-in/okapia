@@ -1,0 +1,101 @@
+ppc-jit: a load's or store's range check in two words when the low bound is 0
+
+Each inline load and store checks its EA against the direct window
+beside the access: MOV w17, #low; SUB w16, EA, w17; SUB x17, x16, x21;
+TBZ. On the NanoKernel 2 route the low bound is 0 (guest_low()), and
+the first two words only copy EA into x16 for the stub. Read from a
+PPC_JIT_PERFMAP profile, the walk of CoreMark's list ran 30 host
+instructions for 9 guest ones, 12 of them these checks.
+
+When the low bound is 0 the check is now SUB x17, x0, x21; TBZ when
+the EA is in w0, which every path computing it writes with a 32-bit
+form (its high half 0), and MOV w16, EA; SUB x17, x16, x21; TBZ when
+it is a GPR's host register, whose high half nothing promises. A stub
+reached from w0 makes x16 = EA itself before the cold thunk. The four
+words are emitted as before and rewound, so the route with a low bound
+(SheepShaver's) is unchanged. PPC_JIT_SHORT_CHECK=0 keeps the four.
+
+jit-test's harness has a low bound (its RAM at 0x10000000) and never
+takes the short form, so the proof is a 9.2.2 boot, where every load
+and store does and the stubs run for the ROM, the kernel bank and the
+devices: a mutant whose stubs leave x16 alone never reaches the
+Finder; the real one runs OkapiaBench to its end, checksums identical.
+On the M4, best of five against 0061, alternated: 65.8 to 65.3 s of
+tests (x1.007), each run 87-88 s to 85 s, qd_copybits x1.08 at every
+depth, cqd_modes x1.08. An M4 runs the checks beside the work; a
+narrower core should feel them more.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+index c297185b..9c3c3aac 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -211,6 +211,7 @@ struct switches_t {
+ 	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
+ 	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
+ 	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
++	bool short_check;		// PPC_JIT_SHORT_CHECK=0: a load's or store's range check subtracts the low bound even when it is 0
+ 	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
+ 	unsigned n_decline;
+ 	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
+@@ -1315,6 +1316,7 @@ struct stub_t {
+ 	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
+ 	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
+ 	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
++	int ea_reg;				// STUB_MEM: the register holding EA when the check left x16 alone, or -1
+ };
+ stub_t stubs[MAX_STUBS];
+ unsigned n_stubs;
+@@ -1353,6 +1355,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+ 	t->fcached = false;
+ 	t->store_kind = -1;
+ 	t->store_reg = -1;
++	t->ea_reg = -1;
+ 	for (int k = 0; k < 16; k++)
+ 		if (cx.host_fpr[k] >= 0)
+ 			t->fcached = true;
+@@ -2974,11 +2977,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+ 	// The check beside the access, not before it: the access indexes x20 with
+ 	// the EA itself, and the check's branch, taken only outside the block, is
+ 	// predicted, so a load waits for its address and nothing else
++	uint32 *const check_at = code_ptr;
+ 	MOV_wimm(IP1, guest_low());
+ 	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
+ 	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
+ 	uint32 *br = TBZ_fwd(false, IP1, 63);
+ 	stub_t *cold = add_stub(STUB_MEM, br, true);
++	if (sw.short_check && guest_low() == 0) {
++		// The low bound is 0, as on the NanoKernel 2 route: x16 = EA - 0 is
++		// EA, so the four words above become two, x17 = EA - size from w0,
++		// which every path above writes with a 32-bit form (its high half
++		// 0), or three from a GPR's host register through w16, whose high
++		// half nothing promises. A stub taken from w0 makes x16 itself.
++		code_ptr = check_at;
++		if (ea == 0)
++			addsub_reg(true, true, false, IP1, 0, X_SIZE);
++		else {
++			MOV_ww(IP0, ea);
++			addsub_reg(true, true, false, IP1, IP0, X_SIZE);
++		}
++		cold->branch = TBZ_fwd(false, IP1, 63);
++		cold->ea_reg = ea == 0 ? 0 : -1;
++	}
+ 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
+ 	uint32 word = 0;
+ 	int t = -1;										// a load's GPR
+@@ -3535,6 +3555,8 @@ void emit_stubs(void)
+ 		else fix19(t.branch, code_ptr);
+ 		switch (t.kind) {
+ 		case STUB_MEM:
++			if (t.ea_reg >= 0)
++				MOV_ww(IP0, t.ea_reg);				// x16 = EA: the short check did not make it
+ 			for (unsigned k = 0; k < n_xwin; k++) {
+ 				// NanoKernel 2: x16 = EA (the direct window's low end is 0). In the
+ 				// port's block or the kernel bank: [x20, EA + delta], the access, back.
+@@ -4447,6 +4469,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
+ 	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
+ 	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);
++	sw.short_check = env_ulong("PPC_JIT_SHORT_CHECK", 1) != 0;
+ 	sw.n_decline = 0;
+ 	if (const char *d = getenv("PPC_JIT_DECLINE"))
+ 		while (*d && sw.n_decline < 16) {

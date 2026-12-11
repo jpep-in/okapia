@@ -262,6 +262,24 @@ setting from `SPVolCtl` — see [Input](input.md).
   - [x] `lvx`, `lvxl`, `stvx`, `stvxl` inline (`0057`): Mac OS 9.2.2 runs its own AltiVec code, 695 M handler calls
         in one OkapiaBench run; on the M4, best of five, 74.6 to 71.5 s of tests, `qd_text` ×1.17 over five depths
         ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-08)
+  - [x] `vperm`, `vcmpequw`, `vcmpequw.` on NEON (`0058`): on the M4, best of five against `0057`, 70.4 to 69.7 s
+        of tests, `qd_textedit` ×1.46 ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-09)
+  - [x] AltiVec's other integer forms on NEON (`0059`): 9.2.2 interpreted none of the forms it runs most;
+        on the M4, best of five against `0058`, 69.9 to 69.3 s of tests, `qd_textedit` ×1.53
+        ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-09)
+  - [ ] VRs kept in NEON registers within a block: the round trip through `regs.vr` costs about 2.2 ns a
+        chained form
+  - [x] NanoKernel 2's interrupt check gated by the generic counter (`0060`): it was a tenth of a 9.2.2 run,
+        sampled; on the M4, best of five against `0059`, 67.9 to 66.6 s of tests, `tb_traps` ×1.56
+        ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-09)
+  - [x] `PPC_JIT_PERFMAP` (`0061`): translated blocks named for a sampling profiler, by guest PC and by the
+        routine's traceback name; 0057 to 0060 together, direct on the M4: 70.4 to 67.2 s of tests (×1.048)
+        ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-09)
+  - [x] The range check of a load or store in two or three words when the low bound is 0 (`0062`): on the
+        M4, best of five against `0061`, 65.8 to 65.3 s of tests, each run 2 s shorter, `qd_copybits` ×1.08
+        ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-10)
+  - [ ] No range check at all: the direct window reserved with guard pages, a fault taken as the cold path
+        (Blue's "fastmem"); the largest lever left in the executed path, and the Pi's too
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
@@ -288,6 +306,18 @@ setting from `SPVolCtl` — see [Input](input.md).
 
 ## Pitfalls
 
+- **NanoKernel 2's interrupt check runs a million times a second** in 9.2.2's system code: every `rfi` and `mtmsr`
+  that leaves EE on calls `nk2_check_decrementer`. Anything added to it costs at that rate; three clock reads were
+  a tenth of the run. Its gate (`0060`) must open at the decrementer's deadline, not only every 20 us: a gate that
+  ignored it stretched every short Time Manager wait, and the boot reached the Finder at Ticks 539 instead of 372
+  while the tests did not move. Judge a change there by each run's wall time as well as the tests' (2026-12-09).
+  The translator copies that gate for `rfi` and `mtmsr` (`0066`): a change to the gate in `nk2_check_decrementer`
+  is a change to `emit_nk2_gate` too.
+- **jit-test never runs the NanoKernel 2 route's memory path.** Its RAM sits at `0x10000000`, a low bound, and
+  `nk2_version` is 0 outside one test: a change to what `guest_low() == 0` emits passes every vector without
+  being run. Prove it with a 9.2.2 boot and a mutant that must break it (`0062`, 2026-12-10). The harness's stubs
+  (`nk2_stubs.cpp`) also need every symbol `ppc-execute.cpp` gains, or the three test builds fail to link and a
+  vector loop over missing binaries reports no failure.
 - **In kpx's decode loop, `entry` is `execute()`'s argument, not the block's start** (`bi->pc` is). Taking one for
   the other made every block after a run's entry inverted for range invalidation, and 7.6.1 ran stale code at once
   (`patches/macemu/0021`, 2026-11-28). A change to the decode cache is judged by `testppc` and by a desktop boot
@@ -379,6 +409,13 @@ setting from `SPVolCtl` — see [Input](input.md).
   The code differs by release: 68k `'scod'` -16465 with the last-switch Ticks at A5-$4A8 (8.5, 8.6) or A5-$57E
   (9.0), then native PowerPC loaded by the Code Fragment Manager from the System's data fork (9.1) or the ROM file
   (9.2.2), which no resource load shows: that one is found in RAM at the first idle.
+- **SheepShaver's route went through the translator's slow path for the 68k emulator's own state** (to 2026-12-11).
+  The ROM's 68k emulator reads its registers and dispatch state at `0x68fff000` (`LA_EmulatorData`), beside Kernel
+  Data at `0x68ffe000`, at every 68k instruction; `vm.hpp` serves both from `gKernelBank`, and the low-memory globals
+  from `gZeroPage`, on every route. The translator's stubs had windows for them on the NanoKernel 2 route only: on
+  SheepShaver's (7.5.2 to 9.0.4) each such load or store called `mem_cold_offset` and `vm_do_get_real_address`, 7.4 %
+  of a Pi 4 under 8.6's `qd_scroll`. `patches/macemu/0064`. Counted with the kernel's `OKAPIA_PPC_DIAGNOSTICS=1` under
+  QEMU ([Testing](../contributing/testing-and-debugging.md)): counts, unlike times, are the board's there.
 - **An interrupt SheepShaver cannot take yet was lost.** `TriggerInterrupt()` is an edge; `HandleInterrupt()` returned
   without a trace under a nested interrupt (`XLM_IRQ_NEST`), with native code on the nanokernel's stack, or in an
   EMUL_OP under a raised 68k mask, while the source stayed in `InterruptFlags` and merged with the next one. Mac OS 8.6

@@ -1,0 +1,150 @@
+ppc-jit: PPC_JIT_PERFMAP, a map of the translated blocks for a profiler
+
+With the forms that ran through their handlers translated, most of a
+Mac OS 9.2.2 run is in translated code, which a sampling profiler sees
+as addresses without a name. PPC_JIT_PERFMAP=file writes, in perf's
+format, a line per block as it is made: its host range and a name
+ppc_<guest PC>_<instructions>_<routine>, plus one for the thunks and a
+"# flush" line when the code memory starts over.
+
+The routine is the name in the PowerPC traceback table that ends it:
+Apple's compilers and Retro68 put one after each routine, a zero word
+then version 0, a language, flags; with has_tboff it gives the
+distance from the routine's start, with name_present the name. The
+first table within 64 KB after the block's PC that has both names its
+routine if it covers the PC (name+offset), otherwise "?". Only guest
+RAM and the ROM are read, and only with the map on. Lines are written
+whole (line buffered), as a run usually ends with a signal.
+
+Sampled with macOS's sample over a whole OkapiaBench run on the M4,
+the map names the hot blocks: CoreMark's core_bench_list,
+core_state_transition, matrix_mul_matrix, Embench's routines, and
+places the rest (Mac OS's own code in low RAM, the ROM). The blocks'
+host code, with PPC_JIT_DUMP, then shows what each guest instruction
+costs.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+index 8d50ec54..c297185b 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -78,6 +78,7 @@ extern uint32 gGuestLow, gGuestSize;
+ // cold path, which asks vm.hpp, and every cold store goes through vm.hpp's
+ // writer, so that the device models see it.
+ extern uint32 nk2_version, nk2_ram_size, nk2_ram_base;
++extern uint32 RAMBase, RAMSize, ROMBase;	// PPC_JIT_PERFMAP's traceback lookup (cpu_emulation.h)
+ static inline uint32 guest_low(void)
+ {
+ 	if (nk2_version)
+@@ -214,6 +215,7 @@ struct switches_t {
+ 	unsigned n_decline;
+ 	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
+ 	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
++	FILE *perfmap;			// PPC_JIT_PERFMAP=file: a line per block, host range, guest PC and routine (perf's format)
+ 	// Test modes
+ 	bool paranoid;			// PPC_JIT_PARANOID=1: every block entered from the loop compared with its source
+ 	unsigned poison;		// PPC_JIT_POISON=flags,scratch,shadow (POISON_*)
+@@ -1059,6 +1061,8 @@ void build_thunks(powerpc_cpu *cpu)
+ 			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
+ 	}
+ 	write_end(start, code_ptr);
++	if (sw.perfmap)
++		fprintf(sw.perfmap, "%lx %lx thunks\n", (unsigned long)(uintptr)start, (unsigned long)((code_ptr - start) * 4));
+ }
+ 
+ /*
+@@ -1269,6 +1273,8 @@ void flush_all(powerpc_cpu *cpu)
+ 		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
+ 		block_gen = 1;
+ 	}
++	if (sw.perfmap)
++		fprintf(sw.perfmap, "# flush\n");	// the addresses below are new code
+ 	code_ptr = code_base;
+ 	build_thunks(cpu);
+ 	jit_cpu = cpu;
+@@ -3723,6 +3729,62 @@ void xl_report_exit(void) { xl_report("exit"); }
+ 
+ // Translates the block at pc, into its entry if it has one; everything is
+ // forgotten first if any table is short of room (flush_generation then moves)
++// For PPC_JIT_PERFMAP: the name in the traceback table that ends pc's
++// routine. Apple's compilers put one after each routine of Mac OS's own
++// code: a zero word, then version 0, a language, flags; with has_tboff the
++// distance from the routine's start, with name_present its name. The first
++// table within 64 KB after pc that has both names pc's routine if it
++// covers pc; otherwise the routine has none. Only RAM and the ROM are read.
++const char *tb_name(uint32 pc, char *buf, size_t size)
++{
++	uint32 lim;
++	if (pc - RAMBase < RAMSize)
++		lim = RAMBase + RAMSize;
++	else if (pc - ROMBase < 0x400000)
++		lim = ROMBase + 0x400000;
++	else
++		return "?";
++	if (lim - pc > 0x10000)
++		lim = pc + 0x10000;
++	for (uint32 a = pc; a + 16 <= lim; a += 4) {
++		if (vm_read_memory_4(a) != 0)
++			continue;
++		const uint32 w = vm_read_memory_4(a + 4), w2 = vm_read_memory_4(a + 8);
++		const uint32 lang = (w >> 16) & 0xff, f1 = (w >> 8) & 0xff, f2 = w & 0xff;
++		if ((w >> 24) != 0 || lang > 12 || !(f1 & 0x20) || !(f2 & 0x40))
++			continue;
++		uint32 q = a + 12;
++		if ((w2 >> 8) & 0xff || (w2 >> 1) & 0x7f)	// fixedparms, floatparms: parminfo
++			q += 4;
++		if (q + 4 > lim)
++			break;
++		const uint32 start = a + 4 - vm_read_memory_4(q);
++		q += 4;
++		if (start > pc)
++			break;					// a routine after pc's: pc's has no table
++		if (f2 & 0x80)				// int_hndl
++			q += 4;
++		if (f1 & 0x08) {			// has_ctl
++			if (q + 4 > lim)
++				break;
++			q += 4 + 4 * (vm_read_memory_4(q) & 0xff);
++		}
++		if (q + 2 > lim)
++			break;
++		const uint32 len = vm_read_memory_2(q);
++		size_t i = 0;
++		for (; i < len && i + 1 < size && q + 2 + i < lim; i++) {
++			const char c = vm_read_memory_1(q + 2 + i);
++			buf[i] = c > ' ' && c < 127 ? c : '_';
++		}
++		if (i && i + 12 < size)		// name+offset: where pc is in its routine
++			i += snprintf(buf + i, size - i, "+0x%x", pc - start);
++		buf[i] = 0;
++		return i ? buf : "?";
++	}
++	return "?";
++}
++
+ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ {
+ 	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
+@@ -3869,6 +3931,11 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
+ 		fflush(sw.dump);
+ 	}
++	if (sw.perfmap) {
++		char name[96];
++		fprintf(sw.perfmap, "%lx %lx ppc_%08x_%u_%s\n", (unsigned long)(uintptr)start,
++			(unsigned long)((code_ptr - start) * 4), pc, n, tb_name(pc, name, sizeof name));
++	}
+ 	stats.blocks++;
+ 	stats.guest_insns += n;
+ 	stats.host_words += code_ptr - start;
+@@ -4408,6 +4475,11 @@ bool ppc_jit_arm64_init(void)
+ #endif
+ 	if (const char *d = getenv("PPC_JIT_DUMP"))
+ 		sw.dump = fopen(d, "w");
++	if (const char *m = getenv("PPC_JIT_PERFMAP")) {
++		sw.perfmap = fopen(m, "w");
++		if (sw.perfmap)
++			setvbuf(sw.perfmap, NULL, _IOLBF, 0);	// whole lines: a run ends with a signal
++	}
+ 	sw.paranoid = env_ulong("PPC_JIT_PARANOID", 0) != 0;
+ #if PPC_DIAGNOSTICS
+ 	if (const char *c = getenv("PPC_JIT_CHECK")) {	// lockstep checking

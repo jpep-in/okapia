@@ -186,6 +186,90 @@ heap.
          of the SPRGs.
     2. Then the lane-wise forms on NEON, VRs still in memory: `vperm` (`TBL` with `^3`), logic, modular adds,
        compares.
+       - **`vperm` and `vcmpequw` done, `0058`** (2026-12-09): each form reads its VRs from `regs.vr` into v0-v3
+         and writes vD back. Independent forms in a `testppc-jit` loop: `vperm` 7.0 to 0.1 ns, `vcmpequw` 1.7 ns to
+         nothing measurable, `vcmpequw.` 2.0 to 0.25 ns. A chain, each form reading the last one's result, pays
+         the round trip through `regs.vr`, about 2.2 ns a form: the case for keeping VRs in NEON registers within
+         a block, which the FPR cache's d16-d31 (the low halves of v16-v31) would have to share.
+       - **9.2.2 on the M4**, best of five against `0057`, alternated, someone at the machine (median spread 4 %):
+         70.4 to 69.7 s of tests (×1.010), checksums identical. `qd_textedit` 1.79 to 1.23 s (×1.46, every round
+         within 2 %), `qd_text` 19.8 to 18.7 s over five depths. The Embench tests move by 6 to 20 % between
+         rounds in both binaries; they have no AltiVec.
+       - **The other integer forms done, `0059`** (2026-12-09). After `0058`, `PPC_JIT_STATS_TOP` counted 330 M
+         AltiVec forms a 9.2.2 run still interpreted: `vor` 37 M, `vaddubm` 36, `vsrb` 36, `vmladduhm` 30, `vand`
+         24, `vmrghb` 20, `vsldoi` 20, then splats, `vsubshs`, merges, shifts, `lvsl`, `vsr`, `vsro`, `vsel`. All of
+         them are now NEON, each from `regs.vr` to `regs.vr` as in `0058`. Independent forms in a `testppc-jit` loop:
+         `vsldoi` 6.3 to 0.1 ns, `vsubshs` 5.3 to 0.2 ns, `lvsl` 2.2 to 0.1 ns, `vor`, `vaddubm`, `vsrb`,
+         `vmladduhm`, `vmrghb`, `vspltw` 1.5 ns to nothing measurable.
+       - **9.2.2 on the M4**, best of five against `0058`, alternated, nobody at the machine (median spread 2.2 %):
+         69.9 to 69.3 s of tests (×1.010), checksums identical. `qd_textedit` 1.23 to 0.81 s (×1.53, every round
+         within 1 %), `qd_text` 18.7 to 17.8 s over five depths; `qd_copybits`, `qd_windows`, `cqd_gworld` unmoved.
+         With the AltiVec forms gone from the interpreted list, what is left on top is not vector code: `mfspr` and
+         `mtspr` of SPRG0-3 (about 357 M, NanoKernel 2's), invalid forms (115 M) and `sc` (52 M).
+       - **Sampled, not counted** (2026-12-09): the count of interpreted forms gives calls, not their cost.
+         macOS's `sample` on the M4, in 10 s slices over a whole 9.2.2 run of `0059`, on the emulation thread:
+         translated code 84.8 %, `nk2_check_decrementer` about 10 % (`mach_absolute_time` alone 8.5 %), `NQD_bitblt`'s
+         `memmove` 1.1 %, SPRG `mfspr`/`mtspr` 1.1 %, the rest under 3 %. The "invalid forms" are mostly NanoKernel 2's
+         `rfi` and `mtmsr`: emulating them is 0.3 %, but each calls the interrupt check, which read the clock three
+         times through `GuestClockUsec`. That cost sits in the boot (a third of its first 10 s), `qd_text` (20 %),
+         `qd_rects` (8 to 13 %), and nowhere in CoreMark or Embench. Translating `rfi` and `mtmsr` would not remove it.
+       - **The check gated, `0060`**: the generic counter decides whether a full look is due (every 20 us of guest
+         time, or the decrementer's deadline). On the M4, best of five against `0059`, alternated, nobody at the
+         machine (median spread 3.4 %): 67.9 to 66.6 s of tests (×1.020), checksums identical, each run 90 s to
+         85-87 s; `tb_traps` ×1.56, `tb_memory` ×1.33, `qd_rects` ×1.12 to ×1.23, `tb_packbits` ×1.13. Sampled
+         again: the check 2.4 %, translated code 89 %. `tb_events` stays bimodal (0.15 or 0.25 s) in every binary.
+       - **`0057` to `0060` together**, direct on the M4, best of five, alternated: 70.4 to 67.2 s of tests
+         (×1.048), checksums identical, each run 90-93 s to 87 s. `qd_textedit` ×2.32, `tb_traps` ×1.54, `tb_memory`
+         ×1.29, `qd_text` 19.9 to 17.2 s over its depths, `qd_rects` ×1.11 to ×1.21, `qd_windows` ×1.13.
+       - **Where translated code spends it, `0061`** (2026-12-09): `PPC_JIT_PERFMAP` names each block by guest PC
+         and by the traceback name of its routine (Apple's code and Retro68's carry one). On the M4, a whole 9.2.2
+         run sampled in 10 s slices: OkapiaBench's own code (RAM `0e…`) 37 % of the emulation thread, CoreMark's
+         `core_bench_list` alone 7.5 %; Mac OS's code in low RAM (`0025…` to `003c…`, no names) 26 %; the ROM
+         10 %; the thunks 1.7 %. The map's own writes cost a little: translated code reads 74 % there, 89 %
+         without it. `cpu_codegen` makes the same four-instruction block 300,000 times, as it is meant to.
+       - **What a hot block costs**: a block's bytes are mostly cold paths, a slow-path stub per access, so
+         host bytes per guest instruction (40 to 100) say little. The executed path of `core_bench_list`'s list
+         walk (`lwz`, `lwz`, `lhz`, `extsh`, `cmpw`, `bne`) is about 30 host instructions for 9 guest ones: per
+         access, 4 for the range check (`MOV #low`, `SUB`, `SUB` against `x21`, `TBZ`) besides the load and
+         its `REV`; at the backward branch, about 5 to leave the block (the budget, the interrupt flag, the
+         linked branch); where a block ends on a compare, 9 to make the CR field. On the NanoKernel 2 route the
+         low bound is 0, so two of the check's four instructions do nothing. Read with `PPC_JIT_DUMP` and
+         `llvm-objdump`, the guest side with Retro68's `powerpc-apple-macos-objdump` on `OkapiaBench.xcoff`.
+       - **The check in two words, `0062`** (2026-12-10): with the low bound 0, `SUB x17, x0, x21; TBZ` when the EA
+         is in w0, three words from a GPR's host register. On the M4, best of five against `0061`, alternated
+         (median spread 3.5 %): 65.8 to 65.3 s of tests (×1.007), checksums identical, each run 87-88 s to 85 s,
+         `qd_copybits` ×1.08 at every depth, `cqd_modes` ×1.08. In a `testppc-jit` loop of independent loads
+         the check costs nothing measurable before or after: the M4 runs it beside the work, so the gain is in
+         dense code. A narrower core (the Pi's Cortex-A72) should feel it more; not measured.
+       - **Blue as a yardstick** (2026-12-11): Blue (`reference/Blue` at `22d8ef1`, its own NanoKernels in C, a
+         G3 at 800×600) ran OkapiaBench on copies of the M4's 8.6 and 9.2.2 volumes. Seconds, smaller faster:
+         `tb_traps` Okapia 8.6 0.388, Okapia 9.2.2 0.934, Blue 8.6 0.578, Blue 9.2.2 0.301; `tb_events` 0.068,
+         0.234, (Blue 8.6 41.7, its own anomaly), 0.076. Okapia's 9.2.2 is 2.4 to 3.4 times its own 8.6 on traps
+         and events, Blue's is not: the cost is how this route runs Apple's kernel, not 9.2.2. On computation
+         Okapia is ahead (CoreMark 18.2 against 23.2 s); `cpu_codegen` is 3 times faster on Blue on both systems.
+       - **Where 9.2.2's traps go** (2026-12-11, `sample` on Apple silicon, `tb_traps` alone ×30 with the perf
+         map): handlers called from translated code 24 % (`mfspr` 7.2, `mtspr` 3.4, `nk2_illegal`'s `rfi` and
+         `mtmsr` 4.7, `nk2_check_decrementer` 4.7, `mach_absolute_time` 2.1, `sc`), thunks 13.9 %, NanoKernel 2's
+         own code (`0x200e…`, its vectors at ROM + 0x300000) 13 %, the 68k emulator and the Toolbox the rest.
+       - **The storage SPRs translated, `0065`**: a load or a store at `&nk2_spr[spr]`. `tb_traps` ×30 33-40 s to
+         21.6-22.2 s; the whole bench on the M4, best of three alternated: `tb_traps` ×1.75, `tb_memory` ×1.41,
+         QuickDraw ×1.05 to ×1.27, 64.1 to 62.7 s of tests, checksums identical. Left on top of `tb_traps`:
+         `nk2_check_decrementer` 8.5 % and the clock it reads 4.4 % (its full look and `burgundy_poll`),
+         `nk2_illegal` 8 % (`rfi`, `mtmsr`), the cold memory path 4.5 %, NanoKernel 2's code 20 %.
+       - **`rfi`, `mtmsr`, `mfmsr` translated, `0066`**, with `0060`'s gate inline (`CNTVCT_EL0` against the next
+         full look, the line from `gHeathrowRegs`' EVENTS words): invalid forms in `tb_traps` ×30 850 to 442 million;
+         `rfi` takes the handler a million times, `mtmsr` 400 million, all of them NanoKernel 2's idle loop (MSR
+         `0x49072` written over itself, EE and POW on, `GuestClockIdle`): waiting, which stays the handler's. M4,
+         best of three against `0065`: `tb_traps` 0.545 to 0.466 s, the rest within the noise. On top now: the
+         kernel's own code (`0x200ed000` 13 %), the 68k emulator (`0x20314000` 9 %), and `sc` (389 million, the
+         handler each time).
+       - **`sc` translated, `0067`**: the five stores of `nk2_raise_exception(0xc00)` and an exit to the vector. M4,
+         best of three against `0066`: `tb_traps` 0.468 to 0.436 s. From `0064` to `0067`, 9.2.2 on the M4:
+         `tb_traps` 0.933 to 0.436 s, `tb_memory` ×1.6, QuickDraw ×1.05 to ×1.3, the whole bench 64.6 to 62.6 s.
+       - **Why `0064` costs the Pi**: the profiler on 8.6, the same bench without and with it (743.7 against
+         738.4 s on core 0): thunks −21.6 s and `mem_cold_offset` −6.9 s, but translated code +32.4 s. The stub's two
+         window compares and its two taken branches cost the A72 what the C path cost it; the M4's wide core does
+         not pay them. What would help both: the kernel bank inside the direct window, a memory layout change.
   - **Vector FP**: AltiVec rounds to nearest whatever FPSCR[RN] says, and our FPCR follows RN inside blocks. Vector FP
     on NEON therefore needs its own rounding (`FADD` under a fixed FPCR or an explicit mode).
 - **A New World ROM announces AltiVec to 8.6 too.** 8.6 starts from its own volume's "Mac OS ROM" 1.4 (SheepShaver's
@@ -1294,6 +1378,21 @@ kpx computes CA as the carry out of a + b + c, subtractions as ~rA + rB + 1 or +
   `execute_vector_store`), and kpx keeps guest word i of a VR in host order at `w[i]`: one `LDP`/`STP` pair of
   x registers with `REV32` on each, no lane shuffle. `lvxl`/`stvxl` are the same moves (LRU hint only). Neither the
   interpreter nor the translator tests MSR[VEC]. A mutant without the load's `REV32` fails every inline vector (`0057`).
+- **`vperm`** (`execute_vector_permute`): byte i of vD is byte `vC[i] & 31` of vA:vB, and guest byte k of a VR is host
+  byte k ^ 3 (`ev_mixed::byte_element`), so host byte j of vD is host byte `(H_C[j] & 31) ^ 3` of the pair: `AND`,
+  `EOR #3`, a two-register `TBL` (which gives 0 past 31, where vperm keeps five bits). **`vcmpequw.`** sets cr6 as
+  `record_cr6`: 8 all equal, 2 none, 0 otherwise, SO clear; `UMINV`/`UMAXV` give both without NZCV, so a lazy CR
+  field stays lazy unless it is cr6. The decode masks are kpx's: `op & 0x3f` for VA forms, `op & 0x3ff` with Rc at
+  `0x400` for VXR forms. A mutant without the `EOR` fails the four vperm vectors, one with cr6's bits swapped three
+  `vcmpequw.` vectors (`0058`). `PPC_JIT_VEC=0` sends both to their handlers.
+- **AltiVec's element-wise integer forms are NEON's own** (`0059`): guest word i of a VR is host word i, so element
+  boundaries hold for bytes, halfwords and words alike; only fixed rearrangements need tables, host byte j of vD
+  being byte `g(j ^ 3) ^ 3` of vA:vB. kpx's semantics, as `0059` follows them: shift amounts masked to the element
+  (`op_vsl`, `op_vsr`, `op_vsra`, `op_vrl`); `vavg*` rounds up; `vmladduhm` wraps; `vsl`/`vsr` take vB's guest byte
+  15 & 7 and shift across words, `vslo`/`vsro` (byte 15 >> 3) & 15 octets with zeros; splat indexes are `uimm` masked
+  to the element count. VSCR is a plain word in `powerpc_registers`, SAT at bit 0, sticky. A record compare's cr6
+  must be reduced by bytes: a word of byte results may read `00ff00ff`, which a word minimum takes for all ones —
+  the first version's bug, caught by five byte-compare vectors.
 - **`sync`, `eieio` and the `dcb*` hints** emit nothing (`ppc-translate.cpp:1125-1138`).
 - **`isel`** does not exist here: not a 750/7400 instruction, and kpx does not decode it.
 

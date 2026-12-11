@@ -1,0 +1,182 @@
+ppc-jit: rfi, mtmsr and mfmsr on the NanoKernel 2 route
+
+NanoKernel 2 leaves every exception by rfi and moves MSR[EE] with
+mtmsr; both reach nk2_illegal as invalid forms, and an rfi or an mtmsr
+that leaves EE on calls the interrupt check (nk2_check_decrementer).
+From translated code each went through the handler: under Mac OS 9.2.2
+OkapiaBench's tb_traps ran 850 million invalid forms, nk2_illegal and
+the check 9 % of its time once 0065 had taken the SPRs out.
+
+They are translated now. rfi loads SRR0 and SRR1, mtmsr its register,
+mfmsr reads nk2_msr. When the new MSR has EE on (for mtmsr, when it
+turns EE on), the check's gate from 0060 is copied inline: the generic
+counter below the next full look and the interrupt line down, the check
+would return at once, and the translation goes on. The line is
+gHeathrowRegs' EVENTS words, which hw_sync keeps equal to events & mask
+after every change. Otherwise, and for an mtmsr with MSR[POW] (the
+kernel's idle loop, GuestClockIdle), the instruction goes to its
+handler as before; nothing is stored before that choice. An mtmsr still
+ends its block: a block tests MSR[FP] at its entry only.
+
+ppc-execute.cpp publishes the check's next full look through a pointer
+on a line of its own.
+
+Mac OS 9.2.2, tb_traps alone: invalid forms 850 to 442 million, of
+which 400 million are the idle loop's mtmsr. The whole OkapiaBench on
+an M4, best of three alternated against 0065: tb_traps 0.545 to 0.466 s,
+tb_memory 0.114 to 0.106 s, the rest within the noise, checksums
+identical.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -124,6 +124,12 @@
+ 	}
+ 	return true;
+ }
++// NanoKernel 2: the interrupt check's next full look, as the generic counter
++// reads (nk2_check_decrementer, ppc-execute.cpp), and the interrupt
++// controller's registers, where EVENTS & MASK is kept at 0x10 and 0x20 after
++// every change (heathrow.cpp's hw_sync): the line is up when either is not 0
++extern uint64 *const nk2_check_next_at;
++extern uint8 gHeathrowRegs[0x40];
+ // jit_ppc_host_poll ran powerpc_check_ticks: the loop then does what the
+ // interpreter's loop does at the same seam (NanoKernel 2)
+ bool jit_polled;
+@@ -2599,8 +2605,108 @@
+ 		rput(rd, d);
+ 	}
+ 	return T_NEXT;
++}
++
++// NanoKernel 2's rfi, mtmsr and mfmsr (nk2_illegal, execute_mfmsr). An rfi or
++// an mtmsr that leaves EE on calls nk2_check_decrementer, a million times a
++// second in 9.2.2's system code, and that call came from translated code
++// through the handler each time. Here the check's gate is copied: the generic
++// counter below the next full look and the interrupt line down, it returns
++// at once, and so does the translation. Otherwise the instruction goes to its
++// handler, which does all of it, the check included. Nothing is stored before
++// that choice, so the handler finds the state the instruction found.
++
++// Branches to the two returned sites when the check has something to do
++void emit_nk2_gate(uint32 **due, uint32 **line)
++{
++	emit(0xd53be040 | 2);							// MRS x2, CNTVCT_EL0
++	MOV_ximm(3, (uintptr)nk2_check_next_at);
++	LDR_xi(3, 3, 0);
++	addsub_reg(true, true, true, XZR, 2, 3);		// CMP x2, x3
++	*due = Bcond_fwd(CC_HS);
++	MOV_ximm(3, (uintptr)gHeathrowRegs);
++	LDR_wi(2, 3, 0x10);
++	LDR_wi(3, 3, 0x20);
++	logic_reg(false, 1, false, 2, 2, 3);			// ORR w2, w2, w3
++	*line = CBNZ_w_fwd(2);
+ }
+ 
++// The handler's way: the instruction, the check, then wherever it left the PC
++void emit_nk2_slow(uint32 op)
++{
++	emit_handler(op, ppc_jit_access::decode(cx.cpu, op));
++	LDR_wi(0, X_REGS, OFF_PC);
++	emit_exit_w0();
++}
++
++int translate_rfi(uint32 op)
++{
++	if (!nk2_version)
++		return T_NONE;
++	materialise();
++	fprf_flush();
++	MOV_ximm(IP0, (uintptr)&nk2_spr[26]);
++	LDR_wi(0, IP0, 0);								// SRR0
++	LDR_wi(1, IP0, 4);								// SRR1
++	MOV_wimm(2, ~0x783f0000u);
++	logic_reg(false, 0, false, 1, 1, 2);			// the MSR it restores
++	uint32 * const ee_off = TBZ_fwd(false, 1, 15);
++	uint32 *due, *line;
++	emit_nk2_gate(&due, &line);
++	fix14(ee_off, code_ptr);
++	MOV_ximm(IP0, (uintptr)&nk2_msr);
++	STR_wi(1, IP0, 0);
++	MOV_wimm(2, ~3u);
++	logic_reg(false, 0, false, 0, 0, 2);			// SRR0 & ~3
++	emit_exit_w0();
++	fix19(due, code_ptr);
++	fix19(line, code_ptr);
++	emit_nk2_slow(op);
++	return T_END;
++}
++
++// The block ends after it: a block tests MSR[FP] at its entry only
++int translate_mtmsr(uint32 op)
++{
++	if (!nk2_version)
++		return T_NONE;
++	const int rs = (op >> 21) & 31;
++	materialise();
++	fprf_flush();
++	const int s = rget(rs, 1);
++	if (s != 1)
++		MOV_ww(1, s);
++	MOV_ximm(IP0, (uintptr)&nk2_msr);
++	LDR_wi(2, IP0, 0);								// the MSR before
++	uint32 * const pow = TBZ_fwd(true, 1, 18);		// MSR[POW]: the handler idles (GuestClockIdle)
++	uint32 * const ee_off = TBZ_fwd(false, 1, 15);
++	uint32 * const was_on = TBZ_fwd(true, 2, 15);	// EE stays on: no check, as the handler
++	uint32 *due, *line;
++	emit_nk2_gate(&due, &line);
++	fix14(ee_off, code_ptr);
++	fix14(was_on, code_ptr);
++	MOV_ximm(IP0, (uintptr)&nk2_msr);
++	STR_wi(1, IP0, 0);
++	emit_exit_static(cx.pc + 4, cx.pc, CHAIN_END);
++	fix14(pow, code_ptr);
++	fix19(due, code_ptr);
++	fix19(line, code_ptr);
++	emit_nk2_slow(op);
++	return T_END;
++}
++
++int translate_mfmsr(uint32 op)
++{
++	if (!nk2_version)
++		return T_NONE;
++	const int rd = (op >> 21) & 31;
++	MOV_ximm(IP0, (uintptr)&nk2_msr);
++	const int d = rdst(rd, 0);
++	LDR_wi(d, IP0, 0);
++	rput(rd, d);
++	return T_NEXT;
++}
++
+ // x16 = EA - gGuestLow for EA in w0, and a branch to a stub that runs the
+ // form through its handler unless the bytes [EA, EA + len) all lie in the
+ // block (EA below gGuestLow wraps to a large x16). Then x17 = the host
+@@ -3465,6 +3571,7 @@
+ 		case 193: return translate_crop(op, 2, false, false);		// crxor
+ 		case 289: return translate_crop(op, 2, true, false);		// creqv
+ 		case 150: return translate_isync(op);
++		case 50: return translate_rfi(op);
+ 		}
+ 		return T_NONE;
+ 	}
+@@ -3558,6 +3665,8 @@
+ 		case 26: return translate_unary(op, UN_CNTLZW);
+ 		case 339: return translate_spr(op, false);				// mfspr
+ 		case 467: return translate_spr(op, true);				// mtspr
++		case 146: return translate_mtmsr(op);
++		case 83: return translate_mfmsr(op);
+ 		}
+ 		return T_NONE;
+ 	case 32: return translate_mem(op, M_LWZ, false);
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -65,6 +65,7 @@
+ static uint64 nk2_dec_tb;
+ static bool nk2_dec_armed;
+ static uint64 nk2_check_next;	// generic counter: nk2_check_decrementer's next full look (0: the next call)
++extern uint64 *const nk2_check_next_at = &nk2_check_next;	// for the translator's copy of the check's gate (ppc-jit-arm64.cpp)
+ // Filled by the ROM patches (rom_patches.cpp): ScreenConsole_putchar's first
+ // instruction and its address, the PTE PagingL2PWithoutBATs returns
+ uint32 nk2_putchar_insn, nk2_pte;

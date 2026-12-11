@@ -1,0 +1,26 @@
+ppc-jit: poll_now for the diagnostics on a host that polls by itself
+
+poll_now() is declared for every build (OKAPIA_DIAG_JIT_XLATE's report
+and its start time read it) and defined only without JIT_PPC_OWN_POLL.
+Okapia's desktop host and its Pi kernel both define JIT_PPC_OWN_POLL,
+so a build with PPC_DIAGNOSTICS=1 failed to link on either: "undefined
+(anonymous namespace)::poll_now()". It is now defined whenever it is
+read: without JIT_PPC_OWN_POLL, as before, or with PPC_DIAGNOSTICS.
+A build without diagnostics is unchanged.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -4069,8 +4069,12 @@
+ uint64 poll_period;
+ #if PPC_CHECK_TICKS
+ uint64 poll_next;
++#endif
+ #endif
+ 
++// The seam's clock, and OKAPIA_DIAG_JIT_XLATE's: the diagnostics read it on
++// a host that polls by itself too
++#if !defined(JIT_PPC_OWN_POLL) || PPC_DIAGNOSTICS
+ uint64 poll_now(void)
+ {
+ #ifdef __APPLE__

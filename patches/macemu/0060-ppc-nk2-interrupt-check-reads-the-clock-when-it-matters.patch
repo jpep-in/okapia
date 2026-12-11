@@ -1,0 +1,110 @@
+ppc: NanoKernel 2's interrupt check reads the clock only when it can matter
+
+nk2_check_decrementer runs whenever rfi or mtmsr leaves EE on, a million
+times a second in Mac OS 9.2.2's system code, and read the host clock
+three times through GuestClockUsec (the sound DMA's poll, the VBL, the
+decrementer). Sampled on the M4 over a whole OkapiaBench run with the
+PowerPC translator, it was a tenth of the emulation thread, mach_absolute_time
+alone 8.5 %; the rfi and mtmsr themselves 0.3 %.
+
+On aarch64 a gate now reads the generic counter, a register, and returns
+unless a full look is due: once every 20 us of guest time (the period
+divided by fast start's speed), or at the decrementer's deadline when that
+is sooner, its timebase ticks converted to counter ticks and rounded down.
+A write to DEC and the route's reset make the next call a full look. The
+interrupt line, a flag, is still looked at on every call, so an asserted
+interrupt is taken as soon as EE is on, as before.
+
+The deadline matters: a first version that only waited 20 us let Time
+Manager's short waits stretch; the boot reached the Finder at Ticks 539
+instead of 372, and each run took 95 to 125 s instead of 90 while the
+tests themselves did not move.
+
+On the M4, OkapiaBench on 9.2.2, best of five against 0059, alternated:
+67.9 to 66.6 s of tests (x1.020), checksums identical, each run 90 s to
+85-87 s; tb_traps x1.56, tb_memory x1.33, qd_rects x1.12 to x1.23 over the
+depths, tb_packbits x1.13. Sampled again, the check is 2.4 % of the thread,
+the translated code 89 %.
+
+diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs.cpp
+index 82ba4ed7..a484891a 100644
+--- a/SheepShaver/jit-test/nk2_stubs.cpp
++++ b/SheepShaver/jit-test/nk2_stubs.cpp
+@@ -47,6 +47,7 @@ static void unreachable(const char *name)
+ }
+ 
+ void GuestClockIdle(void) { unreachable("GuestClockIdle"); }
++unsigned GuestClockSpeed(void) { unreachable("GuestClockSpeed"); return 1; }
+ void DiagTrapAt(uint32, const uint32 *) { unreachable("DiagTrapAt"); }
+ void DiagChains(const char *) { unreachable("DiagChains"); }
+ void VideoVBLHostOnly(void) { unreachable("VideoVBLHostOnly"); }
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+index f37d1d78..8f5cedaa 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -64,6 +64,7 @@ uint64 nk2_timebase_now();
+ static uint32 nk2_dec_value;	// DEC as last written, at timebase nk2_dec_tb
+ static uint64 nk2_dec_tb;
+ static bool nk2_dec_armed;
++static uint64 nk2_check_next;	// generic counter: nk2_check_decrementer's next full look (0: the next call)
+ // Filled by the ROM patches (rom_patches.cpp): ScreenConsole_putchar's first
+ // instruction and its address, the PTE PagingL2PWithoutBATs returns
+ uint32 nk2_putchar_insn, nk2_pte;
+@@ -81,6 +82,7 @@ void nk2_route_reset(void)
+ 	nk2_dec_tb = 0;
+ 	nk2_dec_armed = false;
+ 	nk2_console_line_len = 0;
++	nk2_check_next = 0;
+ }
+ #if PPC_DIAGNOSTICS
+ // The last blocks run (ppc-cpu.cpp), for the watchdog's report and execute_illegal's
+@@ -1495,6 +1497,7 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
+ 		nk2_dec_value = s;
+ 		nk2_dec_tb = nk2_timebase_now();
+ 		nk2_dec_armed = true;
++		nk2_check_next = 0;			// a new deadline: looked at by the next check
+ 		increment_pc(4);
+ 		return;
+ 	}
+@@ -1542,6 +1545,41 @@ uint64 nk2_timebase_now() { return get_tb_ticks(); }
+ // NanoKernel 2, at each tick check: the external interrupt, then the decrementer's
+ void powerpc_cpu::nk2_check_decrementer()
+ {
++#if defined(__aarch64__)
++	// rfi and mtmsr call this whenever EE is on, a million times a second in
++	// 9.2.2's system code, and the clock below is read three times through
++	// GuestClockUsec: a tenth of the run. A full look happens once every
++	// 20 us of guest time (the sound DMA's 500 us and the VBL do not mind)
++	// or at the decrementer's deadline if that is sooner: Time Manager's
++	// short waits must not stretch, a first version that ignored it
++	// slowed the boot by seconds. The gate reads the generic counter, a
++	// register; the interrupt line, a flag, is looked at every call.
++	{
++		static uint64 freq, period;
++		uint64 raw;
++		__asm__ volatile ("mrs %0, cntvct_el0" : "=r" (raw));
++		if (raw < nk2_check_next) {
++			extern bool heathrow_line(void);
++			if (!heathrow_line() || !(nk2_msr & 0x8000))
++				return;
++		} else {
++			if (freq == 0) {
++				__asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (freq));
++				period = freq / 50000;			// 20 us
++			}
++			extern unsigned GuestClockSpeed(void);
++			const unsigned speed = GuestClockSpeed() ? GuestClockSpeed() : 1;
++			uint64 next = raw + period / speed;
++			if (nk2_dec_armed) {				// timebase ticks left, as host counter ticks, rounded down
++				const int32 left = (int32)(nk2_dec_value - (uint32)(nk2_timebase_now() - nk2_dec_tb));
++				const uint64 when = left <= 0 ? raw : raw + (uint64)left * freq / TimebaseSpeed / speed;
++				if (when < next)
++					next = when;
++			}
++			nk2_check_next = next;
++		}
++	}
++#endif
+ 	// The sound DMA plays as time passes, not in VBL-sized bursts
+ 	extern void burgundy_poll(void);
+ 	burgundy_poll();

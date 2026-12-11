@@ -234,6 +234,12 @@ The same build reads, each once at start:
 | `OKAPIA_DIAG_TRAMP_STOP` | Dump the Trampoline's products (to the stage's `.part`) at its hand-off and stop there |
 | `OKAPIA_DIAG_JIT_XLATE`, `OKAPIA_DIAG_JIT_PCHIST`, `OKAPIA_DIAG_JIT_COLDHIST` | The PowerPC translator: its translations; the hottest guest and 68k PCs every five seconds; cold accesses by megabyte (patch 0053) |
 
+The translator's own diagnostics also build into a kernel, where they read the memory layout the board has, which the
+desktop's differs from: `OKAPIA_PPC_DIAGNOSTICS=1` with `OKAPIA_JIT_PPC=1`, the variables handed over by
+`OKAPIA_JIT_PPC_ENV` (`"OKAPIA_DIAG_JIT_COLDHIST=1 PPC_JIT_STATS=3000000"`), `okapia-clean` first. Counts, not
+times, so QEMU gives the board's. `diag_clock_circle.h` and `jit_ppc_circle.cpp` supply the `clock_gettime` they stamp
+lines with; `OKAPIA_DIAG_TRAPS` and `OKAPIA_DIAG_JIT_CHAINS` stay the desktop's (a warning, once).
+
 **The Trampoline stage's state check**, in every build, on both hosts. The stage runs in the engine's own process before
 `InitAll` and puts back what it touched (patch 0050); a start after it must meet the state a start from the cache meets.
 `nk2statehash true` in the preferences logs `NK2 state hash at the first instruction: <hash> (parts …)` (serial and

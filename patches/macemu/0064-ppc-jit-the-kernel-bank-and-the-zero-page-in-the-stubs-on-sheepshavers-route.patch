@@ -1,0 +1,71 @@
+ppc-jit: the kernel bank and the zero page in the stubs on SheepShaver's route
+
+vm.hpp serves [0x68fb0000, 0x69400000) from gKernelBank on every route,
+and on SheepShaver's that bank holds Kernel Data (0x68ffe000) and the
+ROM's 68k emulator's own state (LA_EmulatorData, 0x68fff000), which
+the emulator reads at every 68k instruction it runs. The translator
+gave the bank a window in a load's or store's stub on the NanoKernel 2
+route only (0053); on SheepShaver's, each of those reads went through
+mem_cold_thunk, mem_cold_offset and vm_do_get_real_address's cascade.
+So did the zero page [0, 0x3000), the low-memory globals, which that
+route keeps below its block in gZeroPage.
+
+Counted with OKAPIA_DIAG_JIT_COLDHIST on a Pi kernel under QEMU, Mac
+OS 8.6 booting and running OkapiaBench's qd_scroll six times: 565
+million cold accesses, 90 % in 0x68fff000 and 10 % in 0x68ffe000;
+with the bank's window, 101 million, all in the zero page. Mac OS
+9.2.2 on the NanoKernel 2 route, the same test: 71 thousand. On a Pi 4
+the cold path was 7.4 % of the core in that 8.6 run.
+
+Both windows now go into the stubs on SheepShaver's route. There x16
+holds EA - guest_low(), the four-word check's offset, not EA: each
+window's low end and delta are moved by guest_low(). Nothing else of
+the stub changes; the NanoKernel 2 route is unchanged.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -48,6 +48,7 @@
+ 
+ void (*ppc_jit_arm64_irq_hook)(void);
+ extern uint8 gKernelBank[];		// main_okapia.cpp: NanoKernel 2's kernel bank (vm.hpp)
++extern uint8 gZeroPage[];		// main_okapia.cpp: [0, 0x3000) below SheepShaver's block (vm.hpp)
+ 
+ #include <cstddef>
+ #include <cstdio>
+@@ -795,6 +796,35 @@
+ 				guest_size(), win2_ok ? xwin[0].low : gGuestLow,
+ 				win2_ok ? xwin[0].low + (xwin[0].units << xwin[0].shift) : gGuestLow + gGuestSize,
+ 				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
++		}
++	}
++	if (!nk2_version && mem_fast_ok) {
++		// SheepShaver's route: the same bank, which vm.hpp serves from gKernelBank on
++		// every route, holds Kernel Data (0x68ffe000) and the ROM's 68k emulator's
++		// own state (LA_EmulatorData, 0x68fff000), which that emulator reads at every
++		// 68k instruction: Mac OS 8.6 under OkapiaBench's qd_scroll sent 565 million
++		// accesses there through mem_cold_offset. Here x16 holds EA - guest_low() (the
++		// four-word check's), so the window's low end and delta are moved by it
++		xwin_t &w = xwin[n_xwin++];
++		w.low = 0x68fb0000u - guest_low();
++		w.shift = 16;					// 64 KB units: 0x45 of them
++		w.units = 0x450000 >> 16;
++		w.delta = (uint64)((uintptr)gKernelBank - 0x68fb0000u - guest_base() + guest_low());
++		// Then the zero page, the low-memory globals below the block, which vm.hpp
++		// serves from gZeroPage: the 100 million that were left once the bank had its
++		// window. mem_fast_ok has the block start at 0x3000 or above, so that x16, a
++		// 32-bit EA - guest_low(), wrapped for these and holds 2^32 too many: the delta
++		// takes it back, the access being x16 + delta in 64 bits
++		xwin_t &z = xwin[n_xwin++];
++		z.low = 0u - guest_low();
++		z.shift = 12;					// 4 KB units: 3 of them
++		z.units = 0x3000 >> 12;
++		z.delta = (uint64)((uintptr)gZeroPage - guest_base() + guest_low()) - (1ull << 32);
++		static bool told;
++		if (!told) {
++			told = true;
++			fprintf(stderr, "ppc-jit: SheepShaver's route: direct window [%08x, %08x); kernel bank [68fb0000, 69400000) and zero page [0, 3000) in the stubs\n",
++				guest_low(), guest_low() + guest_size());
+ 		}
+ 	}
+ #endif

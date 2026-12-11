@@ -156,6 +156,14 @@ else ifeq ($(ENGINE),sheepshaver)
     ifneq ($(OKAPIA_JIT_PPC_ENV),)
       ENGINE_DEFINES += -DJIT_PPC_ENV='"$(OKAPIA_JIT_PPC_ENV)"'
     endif
+    # OKAPIA_PPC_DIAGNOSTICS=1: kpx's diagnostics compiled in (diagnostics.h),
+    # read from OKAPIA_DIAG_* variables handed over by OKAPIA_JIT_PPC_ENV, as the
+    # desktop's OKAPIA_DIAGNOSTICS=1 reads them from its environment: the cold
+    # accesses by megabyte (OKAPIA_DIAG_JIT_COLDHIST=1 PPC_JIT_STATS=n), on stderr
+    # (diag_clock_circle.h: the clock_gettime they stamp lines with).
+    ifeq ($(OKAPIA_PPC_DIAGNOSTICS),1)
+      ENGINE_DEFINES += -DPPC_DIAGNOSTICS=1 -include $(OKAPIA)/diag_clock_circle.h
+    endif
     # The translator run once before the Macintosh, PASS or FAIL in the log:
     # fresh emission, a marked block, re-emission in place (jit_ppc_circle.cpp).
     # In the trace build, or alone with OKAPIA_JIT_PPC_SELFTEST=1.

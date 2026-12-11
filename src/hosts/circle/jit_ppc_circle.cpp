@@ -210,4 +210,38 @@ void JitPpcSelfTest (void)
 
 #endif
 
+#if PPC_DIAGNOSTICS
+// kpx's diagnostics stamp their lines with it (diag_clock_circle.h)
+extern "C" int clock_gettime (clockid_t, struct timespec *pTime)
+{
+    const u64 nMicros = CTimer::GetClockTicks64 ();
+    pTime->tv_sec = (time_t) (nMicros / 1000000);
+    pTime->tv_nsec = (long) (nMicros % 1000000) * 1000;
+    return 0;
+}
+
+// The desktop's (cpu_ticks_okapia.cpp, OKAPIA_HOSTED): a trap's registers and
+// the translator's chains, through signals and files a board has not. kpx
+// calls them only under OKAPIA_DIAG_TRAPS or OKAPIA_DIAG_JIT_CHAINS.
+void DiagTrapAt (uint32, const uint32 *)
+{
+    static bool s_bSaid;
+    if (!s_bSaid)
+    {
+        s_bSaid = true;
+        CLogger::Get ()->Write ("okapia-ppc", LogWarning, "DiagTrapAt: the desktop's diagnostic, not on the board");
+    }
+}
+
+void DiagChains (const char *)
+{
+    static bool s_bSaid;
+    if (!s_bSaid)
+    {
+        s_bSaid = true;
+        CLogger::Get ()->Write ("okapia-ppc", LogWarning, "DiagChains: the desktop's diagnostic, not on the board");
+    }
+}
+#endif
+
 #endif
