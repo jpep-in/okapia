@@ -162,6 +162,7 @@ CSoundBaseDevice *BoardSoundClaim (const char *pWhere, unsigned nQueueMsecs)
 #include "sysdeps.h"
 #include "prefs.h"
 #include "rom_chime.h"
+#include "profile_circle.h"
 
 static const unsigned SOUND_QUEUE_MSECS = 100;     // audio_okapia.cpp's, which claims too
 static const u32      CHIME_MAX_FRAMES  = 262144;  // six seconds at 44.1 kHz
@@ -446,6 +447,10 @@ void BoardPowerOff (void)
     // the card is still ours.
     ClockSessionEnd ();
 
+    // OKAPIA_PROFILE only: what the Macintosh cost, before the halt. Here and
+    // not in okapia_boot.cpp, since the PowerPC engine halts by itself
+    ProfileDump ("halt");
+
     if (s_pBoardSound != 0)
     {
         s_pBoardSound->Cancel ();
@@ -476,4 +481,6 @@ void BoardPowerOff (void)
                             "Stopped: the power can be switched off (display %s)",
                             bBlanked ? "blanked" : "cleared to black");
     BoardLogFlush ();
+
+    BoardRigConsole ();     // on a bench rig only: the results and the next boot, over the cable
 }

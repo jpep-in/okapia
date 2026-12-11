@@ -42,6 +42,9 @@ extern void DiskExit (void);
 #include "thunks.h"
 #include "xlowmem.h"
 #include "mac_layout.h"
+#if OKAPIA_PROFILE
+#include "profile_circle.h"
+#endif
 
 #define FROM "okapia-ppc"
 
@@ -526,6 +529,9 @@ void QuitEmulator (void)
         CLogger::Get ()->Write (FROM, LogNotice,
                                 "Restarted from Mac OS: disk closed, resetting the board");
         BoardLogFlush ();
+#if OKAPIA_PROFILE
+        ProfileDump ("restart");        // this engine resets the board itself, not okapia_boot.cpp
+#endif
 #ifdef OKAPIA_HOSTED
         if (!g_bMacRestartAnswered)
         {

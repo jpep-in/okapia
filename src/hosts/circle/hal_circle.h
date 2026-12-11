@@ -284,4 +284,11 @@ void BoardChimeStop (void);
  */
 void BoardPowerOff (void);
 
+/*
+ *  The bench rig's serial console (rig_circle.cpp): with okapiarig=1 in
+ *  cmdline.txt, BoardPowerOff() ends in it, and it answers ls, cat and reboot
+ *  on the UART until told to reboot. Without the option it returns at once.
+ */
+void BoardRigConsole (void);
+
 #endif

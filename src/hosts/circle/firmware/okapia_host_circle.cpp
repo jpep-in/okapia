@@ -25,6 +25,7 @@
 #include "board_net_okapia.h"
 #include "clock_okapia.h"
 #include "net_bench_circle.h"
+#include "profile_circle.h"
 #include "wlan_circle.h"
 
 #include <stdarg.h>
@@ -175,6 +176,9 @@ void HostMenuPrelude (void)
     // Before the window, once per power-on, and only when `netbench` asks:
     // the network measured with nothing else running.
     NetBenchRun ();
+    // Only in a kernel built with OKAPIA_PROFILE: the sampler, before the
+    // first Macintosh and its translator's first start
+    ProfileStart ();
 }
 
 /*

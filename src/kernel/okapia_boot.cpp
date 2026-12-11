@@ -11,6 +11,7 @@
 #include "okapia_boot.h"
 #include "hal_circle.h"
 #include "clock_okapia.h"
+#include "profile_circle.h"
 
 #define FROM "okapia-boot"
 
@@ -29,16 +30,19 @@ int main (void)
         switch (Exit)
         {
         case OkapiaSwitchToPowerPC:
+            ProfileDump ("switch");     // OKAPIA_PROFILE only: what the Macintosh that stopped cost
             CLogger::Get ()->Write (FROM, LogNotice, "Switching to the PowerPC Macintosh");
             Exit = OkapiaRunPowerPC (1);
             continue;
 
         case OkapiaSwitchTo68k:
+            ProfileDump ("switch");
             CLogger::Get ()->Write (FROM, LogNotice, "Switching to the 68k Macintosh");
             Exit = OkapiaRun68k (1);
             continue;
 
         case OkapiaReboot:
+            ProfileDump ("restart");
             ClockSessionEnd ();
             BoardLogFlush ();
             return EXIT_REBOOT;

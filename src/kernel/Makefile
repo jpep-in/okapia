@@ -305,6 +305,7 @@ SHARED_SRCS = $(OKAPIA)/hal_circle.cpp $(OKAPIA)/board_sound_circle.cpp \
               $(COMMON)/net_config_okapia.cpp \
               $(OKAPIA)/clock_circle.cpp $(OKAPIA)/net_clock.cpp \
               $(OKAPIA)/net_bench_circle.cpp $(OKAPIA)/execmem_circle.cpp \
+              $(OKAPIA)/profile_circle.cpp $(OKAPIA)/rig_circle.cpp \
               $(OKAPIA)/mac_ram_circle.cpp $(COMMON)/rom_chime.cpp \
               okapia_boot.cpp $(FIRMWARE_SRCS)
 SHARED_OBJ  = obj-shared
@@ -422,8 +423,12 @@ OKAPIA_BUILD_TIME := $(shell date +%s)
 # line left on a card costs a normal kernel nothing. Like OKAPIA_TRACE, toggling
 # it needs okapia-clean.
 OKAPIA_NETBENCH ?= 0
+# The sampling profiler (src/hosts/circle/profile_circle.cpp), the same kind of
+# tool: OKAPIA_PROFILE=<samples per second>, 997 for instance, a Pi 4 only.
+# okapia-clean to toggle it.
+OKAPIA_PROFILE ?= 0
 EMU_DEFINES = $(ENGINE_DEFINES) -D_GNU_SOURCE -DOKAPIA_BUILD_TIME=$(OKAPIA_BUILD_TIME) \
-              -DOKAPIA_NETBENCH=$(OKAPIA_NETBENCH)
+              -DOKAPIA_NETBENCH=$(OKAPIA_NETBENCH) -DOKAPIA_PROFILE=$(OKAPIA_PROFILE)
 # The engine's own config.h comes first, which is the whole reason it lives in
 # a directory of its own.
 # CPUGEN ahead of GEN: both hold a cputbl.h when the JIT core is built.
@@ -458,6 +463,11 @@ LIBS := $(CIRCLEHOME)/lib/sound/libsound.a \
 # wpa_supplicant_add_iface: the supplicant's interface is kept static in
 # Circle's main_okapia.c, so wlan_hostap.c takes the pointer as it is made.
 FINAL_WRAPS = --wrap=f_open --wrap=f_gets --wrap=f_close --wrap=wpa_supplicant_add_iface
+# fopen, with the profiler only: the PowerPC translator's perf map is opened by
+# name, and profile_circle.cpp answers that name with a stream in memory.
+ifneq ($(OKAPIA_PROFILE),0)
+FINAL_WRAPS += --wrap=fopen
+endif
 
 # Two upstream hooks that are part of the product, not diagnostics, so they are
 # always on. Mangled names: extfs_write(int, void*, size_t) for the shared

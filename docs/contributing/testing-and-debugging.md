@@ -251,6 +251,64 @@ those parts whole and stops at that instruction, for `cmp -l`. The test: start a
 hash, same dump. Stop at the hash: a run that reaches the Finder writes the PRAM back, and the next start meets
 another.
 
+### Profiling on the Pi
+
+A Pi has no `sample` and no perf, so a kernel built with `OKAPIA_PROFILE=<samples per second>` profiles itself
+(`src/hosts/circle/profile_circle.cpp`, Pi 4 only, `okapia-clean` to toggle):
+
+```
+$MAKE -C src/kernel okapia-clean && $MAKE -C src/kernel OKAPIA_JIT_ARM64=1 OKAPIA_JIT_PPC=1 OKAPIA_PROFILE=997
+. scripts/env.sh && scripts/pi-profile.py serial.log src/kernel/kernel8.elf [--blocks] [--top N]
+```
+
+- **What is sampled**: core 0's program counter, by the core's virtual timer delivered as the FIQ. An FIQ interrupts
+  the IRQ handlers too, so the time in the timer, USB, sound and display interrupts is charged where it is spent;
+  `masked=` says how many samples fell with IRQs masked. Needs Circle's ARM stub (`armstub=armstub8-rpi4.bin`,
+  which `make-pi-sd.sh` stages): without it the profiler says so and does not start.
+- **The report**: each time a Macintosh stops (Shut Down, Restart, an engine switch), the counts go out on the serial
+  port between `OKAPIA-PROFILE BEGIN` and `OKAPIA-PROFILE END`, then start again from zero. About half a minute at
+  115200 baud for a whole OkapiaBench run.
+- **Translated code**: the PowerPC translator's perf map (`PPC_JIT_PERFMAP`, patch 0061) is kept in memory (16 MB;
+  `fopen` is wrapped on the final link for that one name, `fopencookie` takes the lines), each distinct line once
+  with the number of times the translator wrote it. Only the blocks a sample fell in are sent, and every block
+  translated 64 times or more. The script names kernel addresses from the ELF, which must be the one that ran,
+  gathers translated blocks by guest routine, and lists the blocks translated again and again.
+- **Callers**: a sample in `memcmp`, `memcpy`, `memmove` or `memset` also records the interrupted x30, read from
+  Circle's FIQ frame (`[sp, #248]` at the handler's entry): the script says who asked for the comparison or the copy.
+- **Cost**: 4 MB of table, the 16 MB map and its 16 MB index, an FIQ of a few hundred cycles per sample. The perf
+  map is not free: the translator looks for a traceback table up to 64 KB after each block it names, which shows in
+  `compile_block` and `vm_do_get_real_address`. **A profiled run's scores are not a reference**: OkapiaBench's
+  `cpu_codegen`, which has a block translated 300 000 times, takes 76 s instead of 0.9 s (about 250 µs a naming),
+  and the whole run is about 1.5 % slower. Compare scores between unprofiled kernels only.
+- **First profile** (2026-12-10, Pi 4 at 1500 MHz, 9.2.2, 1280×800, both translators, a whole OkapiaBench run,
+  808 s): translated PowerPC 60 %, spread over Mac OS's own code with no block above 1 %; `memcmp` 9.7 %, all of it
+  the compositor's tile comparison; `memcpy` 8.5 % (`NQD_bitblt` 5 %, `OutputPut` 2.5 %, the compositor 1 %);
+  `compile_block` 5.5 % and `vm_do_get_real_address` 5.8 % (9 flushes of the 16 MB code memory); the display path
+  as a whole about 15 % of core 0. Those last two are mostly the profiler's own: 90 % of the
+  `vm_do_get_real_address` samples are in the translator's copy, on its RAM path, called from `compile_block`
+  where `tb_name` reads up to 16 000 words per block it names; the translator's cold memory path
+  (`mem_cold_offset`) has none. Read them, and the translator's cost, from a run without the perf map. OkapiaBench's `cpu_codegen` translates one
+  four-instruction block 300 000 times by design (it writes code and runs it); it shows on the desktop too, and
+  under the profiler it is mostly the perf map's naming.
+
+### A bench rig for a Pi
+
+A Pi 4 can run benchmarks with nobody at it: its kernel comes over the network, its card stays in, and a host on its
+UART reads the results and starts the next run.
+
+- **Kernel by TFTP.** The Pi's EEPROM boots from the network (`BOOT_ORDER` with 2, a static `CLIENT_IP`/`TFTP_IP`).
+  The host serves the boot files `make-pi-sd.sh` stages and the kernel under test; the last `kernel=` line of
+  `config.txt`, the `[all]` section's, picks it. The card holds the Mac volumes, `Okapia_Prefs` and the results.
+- **The console after the stop.** With `okapiarig=1` in the served `cmdline.txt`, `BoardPowerOff()` ends in a console
+  on the UART (`src/hosts/circle/rig_circle.cpp`): `ls <folder>`, `cat <file>` (in hex, with the bytes' 32-bit sum),
+  and `reboot`, paths from the card's root, `rig-ready` after each answer. Only after a clean stop, when both engines
+  have closed their disks; on a card without the option the stop is unchanged.
+- **The loop** (`scripts/pi-rig.sh` on the host): pick the kernel, `reboot`, wait for the next `rig-ready`, fetch
+  the new `shared/OkapiaBench …` files. A volume's bench application still changes by hand (the card in a reader),
+  and a board that hangs before the stop needs its power cycled.
+- **The Pi has no clock**: every boot starts at the same time of day, so OkapiaBench's files from several runs share a
+  minute and differ by their " b", " c" suffix. Tell runs apart by the order they were fetched in, not by name.
+
 ### GDB and hardware debugging
 
 `run-qemu.sh [kernel] -s -S` waits for GDB on `:1234`: breakpoints, stepping, memory inspection. On hardware: UART
