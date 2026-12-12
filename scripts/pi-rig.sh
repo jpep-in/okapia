@@ -11,6 +11,9 @@
 #   rig.sh ls <folder>            list a card folder
 #   rig.sh fetch <file> <dest>    copy a card file here, checked against the Pi's sum
 #   rig.sh results <dest dir>     fetch every shared/OkapiaBench file not already in <dest dir>
+#   rig.sh prefs <file>           the card's Okapia_Prefs becomes a copy of <file> (Okapia_Prefs.922, ...)
+#   rig.sh tests <list>           OkapiaBench's next runs make only these tests (cpu_interp,qd_rects@8,emb_,
+#                                 none), until "tests all"
 #   rig.sh reboot                 restart the Pi (it boots whatever the TFTP serves)
 P=${OKAPIA_RIG:-$HOME/okapia-bench/pi}
 L=$(readlink $P/serial-latest.log)
@@ -46,6 +49,12 @@ fetch)  from=$(stat -f %z "$L"); line "cat $2"; a=$(answer $from) || exit 1
 results)
         mkdir -p "$2"; "$0" ls shared | sed -n 's/^[0-9]* \(OkapiaBench .*\)/\1/p' | while IFS= read -r f; do
           [ -f "$2/$f" ] || "$0" fetch "shared/$f" "$2/$f"; done ;;
+prefs)  from=$(stat -f %z "$L"); line "prefs $2"; a=$(answer $from) || exit 1
+        echo "$a" | grep -a '^rig-error' >&2 && exit 1
+        echo "$a" | grep -a '^rig-prefs' ;;
+tests)  from=$(stat -f %z "$L"); line "tests $2"; a=$(answer $from) || exit 1
+        echo "$a" | grep -a '^rig-error' >&2 && exit 1
+        echo "$a" | grep -a '^rig-tests' ;;
 reboot) line reboot; echo "reboot sent; TFTP: $(grep '^kernel=' "$C" | tail -1)" ;;
 *)      sed -n '/^# rig.sh:/,/^#   rig.sh reboot/p' "$0"; exit 1 ;;
 esac

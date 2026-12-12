@@ -317,7 +317,11 @@ UART reads the results and starts the next run.
   `config.txt`, the `[all]` section's, picks it. The card holds the Mac volumes, `Okapia_Prefs` and the results.
 - **The console after the stop.** With `okapiarig=1` in the served `cmdline.txt`, `BoardPowerOff()` ends in a console
   on the UART (`src/hosts/circle/rig_circle.cpp`): `ls <folder>`, `cat <file>` (in hex, with the bytes' 32-bit sum),
-  and `reboot`, paths from the card's root, `rig-ready` after each answer. Only after a clean stop, when both engines
+  `prefs <file>` (the card's `Okapia_Prefs` becomes a copy of one of its `Okapia_Prefs.*`, so the next boot starts
+  another System), `tests <list>` (`shared/OkapiaBench Tests` holds the list, the tests OkapiaBench's next runs
+  make, [Benchmarks](benchmarks.md#okapiabench); `tests all` removes it) and `reboot`, paths from the card's root.
+  `prefs` and `tests` are the console's only writes, made as `SavePrefs()` makes them: a synced `.new`, then a
+  rename; `rig-ready` after each answer. Only after a clean stop, when both engines
   have closed their disks; on a card without the option the stop is unchanged.
 - **The loop** (`scripts/pi-rig.sh` on the host): pick the kernel, `reboot`, wait for the next `rig-ready`, fetch
   the new `shared/OkapiaBench …` files. A volume's bench application still changes by hand (the card in a reader),
