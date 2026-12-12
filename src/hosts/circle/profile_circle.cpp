@@ -20,6 +20,7 @@
 #include <circle/bcm2711int.h>
 
 #include "hal_circle.h"
+#include <fatfs/ff.h>
 
 #define FROM "okapia-profile"
 
@@ -34,6 +35,10 @@ void ProfileStart (void)
 }
 
 void ProfileDump (const char *)
+{
+}
+
+void ProfileMark (const void *, size_t)
 {
 }
 
@@ -157,6 +162,222 @@ static inline u64 ControlRead (void)
 }
 
 /*
+ *  Core 0's performance counters: what the samples cannot say
+ *
+ *  A sample says where the time went, not why: a translated block twice as
+ *  slow as on the M4 may wait on memory, refetch its code or mispredict its
+ *  branches, and only the core's own counters tell those apart. The Cortex-A72
+ *  has six event counters, 32 bits wide (PMUv3 of ARMv8.0), and a 64-bit cycle
+ *  counter. A 32-bit counter of retired instructions wraps in about three
+ *  seconds, so the FIQ adds each counter's change since the last sample to a
+ *  64-bit total (a millisecond apart, a counter cannot wrap twice). Circle
+ *  leaves MDCR_EL2 as the core reset it, which does not trap EL1's accesses
+ *  (TPM, TPMCR clear on the Cortex-A72). Counted at EL0 and EL1, the FIQ's own
+ *  few hundred cycles included.
+ */
+static const unsigned PMU_EVENTS = 6;
+static const u32 s_PmuEvent[PMU_EVENTS] =
+{
+    0x08,       // INST_RETIRED
+    0x10,       // BR_MIS_PRED: mispredicted or not predicted branches
+    0x12,       // BR_PRED: predictable branches, speculatively executed
+    0x01,       // L1I_CACHE_REFILL
+    0x03,       // L1D_CACHE_REFILL
+    0x17,       // L2D_CACHE_REFILL
+};
+static const char *const s_PmuName[PMU_EVENTS] = { "inst", "brmiss", "br", "l1irefill", "l1drefill", "l2refill" };
+
+static unsigned     s_nPmuEvents;       // counters this core has, at most PMU_EVENTS
+static u32          s_PmuLast[PMU_EVENTS];
+static u64          s_PmuTotal[PMU_EVENTS];
+static u64          s_nPmuCyclesLast;
+static u64          s_nPmuCycles;
+
+/*
+ *  The card: what a test waits for when it waits for the SD
+ *
+ *  FatFs reaches the card through disk_read and disk_write (Circle's
+ *  addon/fatfs/diskio.cpp), wrapped on the final link with the profiler only.
+ *  Calls, sectors and the time spent inside, per report: the share of a test
+ *  that is the card's, and whether it reads or writes.
+ */
+struct TDiskCount
+{
+    u64 nCalls, nSectors, nTicks;
+};
+static TDiskCount s_DiskRead, s_DiskWrite;
+
+extern "C" int __real_disk_read (unsigned char nDrive, unsigned char *pBuffer, unsigned long nSector, unsigned nCount);
+extern "C" int __real_disk_write (unsigned char nDrive, const unsigned char *pBuffer, unsigned long nSector, unsigned nCount);
+
+/*
+ *  Which file, and how much of it is the seek
+ *
+ *  f_read, f_write and f_lseek, wrapped on the final link too: per file, told
+ *  apart by its size (a disk image, the shared folder's files), calls, bytes
+ *  and time; and what f_lseek itself read from the card, which is the FAT
+ *  chain FatFs follows without fast seek (docs/notes/research/bottlenecks.md).
+ */
+struct TFileCount
+{
+    u64 nSize;                  // the file's size when last seen: its name here
+    u64 nReads, nReadBytes, nReadTicks;
+    u64 nWrites, nWriteBytes, nWriteTicks;
+    u64 nSeeks, nSeekTicks, nSeekSectors;
+};
+static const unsigned FILE_SLOTS = 6;
+static TFileCount s_Files[FILE_SLOTS + 1];         // the last one: every other file
+static bool s_bInSeek;
+static bool s_bInFile;                 // inside f_read, f_write or f_lseek
+static u64 s_nOtherCalls, s_nOtherSectors;     // card reads outside them: directories, FAT lookups, mounts
+
+static TFileCount *FileCount (FIL *pFile)
+{
+    const u64 nSize = pFile->obj.objsize;
+    for (unsigned i = 0; i < FILE_SLOTS; i++)
+    {
+        if (s_Files[i].nSize == nSize || (s_Files[i].nSize == 0 && s_Files[i].nReads + s_Files[i].nWrites + s_Files[i].nSeeks == 0))
+        {
+            s_Files[i].nSize = nSize;
+            return &s_Files[i];
+        }
+    }
+    return &s_Files[FILE_SLOTS];
+}
+
+extern "C" FRESULT __real_f_read (FIL *pFile, void *pBuffer, UINT nBytes, UINT *pRead);
+extern "C" FRESULT __real_f_write (FIL *pFile, const void *pBuffer, UINT nBytes, UINT *pWritten);
+extern "C" FRESULT __real_f_lseek (FIL *pFile, FSIZE_t nOffset);
+
+extern "C" FRESULT __wrap_f_read (FIL *pFile, void *pBuffer, UINT nBytes, UINT *pRead)
+{
+    const u64 nStart = CounterRead ();
+    s_bInFile = true;
+    const FRESULT Result = __real_f_read (pFile, pBuffer, nBytes, pRead);
+    s_bInFile = false;
+    TFileCount *p = FileCount (pFile);
+    p->nReadTicks += CounterRead () - nStart;
+    p->nReads++;
+    p->nReadBytes += nBytes;
+    return Result;
+}
+
+extern "C" FRESULT __wrap_f_write (FIL *pFile, const void *pBuffer, UINT nBytes, UINT *pWritten)
+{
+    const u64 nStart = CounterRead ();
+    s_bInFile = true;
+    const FRESULT Result = __real_f_write (pFile, pBuffer, nBytes, pWritten);
+    s_bInFile = false;
+    TFileCount *p = FileCount (pFile);
+    p->nWriteTicks += CounterRead () - nStart;
+    p->nWrites++;
+    p->nWriteBytes += nBytes;
+    return Result;
+}
+
+static u64 s_nSeekSectors;
+
+extern "C" FRESULT __wrap_f_lseek (FIL *pFile, FSIZE_t nOffset)
+{
+    const u64 nStart = CounterRead ();
+    s_nSeekSectors = 0;
+    s_bInSeek = s_bInFile = true;
+    const FRESULT Result = __real_f_lseek (pFile, nOffset);
+    s_bInSeek = s_bInFile = false;
+    TFileCount *p = FileCount (pFile);
+    p->nSeekTicks += CounterRead () - nStart;
+    p->nSeeks++;
+    p->nSeekSectors += s_nSeekSectors;
+    return Result;
+}
+
+extern "C" int __wrap_disk_read (unsigned char nDrive, unsigned char *pBuffer, unsigned long nSector, unsigned nCount)
+{
+    const u64 nStart = CounterRead ();
+    const int nResult = __real_disk_read (nDrive, pBuffer, nSector, nCount);
+    s_DiskRead.nTicks += CounterRead () - nStart;
+    s_DiskRead.nCalls++;
+    s_DiskRead.nSectors += nCount;
+    if (s_bInSeek)
+    {
+        s_nSeekSectors += nCount;
+    }
+    if (!s_bInFile)
+    {
+        s_nOtherCalls++;
+        s_nOtherSectors += nCount;
+    }
+    return nResult;
+}
+
+extern "C" int __wrap_disk_write (unsigned char nDrive, const unsigned char *pBuffer, unsigned long nSector, unsigned nCount)
+{
+    const u64 nStart = CounterRead ();
+    const int nResult = __real_disk_write (nDrive, pBuffer, nSector, nCount);
+    s_DiskWrite.nTicks += CounterRead () - nStart;
+    s_DiskWrite.nCalls++;
+    s_DiskWrite.nSectors += nCount;
+    return nResult;
+}
+
+static inline u32 PmuRead (unsigned i)
+{
+    u64 n;
+    switch (i)
+    {
+    case 0: asm volatile ("mrs %0, pmevcntr0_el0" : "=r" (n)); break;
+    case 1: asm volatile ("mrs %0, pmevcntr1_el0" : "=r" (n)); break;
+    case 2: asm volatile ("mrs %0, pmevcntr2_el0" : "=r" (n)); break;
+    case 3: asm volatile ("mrs %0, pmevcntr3_el0" : "=r" (n)); break;
+    case 4: asm volatile ("mrs %0, pmevcntr4_el0" : "=r" (n)); break;
+    default: asm volatile ("mrs %0, pmevcntr5_el0" : "=r" (n)); break;
+    }
+    return (u32) n;
+}
+
+static inline u64 PmuCycles (void)
+{
+    u64 n;
+    asm volatile ("mrs %0, pmccntr_el0" : "=r" (n));
+    return n;
+}
+
+static void PmuAccumulate (void)
+{
+    for (unsigned i = 0; i < s_nPmuEvents; i++)
+    {
+        const u32 n = PmuRead (i);
+        s_PmuTotal[i] += (u32) (n - s_PmuLast[i]);
+        s_PmuLast[i] = n;
+    }
+    const u64 nCycles = PmuCycles ();
+    s_nPmuCycles += nCycles - s_nPmuCyclesLast;
+    s_nPmuCyclesLast = nCycles;
+}
+
+static void PmuStart (void)
+{
+    u64 nPMCR;
+    asm volatile ("mrs %0, pmcr_el0" : "=r" (nPMCR));
+    const unsigned nCounters = (unsigned) (nPMCR >> 11) & 0x1f;
+    s_nPmuEvents = nCounters < PMU_EVENTS ? nCounters : PMU_EVENTS;
+    for (unsigned i = 0; i < s_nPmuEvents; i++)
+    {
+        // Event, counted at EL1 and EL0, not at EL2 (filter bits clear)
+        asm volatile ("msr pmselr_el0, %0; isb; msr pmxevtyper_el0, %1" :: "r" ((u64) i), "r" ((u64) s_PmuEvent[i]));
+    }
+    asm volatile ("msr pmccfiltr_el0, xzr");
+    const u64 nEnable = (1ULL << 31) | ((1ULL << s_nPmuEvents) - 1);
+    asm volatile ("msr pmcntenset_el0, %0" :: "r" (nEnable));
+    asm volatile ("msr pmcr_el0, %0; isb" :: "r" ((u64) (1 | 2 | 4)));     // E, reset the events, reset the cycles
+    for (unsigned i = 0; i < s_nPmuEvents; i++)
+    {
+        s_PmuLast[i] = PmuRead (i);
+    }
+    s_nPmuCyclesLast = PmuCycles ();
+}
+
+/*
  *  The FIQ: at most a few hundred cycles, nothing but this file's own memory
  *
  *  ELR_EL1 and SPSR_EL1 are still the interrupted code's: Circle's FIQ stub
@@ -216,6 +437,7 @@ extern "C" void ProfileFIQBody (void *, u64 nLR)
     asm volatile ("mrs %0, spsr_el1" : "=r" (nSPSR));
 
     s_nSamples++;
+    PmuAccumulate ();
     if (nSPSR & (1 << 7))
     {
         s_nMasked++;
@@ -324,6 +546,7 @@ void ProfileStart (void)
     // first start, which is after this (patch 0061)
     setenv ("PPC_JIT_PERFMAP", PERFMAP_NAME, 1);
 
+    PmuStart ();
     CInterruptSystem::Get ()->ConnectFIQ (GIC_PPI (11), ProfileFIQEntry, 0);
     Arm ();
     CLogger::Get ()->Write (FROM, LogNotice, "Sampling core 0 at %u Hz (virtual timer as FIQ, %u slots, %u MB of perf map)",
@@ -539,6 +762,31 @@ void ProfileDump (const char *pWhy)
          s_nSamples, s_nMasked, s_nDropped, s_nLate, s_nSpurious, (unsigned) nMap,
          nMap + 600 >= PERFMAP_BYTES ? "+full" : "", s_nMapLines, s_nMapDistinct, s_nPairsDropped);
 
+    PmuAccumulate ();
+    Put ("P cycles=%lu", (unsigned long) s_nPmuCycles);
+    for (unsigned i = 0; i < s_nPmuEvents; i++)
+    {
+        Put (" %s=%lu", s_PmuName[i], (unsigned long) s_PmuTotal[i]);
+    }
+    Put (" rdcalls=%lu rdsectors=%lu rdms=%lu wrcalls=%lu wrsectors=%lu wrms=%lu\n",
+         (unsigned long) s_DiskRead.nCalls, (unsigned long) s_DiskRead.nSectors,
+         (unsigned long) (s_DiskRead.nTicks * 1000 / nFrequency),
+         (unsigned long) s_DiskWrite.nCalls, (unsigned long) s_DiskWrite.nSectors,
+         (unsigned long) (s_DiskWrite.nTicks * 1000 / nFrequency));
+    Put ("F reads outside files: calls=%lu sectors=%lu\n", (unsigned long) s_nOtherCalls, (unsigned long) s_nOtherSectors);
+    for (unsigned i = 0; i <= FILE_SLOTS; i++)
+    {
+        const TFileCount &f = s_Files[i];
+        if (f.nReads + f.nWrites + f.nSeeks != 0)
+        {
+            Put ("F size=%lu%s reads=%lu rdbytes=%lu rdms=%lu writes=%lu wrbytes=%lu wrms=%lu seeks=%lu seekms=%lu seeksectors=%lu\n",
+                 (unsigned long) f.nSize, i == FILE_SLOTS ? "+others" : "",
+                 (unsigned long) f.nReads, (unsigned long) f.nReadBytes, (unsigned long) (f.nReadTicks * 1000 / nFrequency),
+                 (unsigned long) f.nWrites, (unsigned long) f.nWriteBytes, (unsigned long) (f.nWriteTicks * 1000 / nFrequency),
+                 (unsigned long) f.nSeeks, (unsigned long) (f.nSeekTicks * 1000 / nFrequency), (unsigned long) f.nSeekSectors);
+        }
+    }
+
     unsigned nSorted = 0;
     for (unsigned i = 0; i < SLOTS; i++)
     {
@@ -589,12 +837,37 @@ void ProfileDump (const char *pWhy)
 
     memset (s_pSlots, 0, SLOTS * sizeof (TSlot));
     memset (s_pPairs, 0, PAIRS * sizeof (TPair));
+    PmuAccumulate ();                   // the report's own time goes to no one
+    memset (s_PmuTotal, 0, sizeof s_PmuTotal);
+    memset (&s_DiskRead, 0, sizeof s_DiskRead);
+    memset (&s_DiskWrite, 0, sizeof s_DiskWrite);
+    memset (s_Files, 0, sizeof s_Files);
+    s_nOtherCalls = s_nOtherSectors = 0;
+    s_nPmuCycles = 0;
     s_nPairsDropped = 0;
     s_nSamples = s_nMasked = s_nDropped = s_nLate = s_nSpurious = 0;
     if (bWasRunning)
     {
         Arm ();
     }
+}
+
+
+// The guest wrote to the shared folder: OkapiaBench writes its results file
+// after each test, so the report since the last mark is that test's. The
+// written text, its first line made one word, names the report.
+void ProfileMark (const void *pText, size_t nLength)
+{
+    static char s_Why[96];
+    const char *p = (const char *) pText;
+    size_t n = 0;
+    while (n < nLength && n < sizeof s_Why - 1 && p[n] != '\r' && p[n] != '\n')
+    {
+        s_Why[n] = p[n] > ' ' && p[n] < 0x7f ? p[n] : '_';
+        n++;
+    }
+    s_Why[n] = 0;
+    ProfileDump (n != 0 ? s_Why : "write");
 }
 
 #endif

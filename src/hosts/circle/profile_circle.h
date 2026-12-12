@@ -29,6 +29,8 @@
 #ifndef OKAPIA_PROFILE_CIRCLE_H
 #define OKAPIA_PROFILE_CIRCLE_H
 
+#include <stddef.h>
+
 #if OKAPIA_PROFILE
 
 // Once per power-on, before the window and the Macintosh: claims the tables
@@ -40,6 +42,11 @@ void ProfileStart (void);
 // then counts again from zero. pWhy goes on the marker line.
 void ProfileDump (const char *pWhy);
 
+// The guest wrote nLength bytes of pText to the shared folder: a report as
+// ProfileDump's, named after the text's first line. OkapiaBench writes its
+// results file after each test, so a run gives one report per test.
+void ProfileMark (const void *pText, size_t nLength);
+
 #else
 
 static inline void ProfileStart (void)
@@ -47,6 +54,10 @@ static inline void ProfileStart (void)
 }
 
 static inline void ProfileDump (const char *)
+{
+}
+
+static inline void ProfileMark (const void *, size_t)
 {
 }
 

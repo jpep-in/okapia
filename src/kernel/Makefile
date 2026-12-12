@@ -469,8 +469,11 @@ LIBS := $(CIRCLEHOME)/lib/sound/libsound.a \
 FINAL_WRAPS = --wrap=f_open --wrap=f_gets --wrap=f_close --wrap=wpa_supplicant_add_iface
 # fopen, with the profiler only: the PowerPC translator's perf map is opened by
 # name, and profile_circle.cpp answers that name with a stream in memory.
+# disk_read and disk_write, FatFs's way to the card, and f_read, f_write and
+# f_lseek: the profiler counts what each report spent waiting for the card, per
+# file, and how much of it was the FAT chain a seek follows.
 ifneq ($(OKAPIA_PROFILE),0)
-FINAL_WRAPS += --wrap=fopen
+FINAL_WRAPS += --wrap=fopen --wrap=disk_read --wrap=disk_write --wrap=f_read --wrap=f_write --wrap=f_lseek
 endif
 
 # Two upstream hooks that are part of the product, not diagnostics, so they are

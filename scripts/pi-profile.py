@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Name the samples of a Pi kernel built with OKAPIA_PROFILE.
 
-usage: pi-profile.py <serial log> <kernel8.elf> [--block N] [--top N] [--blocks]
+usage: pi-profile.py <serial log> <kernel8.elf> [--block N | --test NAME] [--top N] [--blocks]
+       pi-profile.py <serial log> --list
 
 The board sends a report on the serial port each time a Macintosh stops
 (src/hosts/circle/profile_circle.h):
 
   OKAPIA-PROFILE BEGIN <why> hz=... seconds=... samples=... masked=... ...
+  P cycles=... inst=... brmiss=...  core 0's performance counters over the report
   S <address> <count>       a sampled address and its samples
   M <perf map line>         a translated block a sample fell in, or "# flush"
   OKAPIA-PROFILE END
@@ -38,7 +40,7 @@ def read_reports(path):
             if 'OKAPIA-PROFILE BEGIN' in line:
                 head = line[line.index('OKAPIA-PROFILE BEGIN') + len('OKAPIA-PROFILE BEGIN'):].split()
                 current = {'why': head[0] if head else '?', 'fields': dict(
-                    kv.split('=', 1) for kv in head[1:] if '=' in kv), 'samples': [], 'map': [], 'pairs': [],
+                    kv.split('=', 1) for kv in head[1:] if '=' in kv), 'samples': [], 'map': [], 'pairs': [], 'pmu': {},
                            'complete': False}
                 reports.append(current)
             elif current is not None and line.startswith('OKAPIA-PROFILE END'):
@@ -52,6 +54,9 @@ def read_reports(path):
                 parts = line.split()
                 if len(parts) == 4:
                     current['pairs'].append((int(parts[1], 16), int(parts[2], 16), int(parts[3])))
+            elif current is not None and line.startswith('P '):
+                current['pmu'] = dict((kv.split('=', 1)[0], int(kv.split('=', 1)[1]))
+                                      for kv in line.split()[1:] if '=' in kv)
             elif current is not None and line.startswith('M '):
                 current['map'].append(line[2:])
     return reports
@@ -114,11 +119,31 @@ def routine_of(block_name):
     return re.sub(r'\+[0-9a-fx]+$', '', m.group(1)) or '?'
 
 
+def pmu_line(p):
+    """The counters as rates: instructions per cycle, then events per thousand instructions."""
+    if not p.get('cycles') or not p.get('inst'):
+        return 'no counters'
+    k = p['inst'] / 1000.0
+    out = 'IPC %.2f' % (p['inst'] / p['cycles'])
+    for name, label in (('brmiss', 'mispredicts'), ('l1irefill', 'L1I refills'), ('l1drefill', 'L1D refills'),
+                        ('l2refill', 'L2 refills')):
+        if name in p:
+            out += ', %s %.2f' % (label, p[name] / k)
+    if p.get('br'):
+        out += ' /kinst; %.1f %% of branches mispredicted' % (100.0 * p.get('brmiss', 0) / p['br'])
+    if 'rdcalls' in p:
+        out += '; card: %d reads (%d sectors, %d ms), %d writes (%d sectors, %d ms)' % (
+            p['rdcalls'], p['rdsectors'], p['rdms'], p['wrcalls'], p['wrsectors'], p['wrms'])
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('log')
-    ap.add_argument('elf')
+    ap.add_argument('elf', nargs='?')
     ap.add_argument('--block', type=int, default=0, help='which report, 1 the first (default: the last)')
+    ap.add_argument('--test', help='the last report named after this OkapiaBench test (ProfileMark)')
+    ap.add_argument('--list', action='store_true', help='one line per report: name, time, counters')
     ap.add_argument('--top', type=int, default=40)
     ap.add_argument('--blocks', action='store_true', help='list translated blocks, not only routines')
     args = ap.parse_args()
@@ -126,13 +151,27 @@ def main():
     reports = read_reports(args.log)
     if not reports:
         sys.exit('pi-profile: no OKAPIA-PROFILE report in %s' % args.log)
-    report = reports[args.block - 1] if args.block else reports[-1]
+    if args.list:
+        for i, r in enumerate(reports, 1):
+            print('%3d %-40s %8s s  %s' % (i, r['why'][:40], r['fields'].get('seconds', '?'), pmu_line(r['pmu'])))
+        return
+    if args.elf is None:
+        sys.exit('pi-profile: the kernel8.elf that ran is needed to name the samples')
+    if args.test:
+        named = [r for r in reports if r['why'] == args.test or r['why'].startswith(args.test + '_')]
+        if not named:
+            sys.exit('pi-profile: no report named after %s' % args.test)
+        report = named[-1]
+    else:
+        report = reports[args.block - 1] if args.block else reports[-1]
     f = report['fields']
     total = sum(c for _, c in report['samples'])
     print('report %d of %d (%s): %s s at %s Hz, %s samples, %s with IRQs masked, %s dropped, %s late%s'
           % (reports.index(report) + 1, len(reports), report['why'], f.get('seconds', '?'), f.get('hz', '?'),
              f.get('samples', total), f.get('masked', '?'), f.get('dropped', '?'), f.get('late', '?'),
              '' if report['complete'] else ' — INCOMPLETE, the log stops inside it'))
+    if report['pmu']:
+        print('core 0: ' + pmu_line(report['pmu']))
     if not total:
         return
 

@@ -270,6 +270,18 @@ $MAKE -C src/kernel okapia-clean && $MAKE -C src/kernel OKAPIA_JIT_ARM64=1 OKAPI
 - **The report**: each time a Macintosh stops (Shut Down, Restart, an engine switch), the counts go out on the serial
   port between `OKAPIA-PROFILE BEGIN` and `OKAPIA-PROFILE END`, then start again from zero. About half a minute at
   115200 baud for a whole OkapiaBench run.
+- **One report per OkapiaBench test**: every write the guest makes to the shared folder also sends a report
+  (`ProfileMark`, called from `extfs_sync_okapia.cpp`), named after the first line written, made one word.
+  OkapiaBench writes its results file after each test, so a run gives one report per test, `cpu_interp_2686222_161_…`
+  for instance; `pi-profile.py log --list` lists them, `--test cpu_interp` picks one. The reports go out between
+  tests and the time they take is charged to no one. Any other write to the shared folder under a profiling kernel
+  makes a report too.
+- **Core 0's counters**: each report carries a `P` line, the core's cycle counter and six events over the report
+  (instructions retired, branches mispredicted and predictable, L1I, L1D and L2 refills). The 32-bit counters are
+  added to 64-bit totals at each sample, so they never wrap. The script turns them into instructions per cycle,
+  events per thousand instructions and the share of branches mispredicted: what tells a test that waits on memory
+  from one that refetches its code or mispredicts its branches, which the samples alone cannot. Circle leaves
+  `MDCR_EL2` as the core reset it, which lets EL1 use the counters (checked on the Pi 4, 2026-12-11).
 - **Translated code**: the PowerPC translator's perf map (`PPC_JIT_PERFMAP`, patch 0061) is kept in memory (16 MB;
   `fopen` is wrapped on the final link for that one name, `fopencookie` takes the lines), each distinct line once
   with the number of times the translator wrote it. Only the blocks a sample fell in are sent, and every block
@@ -291,7 +303,9 @@ $MAKE -C src/kernel okapia-clean && $MAKE -C src/kernel OKAPIA_JIT_ARM64=1 OKAPI
   where `tb_name` reads up to 16 000 words per block it names; the translator's cold memory path
   (`mem_cold_offset`) has none. Read them, and the translator's cost, from a run without the perf map. OkapiaBench's `cpu_codegen` translates one
   four-instruction block 300 000 times by design (it writes code and runs it); it shows on the desktop too, and
-  under the profiler it is mostly the perf map's naming.
+  under the profiler it is mostly the perf map's naming. Under 8.6 the naming is 23 % of a profiled run (2026-12-11:
+  170 s of `vm_do_get_real_address` in the translator's copy, every call from `tb_name`), the same with and without
+  a change under test: compare the other lines, never the total.
 
 ### A bench rig for a Pi
 

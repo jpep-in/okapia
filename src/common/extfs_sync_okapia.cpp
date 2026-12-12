@@ -24,6 +24,9 @@
 
 #include "sysdeps.h"
 #include "okapia_circle.h"
+#if OKAPIA_PROFILE       // the board's profiler, src/kernel/Makefile; the desktop has none
+#include "profile_circle.h"
+#endif
 
 #include <unistd.h>
 
@@ -43,6 +46,9 @@ extern "C" ssize_t __wrap__Z11extfs_writeiPvm (int fd, void *buffer, size_t leng
             CLogger::Get ()->Write ("okapia-extfs", LogWarning,
                                     "fsync failed after %d bytes", (int) nWritten);
         }
+#if OKAPIA_PROFILE
+        ProfileMark (buffer, (size_t) nWritten);    // one report per OkapiaBench test
+#endif
     }
     return nWritten;
 }
