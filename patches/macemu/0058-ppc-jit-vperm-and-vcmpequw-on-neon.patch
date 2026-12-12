@@ -100,7 +100,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	case 59: {
  		const int a = (op >> 1) & 31;
  		if (a == 18 || a == 20 || a == 21 || a == 22 || a == 24 || a == 25 || (a >= 28 && a <= 31))
-@@ -1614,6 +1632,9 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
+@@ -1622,6 +1640,9 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
  	rd_mask = wr_mask = 0;
  	switch (opcd) {
  	case 14: case 15: rd_mask = A0; wr_mask = D; return true;			// addi addis
@@ -110,7 +110,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	case 7: case 8: case 12: case 13: rd_mask = A; wr_mask = D; return true;
  	case 10: case 11: rd_mask = A; return true;
  	case 24: case 25: case 26: case 27: case 28: case 29: rd_mask = D; wr_mask = A; return true;
-@@ -2824,6 +2845,10 @@ int translate_dcbz(uint32 op)
+@@ -2832,6 +2853,10 @@ int translate_dcbz(uint32 op)
  // moves with REV32 on each half is the whole copy. Outside the block, the
  // handler (a bank, a stray, a device). MSR[VEC] is not tested, as the
  // interpreter does not test it.
@@ -121,7 +121,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  int translate_vector_mem(uint32 op, bool load)
  {
  	if (!mem_fast_ok || !sw.mem)
-@@ -2851,6 +2876,58 @@ int translate_vector_mem(uint32 op, bool load)
+@@ -2859,6 +2884,58 @@ int translate_vector_mem(uint32 op, bool load)
  	return T_NEXT;
  }
  
@@ -180,7 +180,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
  // [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
  // gGuestSize with no flag set. Outside the block, a stub has the cold thunk
-@@ -3473,6 +3550,7 @@ int translate_native(uint32 op)
+@@ -3481,6 +3558,7 @@ int translate_native(uint32 op)
  	case 53: return translate_mem(op, M_STFS, true);
  	case 54: return translate_mem(op, M_STFD, false);
  	case 55: return translate_mem(op, M_STFD, true);
@@ -188,7 +188,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	case 59: case 63: return translate_fp(op);
  	case 46: return translate_multiple(op, true);			// lmw
  	case 47: return translate_multiple(op, false);			// stmw
-@@ -4390,6 +4468,7 @@ bool ppc_jit_arm64_init(void)
+@@ -4405,6 +4483,7 @@ bool ppc_jit_arm64_init(void)
  	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
  	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;

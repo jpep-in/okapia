@@ -154,7 +154,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -3618,6 +3697,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -3626,6 +3705,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  		n_stubs--;
  		cold = &no_stub;
  	}
@@ -169,7 +169,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
  	uint32 word = 0;
  	int t = -1;										// a load's GPR
-@@ -4174,6 +4261,9 @@ void emit_stubs(void)
+@@ -4182,6 +4269,9 @@ void emit_stubs(void)
  {
  	for (unsigned i = 0; i < n_stubs; i++) {
  		const stub_t &t = stubs[i];
@@ -179,7 +179,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		if (t.tbz) fix14(t.branch, code_ptr);
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
-@@ -4434,6 +4524,13 @@ const char *tb_name(uint32 pc, char *buf, size_t size)
+@@ -4442,6 +4532,13 @@ const char *tb_name(uint32 pc, char *buf, size_t size)
  
  uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  {
@@ -193,7 +193,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
  		flush_all(cpu);
  #if PPC_DIAGNOSTICS
-@@ -4793,6 +4890,12 @@ void print_stats(void)
+@@ -4807,6 +4904,12 @@ void print_stats(void)
  
  } // namespace
  

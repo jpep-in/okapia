@@ -60,7 +60,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	move_pinned(false);
  	LDR_wi(W_CR, X_REGS, OFF_CR);
  	MOV_wimm(W_BUDGET, sw.budget);
-@@ -3135,6 +3151,13 @@ int translate_mfmsr(uint32 op)
+@@ -3143,6 +3159,13 @@ int translate_mfmsr(uint32 op)
  // address of EA. The stub's `back` is set by the caller.
  stub_t *emit_range_check(uint32 len, uint32 opcode)
  {
@@ -74,7 +74,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	MOV_wimm(IP1, guest_low());
  	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
  	ADD_xi(IP1, IP0, len - 1);
-@@ -3587,6 +3610,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -3595,6 +3618,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  		cold->branch = TBZ_fwd(false, IP1, 63);
  		cold->ea_reg = ea == 0 ? 0 : -1;
  	}

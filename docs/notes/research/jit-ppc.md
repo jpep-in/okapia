@@ -1688,6 +1688,44 @@ What this points to, in the order of the time each costs:
   ([Benchmarks](../../contributing/benchmarks.md)), but at 1 bit, where nothing is smoothed, a pass still takes 3.1 s.
 - **Which fragment it is** is not known yet.
 
+### `cpu_interp` on the A72: placement, then replicated dispatch (2026-12-12)
+
+**The symptom.** On the Pi 4, `cpu_interp` took one of three times by boot (3.31, 3.45, 3.77 s, 9.2.2) and none
+of them moved with the patches that sped everything else; on the M4 it is 0.16 s and steady.
+- **The PMU** (profiled kernels, `scripts/pi-profile.py`): 8.54 G instructions and 14 M mispredicted branches
+  before `0058`–`0067` (13 % of its 109 M dispatches), 5.95 G and 78–97 M after (71–89 %), at about 35 cycles a
+  miss. Fewer instructions, more time.
+- **Not the range checks**: with the guest space off (`guestspace=0`, every load and store checked again) the
+  misses stay at 78 M. A longer check that adds no branch (`PPC_JIT_SHORT_CHECK=0`, a subtraction more) brings
+  them to 14 M and the test to 2.65 s, while every other test loses 5–10 % to the longer code.
+- **Placement**: aligning every block (`jitalign`) moves it as surely, 3.80 s at 16 bytes, 4.25 at 64, every
+  boot the same. Code that changes no instruction of the test's path changes its time.
+- **Why**: the test is GCC's switch. Every case ends with `b` to one 10-word dispatch (`clrlwi`, `cmplwi`,
+  `addi`, `bgt`, `lwz`, `slwi`, `lwzx`, `add`, `mtctr`, `bctr`): one guest `bctr`, so one host `BR` for every
+  case, whose target the A72 guesses from that branch's address and the path to it. Whether the paths of the
+  cases fall apart in its tables is the luck of where the blocks lie.
+
+**The fix (`0070`)** is the threaded interpreter's: each case gets its own copy of the dispatch.
+`compile_block` follows such a `b` once per block and translates the dispatch's words after the case's, so
+the indirect branch a case ends with is its own and predicts the case that follows it.
+- **Cost**: a second range of source per block. The CR liveness scan and the source compare read it through
+  `0027`'s two hooks; an invalidation finds tails through a list behind a page filter (without the filter,
+  `cpu_codegen`, which writes and announces code at every call, went 0.551 to 0.640 s; with it 0.560).
+- **Pi 4, best of three against the kernel without it, alternated** (2026-12-12): `cpu_interp` 3.33–3.45 to
+  1.43 s on 9.2.2, every boot within 2 ms, and 2.04–2.68 to 1.42–1.59 s on 8.6; all timed tests 382.3 to
+  380.9 s and 300.0 to 299.0 s; checksums identical.
+- **What it costs**: `cpu_codegen` 2–4 % (every `b` translated is looked at). `cpu_stream` was 6 % slower on
+  9.2.2 and 3 % on 8.6 in every full run, but nothing it runs is translated differently (a `memcpy` and a
+  loop, no `bctr`): it takes 2.24 s or 2.33–2.40 s by boot, on either kernel. Six boots each with only the
+  `cpu_` tests: 2.236–2.295 s without the patch, 2.245–2.398 with it, 2.238–2.279 with it in a kernel laid
+  out otherwise (code arena at `0x43c0000` instead of `0x3fb0000`); the best runs are equal. Where memory
+  lies, as for `cpu_interp`'s branches, not what the patch translates.
+- **M4** (desktop, best of three): `cpu_interp` ×0.93 and ×0.95, all timed tests ×1.01 and ×1.00. The `cpu_`
+  tests moved 1–4 % between the two binaries; the same binary with `PPC_JIT_TAIL=0` and `=1` gives ×1.000 on
+  8.6, so that was where the code lay, not the tails.
+- **Verified**: three vectors (`vectors/tail.txt`), the third rewriting a word of the dispatch halfway and
+  announcing it: without the tails' list in the invalidation it reads the old word, as it should fail.
+
 ### Phase 5 — AltiVec, when the counter shows vector forms in the workloads that matter
 
 - **Whether to start**: the pair `cpuppc 750` and `7400` ([Phase 2](#the-guests-processor-cpuppc)), read after

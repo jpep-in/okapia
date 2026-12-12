@@ -1,0 +1,317 @@
+ppc-jit: replicated dispatch
+
+A case of a C switch ends with b to the switch's dispatch, which ends in
+bctr: one guest indirect branch, so one host BR for every case. A host
+predictor that keys an indirect branch on its own address and the path
+to it then guesses well or badly by where the blocks happen to lie. On a
+Cortex-A72, OkapiaBench's cpu_interp (GCC's switch, a 10-word dispatch:
+clrlwi, cmplwi, addi, bgt, lwz, slwi, lwzx, add, mtctr, bctr) took
+3.31, 3.45 or 3.77 s by boot, 13 % of its dispatches mispredicted before
+0058-0067 and 71-89 % after, with no mistranslation: aligning the blocks
+moved it as surely (jitalign: 3.80 s at 16 bytes, 4.25 at 64), and so
+did a longer range check that added no branch.
+
+compile_block now follows such a b, once per block: when the target is
+at most TAIL_MAX (12) words in its page that end in bctr, with nothing
+before it that traps, leaves the block or is FP or AltiVec, and no
+branch but a bc that neither links nor counts (the switch's bounds
+test, whose stub leaves as anywhere in a block), the block goes on with
+those words. Every case then has its own copy of the dispatch, as a
+threaded interpreter has, and the predictor keys each on the case it
+ends. PPC_JIT_TAIL=0 turns it off.
+
+Such a block's source is two ranges, [pc, pc + 4 n1) and the tail's
+[pc2, ...). What reads it by index goes through 0027's two hooks:
+blk_word (the CR liveness scan stays in its range: the first ends with
+the b, which a scan meets as a branch) and block_word_pc (the source
+compare); 0053's check of a block against the interpreter goes on past
+the b it follows. The bounds a block is found by (extent, code_bits,
+the lookups of an invalidation) keep counting n words from pc, a few
+more than its first range: that marks it for nothing now and then, and
+costs nothing else. Its tail is found by an invalidation through a list
+of the tails made in the current generation, with the range each had,
+emptied with the rest at a flush; a 4096-bit filter of the pages they
+lie in lets an invalidation far from any skip the list (cpu_codegen,
+which writes and announces code at every call, went 0.551 -> 0.640 s
+without it, 0.560 with it). An entry translated again without a tail
+stays listed: marked for nothing, it compares equal and goes on. At
+4096 tails in a generation no more are made until the next flush.
+
+Raspberry Pi 4, OkapiaBench, best of three against the same kernel
+without the patch, alternated: cpu_interp 3.33-3.45 -> 1.43 s on 9.2.2
+(every boot within 2 ms), 2.04-2.68 -> 1.42-1.59 s on 8.6; all timed
+tests 382.3 -> 380.9 s and 300.0 -> 299.0 s; cpu_codegen 2-4 %; every
+checksum equal. cpu_stream was 6 % and 3 % slower in every full run,
+though nothing it runs is translated otherwise: it takes 2.24 or
+2.33-2.40 s by boot with either kernel, and its best runs are equal
+(six boots each, the cpu_ tests alone). On the M4
+(desktop, best of three): cpu_interp x0.93 and x0.95, all timed tests
+x1.01 and x1.00; on 8.6 the same binary with PPC_JIT_TAIL=0 and =1,
+x1.000, so the 1-4 % the cpu_ tests moved between the two binaries is
+placement.
+
+jit-test/vectors/tail.txt: a byte-code interpreter whose cases end with
+b to its dispatch; the same with a bounds test in the dispatch; and the
+same with a word of the dispatch rewritten and announced halfway, which
+every case's copy must see (without the tails' list in the
+invalidation, it reads the old word: GPR8=aaaaaa98, not aaaa9328).
+
+diff --git a/SheepShaver/jit-test/vectors/tail.txt b/SheepShaver/jit-test/vectors/tail.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/tail.txt
+@@ -0,0 +1,13 @@
++# Replicated dispatch (patch 0070, PPC_JIT_TAIL): a block that ends with b to a short block ending in bctr
++# goes on with that block's words, a copy of the dispatch in every case's block.
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++# A byte-code interpreter whose cases end with b to its dispatch (lbzu, slwi, lwzx, mtctr, bctr): each
++# case's block goes on with a copy of the dispatch, 100 passes over 7 codes (patch 0070)
++tail_dispatch|7fc802a6 48000005 7d2802a6 3969008c 38690050 906b0000 3869005c 906b0004 38690068 906b0008 38690074 906b000c 39000000 39800000 39a00064 3949009b 8c8a0001 60000000 5484103a 7cab202e 7ca903a6 4e800420 39080001 398c0001 4bffffe0 3908000a 398c0001 4bffffd4 7d084214 398c0001 4bffffc8 35adffff 4182000c 3949009b 4bffffb8 7fc803a6 4e800020 00000000 00000000 00000000 00000000 00010200 02010303||GPR8=aaaaaa98 GPR12=00000258 GPR13=00000000
++# The dispatch tests its code's bound first (cmplwi, bgt), as GCC's switch does: a bc in the copy,
++# which the last code (4) takes to the end
++tail_dispatch_bounds|7fc802a6 48000005 7d2802a6 39690098 38690058 906b0000 38690064 906b0004 38690070 906b0008 3869007c 906b000c 39000000 39800000 39a00064 394900a7 8c8a0001 60000000 28040003 4181004c 5484103a 7cab202e 7ca903a6 4e800420 39080001 398c0001 4bffffd8 3908000a 398c0001 4bffffcc 7d084214 398c0001 4bffffc0 35adffff 4182000c 394900a7 4bffffb0 4bffffac 7fc803a6 4e800020 00000000 00000000 00000000 00000000 00010200 02010304||GPR8=aaaaaa98 GPR12=00000258 GPR13=00000000
++# The same, its dispatch's nop rewritten into addi r8, r8, 1000 halfway and announced: the copies in
++# every case's block are a second range of its source, and must see the new word
++tail_dispatch_rewritten|7fc802a6 48000005 7d2802a6 396900ac 38690050 906b0000 3869005c 906b0004 38690068 906b0008 38690074 906b000c 39000000 39800000 39a00064 394900bb 8c8a0001 60000000 5484103a 7cab202e 7ca903a6 4e800420 39080001 398c0001 4bffffe0 3908000a 398c0001 4bffffd4 7d084214 398c0001 4bffffc8 35adffff 4182002c 2c0d0032 4082001c 3cc03908 60c603e8 3869003c 90c30000 38830004 18000003 394900bb 4bffff98 7fc803a6 4e800020 00000000 00000000 00000000 00000000 00010200 02010303||GPR8=aaaa9328 GPR12=00000258 GPR13=00000000
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -247,6 +247,7 @@ struct switches_t {
+ 	bool crlive;			// PPC_JIT_CRLIVE=0: every exit makes its lazy CR field, whatever the target does with it
+ 	bool calive;			// PPC_JIT_CALIVE=0: every form that writes XER[CA] stores it, whatever follows
+ 	bool rstack;			// PPC_JIT_RSTACK=0: no return stack, bl a plain branch and blr through the lookup table
++	bool tail;				// PPC_JIT_TAIL=0: a b to a short bctr block ends the block (no replicated dispatch)
+ 	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
+ 	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
+ 	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
+@@ -1297,6 +1298,7 @@ struct block_entry {
+ 	uint32 versions;		// old entries that branch on to its code: the longest path to it
+ 	uint32 src;				// its source words, in src_words
+ 	uint32 n;				// how many: the instructions [pc, pc + 4n)
++	uint32 n1, pc2;			// PPC_JIT_TAIL: the first n1 from pc, the others from pc2 (n1 == n: one range)
+ 	uint32 extent;			// the furthest end any of its translations had, for code_bits
+ 	uint32 head;			// its entry's own first word, while it is marked and patched
+ 	bool marked;
+@@ -1332,6 +1334,42 @@ size_t n_src;
+ const size_t CODE_BITS_SIZE = (size_t)1 << 23;
+ uint8 *code_bits;
+ 
++// Replicated dispatch (PPC_JIT_TAIL). A block that ends with b to a short
++// block ending in bctr goes on with that block's words: every such b gets its
++// own copy of the indirect branch, which the host's predictor then keys on
++// where it is, as a threaded interpreter's. A case of a C switch ends with b
++// to the switch's dispatch: one guest bctr, so one host BR for every case,
++// which the predictor guesses well or badly by where the blocks happen to lie
++// (cpu_interp on a Cortex-A72: 13 % mispredicted or 80 %, by placement alone).
++// Such a block's source is two ranges, [pc, pc + 4 n1) and the tail's; its
++// bounds (extent, code_bits, the lookups of an invalidation) keep counting n
++// words from pc, a few more than its first range, which only marks it for
++// nothing now and then. The tail is found by an invalidation through this
++// list, which holds the range each tail had when it was made, for the current
++// generation: an entry translated again without one stays listed, and if
++// marked for nothing compares equal and goes on.
++struct tail_rec { block_entry *e; uint32 lo, hi; };
++const unsigned TAILS_MAX = 4096;
++const unsigned TAIL_MAX = 12;		// words of the followed block, its bctr included (GCC's switch: 10)
++tail_rec tails[TAILS_MAX];
++unsigned n_tails;
++// A bit per hash of a 4 KB page some listed tail lies in: an invalidation
++// searches the list only when its range touches one (code that a program
++// writes and announces, as cpu_codegen does, far from any)
++uint64 tail_filter[64];
++inline unsigned tail_hash(uint32 page) { return (page ^ (page >> 6) ^ (page >> 12)) & 4095; }
++bool tail_filtered(uint32 start, uint32 end)
++{
++	if (n_tails == 0)
++		return false;
++	if (((end - 1) >> 12) - (start >> 12) >= 64)
++		return true;
++	for (uint32 pg = start >> 12; pg <= (end - 1) >> 12; pg++)
++		if (tail_filter[tail_hash(pg) >> 6] & (1ull << (tail_hash(pg) & 63)))
++			return true;
++	return false;
++}
++
+ inline unsigned block_hash(uint32 pc) { return ((pc >> 2) * 0x9e3779b1u) >> (32 - BLOCK_BITS); }	// Fibonacci: neighbours apart
+ 
+ block_entry *block_find(uint32 pc)
+@@ -1482,6 +1520,11 @@ void flush_all(powerpc_cpu *cpu)
+ 	for (unsigned i = 0; i < n_made; i++)
+ 		for (uint32 a = made[i]->pc >> 6; a <= (made[i]->extent - 1) >> 6; a++)
+ 			code_bits[a >> 3] = 0;
++	for (unsigned i = 0; i < n_tails; i++)
++		for (uint32 a = tails[i].lo >> 6; a <= (tails[i].hi - 1) >> 6; a++)
++			code_bits[a >> 3] = 0;
++	n_tails = 0;
++	memset(tail_filter, 0, sizeof tail_filter);
+ 	for (unsigned i = 0; i < n_made; i++) {
+ 		lut_entry &e = lut[lut_index(made[i]->pc)];
+ 		e.pc = 1;					// odd: never a guest PC
+@@ -1724,6 +1767,9 @@ void lazy_prepare(int field)
+ // target, which writes the field before reading it.
+ uint32 blk_pc;
+ uint32 blk_last;			// the block's last instruction, once the block is complete
++uint32 blk_n1 = ~0u;		// PPC_JIT_TAIL: the words from blk_pc up to the b a tail follows; ~0u while none was
++uint32 blk_pc2;				// where the tail's words begin
++uint32 follow_to;			// translate_branch's T_FOLLOW: the b's target
+ enum { CR_NEUTRAL, CR_KILL, CR_LIVE };
+ int cr_effect(uint32 op, int f)
+ {
+@@ -1817,6 +1863,13 @@ int cr_effect(uint32 op, int f)
+ // address that is not one of them, [blk_pc, last]
+ int blk_word(uint32 a, uint32 last)
+ {
++	if (blk_n1 != ~0u) {		// two ranges (PPC_JIT_TAIL): a scan from the first meets its b, a branch
++		if (a >= blk_pc && a < blk_pc + 4 * blk_n1)
++			return (int)((a - blk_pc) / 4);
++		if (a >= blk_pc2 && a <= last)
++			return (int)(blk_n1 + (a - blk_pc2) / 4);
++		return -1;
++	}
+ 	if (a < blk_pc || a > last)
+ 		return -1;
+ 	return (int)((a - blk_pc) / 4);
+@@ -2444,6 +2497,7 @@ void emit_return_w0(void)
+  */
+ 
+ enum { T_NONE, T_NEXT, T_END };		// not translated; go on; the block ends here
++enum { T_FOLLOW = T_END + 1 };		// PPC_JIT_TAIL: go on at follow_to
+ 
+ inline uint32 ppc_mask(int mb, int me)
+ {
+@@ -2928,6 +2982,41 @@ bool emit_bc_tests(uint32 op, int kind, uint32 target)
+ 	return true;
+ }
+ 
++// PPC_JIT_TAIL: whether the b at cx.pc to target is followed: once a block,
++// to at most TAIL_MAX words in target's page that end in bctr, with nothing
++// before it that traps, leaves the block or is FP or AltiVec, and no branch
++// but a bc that neither links nor counts (a switch's bounds test: its stub
++// leaves, as anywhere in a block), apart from the block's own words, and
++// within the block's length
++bool tail_plain(uint32 op)
++{
++	const int opcd = op >> 26, xo = (op >> 1) & 0x3ff;
++	if (opcd == 16 && !(op & 1) && (op >> 21 & 4))
++		return true;
++	if (opcd == 0 || opcd == 3 || opcd == 4 || opcd == 6 || (opcd >= 16 && opcd <= 19) || powerpc_cpu::is_fp_opcode(op))
++		return false;
++	if (opcd == 31 && (xo == 4 || xo == 146 || xo == 210 || xo == 242))	// tw, mtmsr, mtsr, mtsrin
++		return false;
++	return (ppc_jit_access::decode(cx.cpu, op)->cflow & ppc_jit_access::CFLOW_END_BLOCK) == 0;
++}
++bool tail_follows(uint32 target)
++{
++	if (!sw.tail || sw.helpers || blk_n1 != ~0u || n_tails >= TAILS_MAX)
++		return false;
++	const uint32 done = (cx.pc - blk_pc) / 4 + 1;		// the block's words, the b included
++	for (uint32 i = 0; i < TAIL_MAX && done + i < sw.block_max; i++) {
++		const uint32 a = target + 4 * i;
++		if ((i && (a & 0xfff) == 0) || (a >= blk_pc && a <= cx.pc))
++			return false;
++		const uint32 op = vm_read_memory_4(a);
++		if (op == 0x4e800420)							// bctr
++			return true;
++		if (!tail_plain(op))
++			return false;
++	}
++	return false;
++}
++
+ int translate_branch(uint32 op)
+ {
+ 	fprf_flush();
+@@ -2942,6 +3031,10 @@ int translate_branch(uint32 op)
+ 			emit_call_static(target, cx.pc);
+ 			return T_END;
+ 		}
++		if (!lk && tail_follows(target)) {
++			follow_to = target;
++			return T_FOLLOW;
++		}
+ 		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
+ 		materialise_for(target);
+ 		emit_exit_static(target, cx.pc, CHAIN_BRANCH);
+@@ -4580,6 +4673,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 	cx.fprf = -1;
+ 	fcache_clear();
+ 	n_stubs = 0;
++	blk_n1 = ~0u;
+ 
+ 	unsigned n = 0;
+ 	bool ended = false;
+@@ -4633,6 +4727,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ #endif
+ 			break;
+ 		}
++		if (r == T_FOLLOW) {
++			blk_n1 = n;
++			blk_pc2 = follow_to;
++			cx.pc = follow_to;
++			continue;
++		}
+ 		cx.pc += 4;
+ 	}
+ 	if (!ended) {
+@@ -4670,12 +4770,23 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 	e->end = code_ptr;
+ 	e->src = n_src;
+ 	e->n = n;
++	e->n1 = blk_n1 < n ? blk_n1 : n;
++	e->pc2 = blk_pc2;
+ 	if (pc + 4 * n > e->extent)
+ 		e->extent = pc + 4 * n;
+ 	e->marked = false;
+ 	n_src += n;
+ 	for (uint32 a = pc >> 6; a <= (pc + 4 * n - 1) >> 6; a++)
+ 		code_bits[a >> 3] |= 1 << (a & 7);
++	if (e->n1 < n) {
++		const uint32 lo = blk_pc2, hi = blk_pc2 + 4 * (n - e->n1);
++		tails[n_tails++] = (tail_rec){ e, lo, hi };
++		for (uint32 a = lo >> 6; a <= (hi - 1) >> 6; a++)
++			code_bits[a >> 3] |= 1 << (a & 7);
++		for (uint32 pg = lo >> 12; pg <= (hi - 1) >> 12; pg++)
++			tail_filter[tail_hash(pg) >> 6] |= 1ull << (tail_hash(pg) & 63);
++	}
++	blk_n1 = ~0u;		// a scan after this one (a retranslation's) sees one range again
+ 	lut_set(pc, start);
+ 	if (sw.dump) {
+ 		// clang -c file.s && objdump -d file.o reads it back
+@@ -4757,6 +4868,8 @@ void mark_all(void)
+ // The guest address of the block's source word i
+ inline uint32 block_word_pc(const block_entry *e, uint32 i)
+ {
++	if (i >= e->n1)
++		return e->pc2 + 4 * (i - e->n1);	// a tail's (PPC_JIT_TAIL)
+ 	return e->pc + 4 * i;
+ }
+ 
+@@ -5029,6 +5142,8 @@ bool chk_before(powerpc_cpu *cpu, uint32 pc)
+ 		chk_save(regs, chk_step[chk_nsteps]);
+ 		chk_step_log[chk_nsteps++] = chk_nlog;
+ 		uint32 next = at + 4;		// the block's next word
++		if (i + 1 == e->n1 && e->n1 < e->n)
++			next = e->pc2;			// the b a tail follows (PPC_JIT_TAIL)
+ 		if (regs->pc != next)		// a branch taken; one not taken goes on, as translated code does
+ 			break;
+ 	}
+@@ -5252,6 +5367,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.crlive = env_ulong("PPC_JIT_CRLIVE", 1) != 0;
+ 	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
+ 	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
++	sw.tail = env_ulong("PPC_JIT_TAIL", 1) != 0;
+ 	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
+ 	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
+ 	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);
+@@ -5415,6 +5531,10 @@ void ppc_jit_arm64_invalidate_range(uint32 start, uint32 end)
+ 		for (unsigned i = 0; i < n_made; i++)
+ 			if (made[i]->pc < end && made[i]->pc + 4 * made[i]->n > start)
+ 				mark_block(made[i]);
++	if (tail_filtered(start, end))
++		for (unsigned i = 0; i < n_tails; i++)
++			if (tails[i].lo < end && tails[i].hi > start)
++				mark_block(tails[i].e);
+ 	mark_done();
+ }
+ 

@@ -52,7 +52,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -3365,11 +3368,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -3373,11 +3376,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	// The check beside the access, not before it: the access indexes x20 with
  	// the EA itself, and the check's branch, taken only outside the block, is
  	// predicted, so a load waits for its address and nothing else
@@ -81,7 +81,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
  	uint32 word = 0;
  	int t = -1;										// a load's GPR
-@@ -3926,6 +3946,8 @@ void emit_stubs(void)
+@@ -3934,6 +3954,8 @@ void emit_stubs(void)
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
  		case STUB_MEM:
@@ -90,7 +90,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			for (unsigned k = 0; k < n_xwin; k++) {
  				// NanoKernel 2: x16 = EA (the direct window's low end is 0). In the
  				// port's block or the kernel bank: [x20, EA + delta], the access, back.
-@@ -4879,6 +4901,7 @@ bool ppc_jit_arm64_init(void)
+@@ -4894,6 +4916,7 @@ bool ppc_jit_arm64_init(void)
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
  	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
  	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);

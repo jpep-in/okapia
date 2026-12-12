@@ -260,6 +260,16 @@ setting from `SPVolCtl` — see [Input](input.md).
           turns it off); 10 `rstack_` vectors. On the M4, best of three against CA liveness alone, 9.2.2: all timed
           tests 43.90 to 42.62 s (×1.03, 33 faster beyond the spread, none slower), `qd_windows` ×1.13, `qd_text`
           ×1.07 to ×1.11; 8.6: 43.85 to 42.57 s (×1.03, 34 faster, none slower), `qd_windows` ×1.12 (2026-12-12)
+    - [x] Replicated dispatch (`0070`): a block that ends with `b` to a short block ending in `bctr` (a C switch's
+          dispatch, its bounds test included) goes on with that block's words, so every case has its own copy of
+          the indirect branch, as a threaded interpreter has (`PPC_JIT_TAIL=0` turns it off). One shared `BR` was
+          predicted well or badly by where the blocks lay: `cpu_interp` took 3.31, 3.45 or 3.77 s by boot on the
+          Pi 4, 13 % or 80 % mispredicted, and moved with block alignment alone. Pi 4, best of three:
+          `cpu_interp` 3.33 to 1.43 s on 9.2.2, 2.04 to 1.42 s on 8.6, all timed tests ×0.996 and ×0.997,
+          `cpu_stream` ×1.06 and ×1.03 in full runs, by boot and layout rather than the patch (its best runs
+          equal), checksums identical; M4 within its spread. 3 `tail_` vectors,
+          the one that rewrites the dispatch failing without the tails' invalidation
+          ([reading](../notes/research/jit-ppc.md#cpu_interp-on-the-a72-placement-then-replicated-dispatch-2026-12-12), 2026-12-12)
     - [ ] CTR, LR and XER.CA in registers across a loop: no gain on the M3 (a `bdnz` loop runs as fast as one
           counted in a pinned GPR, 0.60 ns an iteration; CA costs only in carry chains, which the workloads do not
           have); to measure on a Pi 4 first ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29)).

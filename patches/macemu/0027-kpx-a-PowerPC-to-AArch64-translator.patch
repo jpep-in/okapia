@@ -417,7 +417,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3872 @@
+@@ -0,0 +1,3886 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -1719,12 +1719,20 @@ new file mode 100644
 +	}
 +	return CR_LIVE;										// branches, sc, traps, SheepShaver's opcode, AltiVec
 +}
++// The index among the block's source words of its word at a; -1 for an
++// address that is not one of them, [blk_pc, last]
++int blk_word(uint32 a, uint32 last)
++{
++	if (a < blk_pc || a > last)
++		return -1;
++	return (int)((a - blk_pc) / 4);
++}
 +bool cr_field_dead_at(uint32 target, int field, uint32 last)
 +{
-+	if (!sw.crlive || field < 0 || target < blk_pc || target > last)
++	if (!sw.crlive || field < 0 || blk_word(target, last) < 0)
 +		return false;
-+	for (uint32 a = target; a <= last; a += 4) {
-+		const int e = cr_effect(src_words[n_src + (a - blk_pc) / 4], field);
++	for (uint32 a = target; blk_word(a, last) >= 0; a += 4) {
++		const int e = cr_effect(src_words[n_src + blk_word(a, last)], field);
 +		if (e != CR_NEUTRAL)
 +			return e == CR_KILL;
 +	}
@@ -3890,11 +3898,17 @@ new file mode 100644
 +	mark_done();
 +}
 +
++// The guest address of the block's source word i
++inline uint32 block_word_pc(const block_entry *e, uint32 i)
++{
++	return e->pc + 4 * i;
++}
++
 +bool source_equal(const block_entry *e)
 +{
 +	const uint32 *w = src_words + e->src;
 +	for (uint32 i = 0; i < e->n; i++)
-+		if (vm_read_memory_4(e->pc + 4 * i) != w[i])
++		if (vm_read_memory_4(block_word_pc(e, i)) != w[i])
 +			return false;
 +	return true;
 +}

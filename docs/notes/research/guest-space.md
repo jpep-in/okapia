@@ -89,6 +89,8 @@ today's check: the two routes can land apart.
   (jit-ppc.md). Step 4, Mac OS 9.2.2, the same way (2026-12-11, after the vector fix below): 515.8 to 395.4 s
   (×1.30), CoreMark ×1.18, Embench 1,269 to 1,514 (×1.19), `tb_traps` and `qd_text` ×1.29, `qd_scroll@1` ×1.86;
   nothing slower (`cpu_interp` ×1.00); checksums identical.
+  `cpu_interp`'s exception is not the guest space's: its time follows where the blocks lie, which any change of
+  code size moves, until `0070` gave every case its own dispatch ([jit-ppc.md](jit-ppc.md#cpu_interp-on-the-a72-placement-then-replicated-dispatch-2026-12-12)).
 - **NanoKernel 2 on the Pi** (step 4): a data abort whose address is in `G` and whose PC is a site of translated
   code resumes at the site's stub; anything else stops in Circle's handler as before. Not by `--wrap`: Circle's
   `ExceptionHandler` never returns (the vector table below).
