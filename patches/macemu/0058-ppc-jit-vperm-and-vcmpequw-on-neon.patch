@@ -59,18 +59,17 @@ index b387d710..a6da474a 100644
 +vcmpequw_dot_keeps_lazy_cr0|2c030005 7c2050ce 7c4058ce 10811486 7ce00026|GPR10=10008000 GPR11=10008010 GPR12=10008020 GPR13=10008030 M10008000=00010203 M10008004=04050607 M10008008=08090a0b M1000800c=0c0d0e0f M10008010=10111213 M10008014=14151617 M10008018=18191a1b M1000801c=1c1d1e1f GPR3=00000005 CR=00000000|GPR7=20000020 CR=20000020
 +vcmpequw_dot_then_branch_cr0|2c030005 7c2050ce 7c4050ce 10811486 41820008 38800001 7ce00026|GPR10=10008000 GPR11=10008010 GPR12=10008020 GPR13=10008030 M10008000=00010203 M10008004=04050607 M10008008=08090a0b M1000800c=0c0d0e0f GPR3=00000005 GPR4=00000000 CR=00000000|GPR4=00000000 GPR7=20000080
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index 0f250398..589ff309 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -208,6 +208,7 @@ struct switches_t {
- 	bool fp;				// PPC_JIT_FP=0: every FP arithmetic, compare and FPSCR form through its handler
- 	bool crlive;			// PPC_JIT_CRLIVE=0: every exit makes its lazy CR field, whatever the target does with it
+@@ -212,6 +212,7 @@ struct switches_t {
+ 	bool calive;			// PPC_JIT_CALIVE=0: every form that writes XER[CA] stores it, whatever follows
+ 	bool rstack;			// PPC_JIT_RSTACK=0: no return stack, bl a plain branch and blr through the lookup table
  	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
 +	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
  	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
  	unsigned n_decline;
  	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
-@@ -349,6 +350,17 @@ inline void CSET_w(int rd, int cc) { emit(0x1a800400 | (XZR << 16) | ((cc ^ 1) <
+@@ -353,6 +354,17 @@ inline void CSET_w(int rd, int cc) { emit(0x1a800400 | (XZR << 16) | ((cc ^ 1) <
  inline void REV_w(int rd, int rn) { emit(0x5ac00800 | (rn << 5) | rd); }
  inline void REV16_w(int rd, int rn) { emit(0x5ac00400 | (rn << 5) | rd); }
  inline void REV32_x(int rd, int rn) { emit(0xdac00800 | (rn << 5) | rd); }	// the bytes of each word
@@ -88,7 +87,7 @@ index 0f250398..589ff309 100644
  inline void SXTH_w(int rd, int rn) { bitfield(false, 0, rd, rn, 0, 15); }
  inline void BFI_w(int rd, int rn, int lsb, int width) { bitfield(false, 1, rd, rn, (32 - lsb) & 31, width - 1); }
  inline void UBFX_w(int rd, int rn, int lsb, int width) { bitfield(false, 2, rd, rn, lsb, lsb + width - 1); }
-@@ -1396,6 +1408,12 @@ int cr_effect(uint32 op, int f)
+@@ -1475,6 +1487,12 @@ int cr_effect(uint32 op, int f)
  	case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:
  	case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55:	// loads and stores, lmw, stmw, FP
  		return CR_NEUTRAL;
@@ -101,7 +100,7 @@ index 0f250398..589ff309 100644
  	case 59: {
  		const int a = (op >> 1) & 31;
  		if (a == 18 || a == 20 || a == 21 || a == 22 || a == 24 || a == 25 || (a >= 28 && a <= 31))
-@@ -1471,6 +1489,9 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
+@@ -1614,6 +1632,9 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
  	rd_mask = wr_mask = 0;
  	switch (opcd) {
  	case 14: case 15: rd_mask = A0; wr_mask = D; return true;			// addi addis
@@ -111,7 +110,7 @@ index 0f250398..589ff309 100644
  	case 7: case 8: case 12: case 13: rd_mask = A; wr_mask = D; return true;
  	case 10: case 11: rd_mask = A; return true;
  	case 24: case 25: case 26: case 27: case 28: case 29: rd_mask = D; wr_mask = A; return true;
-@@ -2433,6 +2454,10 @@ int translate_dcbz(uint32 op)
+@@ -2824,6 +2845,10 @@ int translate_dcbz(uint32 op)
  // moves with REV32 on each half is the whole copy. Outside the block, the
  // handler (a bank, a stray, a device). MSR[VEC] is not tested, as the
  // interpreter does not test it.
@@ -122,7 +121,7 @@ index 0f250398..589ff309 100644
  int translate_vector_mem(uint32 op, bool load)
  {
  	if (!mem_fast_ok || !sw.mem)
-@@ -2460,6 +2485,58 @@ int translate_vector_mem(uint32 op, bool load)
+@@ -2851,6 +2876,58 @@ int translate_vector_mem(uint32 op, bool load)
  	return T_NEXT;
  }
  
@@ -181,7 +180,7 @@ index 0f250398..589ff309 100644
  // Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
  // [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
  // gGuestSize with no flag set. Outside the block, a stub has the cold thunk
-@@ -3082,6 +3159,7 @@ int translate_native(uint32 op)
+@@ -3473,6 +3550,7 @@ int translate_native(uint32 op)
  	case 53: return translate_mem(op, M_STFS, true);
  	case 54: return translate_mem(op, M_STFD, false);
  	case 55: return translate_mem(op, M_STFD, true);
@@ -189,9 +188,9 @@ index 0f250398..589ff309 100644
  	case 59: case 63: return translate_fp(op);
  	case 46: return translate_multiple(op, true);			// lmw
  	case 47: return translate_multiple(op, false);			// stmw
-@@ -3958,6 +4036,7 @@ bool ppc_jit_arm64_init(void)
- 	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
- 	sw.crlive = env_ulong("PPC_JIT_CRLIVE", 1) != 0;
+@@ -4390,6 +4468,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
+ 	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
 +	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
  	sw.n_decline = 0;

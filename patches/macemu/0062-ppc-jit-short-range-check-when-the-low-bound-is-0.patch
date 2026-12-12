@@ -26,10 +26,9 @@ depth, cqd_modes x1.08. An M4 runs the checks beside the work; a
 narrower core should feel them more.
 
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index c297185b..9c3c3aac 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -211,6 +211,7 @@ struct switches_t {
+@@ -215,6 +215,7 @@ struct switches_t {
  	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
  	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
  	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
@@ -37,7 +36,7 @@ index c297185b..9c3c3aac 100644
  	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
  	unsigned n_decline;
  	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
-@@ -1315,6 +1316,7 @@ struct stub_t {
+@@ -1394,6 +1395,7 @@ struct stub_t {
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
  	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
  	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
@@ -45,7 +44,7 @@ index c297185b..9c3c3aac 100644
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -1353,6 +1355,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -1432,6 +1434,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fcached = false;
  	t->store_kind = -1;
  	t->store_reg = -1;
@@ -53,7 +52,7 @@ index c297185b..9c3c3aac 100644
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -2974,11 +2977,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -3365,11 +3368,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	// The check beside the access, not before it: the access indexes x20 with
  	// the EA itself, and the check's branch, taken only outside the block, is
  	// predicted, so a load waits for its address and nothing else
@@ -82,7 +81,7 @@ index c297185b..9c3c3aac 100644
  	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
  	uint32 word = 0;
  	int t = -1;										// a load's GPR
-@@ -3535,6 +3555,8 @@ void emit_stubs(void)
+@@ -3926,6 +3946,8 @@ void emit_stubs(void)
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
  		case STUB_MEM:
@@ -91,7 +90,7 @@ index c297185b..9c3c3aac 100644
  			for (unsigned k = 0; k < n_xwin; k++) {
  				// NanoKernel 2: x16 = EA (the direct window's low end is 0). In the
  				// port's block or the kernel bank: [x20, EA + delta], the access, back.
-@@ -4447,6 +4469,7 @@ bool ppc_jit_arm64_init(void)
+@@ -4879,6 +4901,7 @@ bool ppc_jit_arm64_init(void)
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
  	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
  	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);

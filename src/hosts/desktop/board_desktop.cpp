@@ -28,8 +28,12 @@
 #include <SDL3/SDL.h>
 
 #include <pthread.h>
+#include <signal.h>
+#include <sys/ucontext.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -203,6 +207,113 @@ void *MacRamClaim (size_t nBytes)
     s_nBlock = nBytes;
     s_pArena = (unsigned char *) p + nRam;
     return p;
+}
+
+// The PowerPC engine's guest space (mac_ram_okapia.h), with OKAPIA_GUEST_SPACE=1
+// while it is being built (docs/notes/research/guest-space.md, steps 1 and 2).
+// 4 GB of address space and a page, mapped fresh at each call: what nothing aliases is
+// plain memory, the stray accesses' (a page given when touched). The aliases
+// are the Mach kernel's: mach_vm_remap without copy shares the pages, both
+// ways, as long as nothing maps over the source (a claim does: hence a call
+// at every start).
+static unsigned char *s_pSpace;
+static const size_t   SPACE_BYTES = ((size_t) 1 << 32) + 0x10000;
+
+unsigned char *MacGuestSpaceReserve (void)
+{
+    const char *pSwitch = getenv ("OKAPIA_GUEST_SPACE");
+    if (pSwitch == 0 || strcmp (pSwitch, "1") != 0)
+    {
+        return 0;
+    }
+    // And 64 KB past the end: an access that starts below 2^32 and ends above it reads
+    // there, where the PowerPC would wrap to 0 (a word at 0xfffffffe, an lmw)
+    const size_t nBytes = SPACE_BYTES;
+    void *p = mmap (s_pSpace, nBytes, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON | (s_pSpace != 0 ? MAP_FIXED : 0), -1, 0);
+    if (p == MAP_FAILED)
+    {
+        HostLog (FROM, HostLogError, "Guest space: 4 GB of address space refused");
+        return 0;
+    }
+    s_pSpace = (unsigned char *) p;
+    return s_pSpace;
+}
+
+bool MacGuestSpaceAlias (unsigned char *pSpace, unsigned nGuest, void *pHost, size_t nBytes)
+{
+    const uintptr_t nPage = vm_page_size;
+    if ((((uintptr_t) pHost | nGuest | nBytes) & (nPage - 1)) != 0 || (uint64_t) nGuest + nBytes > ((uint64_t) 1 << 32))
+    {
+        HostLog (FROM, HostLogError, "Guest space: %#x, %zu bytes from %p is not in whole pages", nGuest, nBytes, pHost);
+        return false;
+    }
+    mach_vm_address_t nAt = (mach_vm_address_t) (uintptr_t) (pSpace + nGuest);
+    vm_prot_t nCurrent, nMax;
+    const kern_return_t nResult = mach_vm_remap (mach_task_self (), &nAt, nBytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                                                mach_task_self (), (mach_vm_address_t) (uintptr_t) pHost, FALSE,
+                                                &nCurrent, &nMax, VM_INHERIT_DEFAULT);
+    if (nResult != KERN_SUCCESS || nAt != (mach_vm_address_t) (uintptr_t) (pSpace + nGuest)
+        || (nCurrent & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE))
+    {
+        HostLog (FROM, HostLogError, "Guest space: the alias at %#x failed (%d)", nGuest, (int) nResult);
+        return false;
+    }
+    return true;
+}
+
+bool MacGuestSpaceHole (unsigned char *pSpace, unsigned nGuest, size_t nBytes)
+{
+    if (((nGuest | nBytes) & (vm_page_size - 1)) != 0 || (uint64_t) nGuest + nBytes > ((uint64_t) 1 << 32)
+        || mmap (pSpace + nGuest, nBytes, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != pSpace + nGuest)
+    {
+        HostLog (FROM, HostLogError, "Guest space: no hole at %#x, %zu bytes", nGuest, nBytes);
+        return false;
+    }
+    return true;
+}
+
+// A hole's fault comes as SIGBUS (a page with no access) or SIGSEGV, on the engine's
+// thread, at a load or store of translated code: the engine's handler gives the PC to
+// resume at. Any other fault is not ours: the default action again, so that the
+// instruction faults once more and the process stops where it stopped before.
+static TMacGuestFault *s_pFault;
+
+static void GuestSpaceSignal (int nSignal, siginfo_t *pInfo, void *pContext)
+{
+    ucontext_t *pUC = (ucontext_t *) pContext;
+    const uintptr_t nAddress = (uintptr_t) pInfo->si_addr;
+    if (s_pSpace != 0 && s_pFault != 0 && nAddress - (uintptr_t) s_pSpace < SPACE_BYTES)
+    {
+        const uintptr_t nResume = (*s_pFault) ((uintptr_t) pUC->uc_mcontext->__ss.__pc);
+        if (nResume != 0)
+        {
+            pUC->uc_mcontext->__ss.__pc = nResume;
+            return;
+        }
+    }
+    signal (nSignal, SIG_DFL);
+}
+
+bool MacGuestSpaceOnFault (TMacGuestFault *pHandler)
+{
+    static bool s_bInstalled;
+    s_pFault = pHandler;
+    if (!s_bInstalled)
+    {
+        struct sigaction Action;
+        memset (&Action, 0, sizeof Action);
+        Action.sa_sigaction = GuestSpaceSignal;
+        Action.sa_flags = SA_SIGINFO;
+        sigemptyset (&Action.sa_mask);
+        if (sigaction (SIGBUS, &Action, 0) != 0 || sigaction (SIGSEGV, &Action, 0) != 0)
+        {
+            HostLog (FROM, HostLogError, "Guest space: no fault handler");
+            return false;
+        }
+        s_bInstalled = true;
+    }
+    return true;
 }
 
 /*

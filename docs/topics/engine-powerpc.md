@@ -251,9 +251,19 @@ setting from `SPVolCtl` — see [Input](input.md).
           branch, the cold path running the access again on the routed offset. Seven wrong variants each caught by
           the memory vectors. Best of four runs against four, one System at a time on a shared machine: all timed
           tests +2 % and +3 %, CoreMark +13 % and +24 % (2026-11-30)
+    - [x] CA liveness: a carry form whose CA the code after it writes before reading leaves XER.CA alone
+          (`PPC_JIT_CALIVE=0` writes it always); 8 `calive_` vectors. On the M4, best of three against the build
+          before, 9.2.2: `cpu_muldiv` and `app_adpcm` ×1.09, `app_jpeg_dec` ×1.07, all timed tests ×1.003, CoreMark
+          within its spread ([designs, §6](../notes/research/ppc-jit-designs.md#6-second-reading-code-that-changes-and-what-else-to-take), 2026-12-12)
+    - [x] A return stack: `bl` and `bctrl` push {host return address, guest PC} and call with `BL`/`BLR`, a `blr`
+          that returns compares and returns with `RET`, so the host's return predictor works (`PPC_JIT_RSTACK=0`
+          turns it off); 10 `rstack_` vectors. On the M4, best of three against CA liveness alone, 9.2.2: all timed
+          tests 43.90 to 42.62 s (×1.03, 33 faster beyond the spread, none slower), `qd_windows` ×1.13, `qd_text`
+          ×1.07 to ×1.11; 8.6: 43.85 to 42.57 s (×1.03, 34 faster, none slower), `qd_windows` ×1.12 (2026-12-12)
     - [ ] CTR, LR and XER.CA in registers across a loop: no gain on the M3 (a `bdnz` loop runs as fast as one
           counted in a pinned GPR, 0.60 ns an iteration; CA costs only in carry chains, which the workloads do not
-          have); to measure on a Pi 4 first ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29))
+          have); to measure on a Pi 4 first ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29)).
+          CA in the host's C flag would share NZCV with the lazy CR
   - [x] The `cpuppc` pair translated (V2): 750 and 7400 run the same checks as the interpreter, with no time
         difference beyond the run order on 7.6.1 or 8.6. Neither System has Gestalt `ppcf`, so nothing takes a
         vector path, and the default stays a 7400
@@ -279,7 +289,7 @@ setting from `SPVolCtl` — see [Input](input.md).
         M4, best of five against `0061`, 65.8 to 65.3 s of tests, each run 2 s shorter, `qd_copybits` ×1.08
         ([reading](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08), 2026-12-10)
   - [ ] No range check at all: the direct window reserved with guard pages, a fault taken as the cold path
-        (Blue's "fastmem"); the largest lever left in the executed path, and the Pi's too
+        (Blue's "fastmem"); the largest lever left in the executed path, and the Pi's too; planned as [the guest space](../notes/research/guest-space.md), SheepShaver's route first, with no fault
   - [ ] On a Pi 4: 7.6.1 and 8.6 to the Finder, OkapiaBench and Speedometer against the interpreter, the cache
         maintenance on real caches (`JIT_PPC_SELFTEST` there), free heap through restarts and the engine switch
   - [ ] The lockstep
@@ -449,6 +459,48 @@ setting from `SPVolCtl` — see [Input](input.md).
   the Pi keeps because its 16 MB code arena is shared with the 68k translator, and 2^18 on the desktop
   (`src/hosts/desktop/Makefile`), because the NanoKernel 2 route makes about 118,000 on the way to the Finder. The code
   arena grows with the table (`PPC_JIT_CODE_SIZE`, patch 0027).
+- **The block table's hash must scatter neighbours.** It probes linearly, and `(pc >> 2) ^ (pc >> 18)` put
+  consecutive PCs in consecutive slots: translations ran together in long clusters, and a lookup of a PC with no
+  block walked to the end of one. An invalidation looks up every word from 63 before its range to its end (71 for
+  an `icbi`'s 32 bytes), so `cpu_codegen` (write four instructions, `MakeDataExecutable`, call, 300,000 times) spent
+  its time in `block_find`, the more the fuller the table since the last flush: on 9.2.2, ×2.4 between runs of the
+  same binary (4.75 to 11.46 s at `SCALE=30`), with 92,000 translations live. A Fibonacci hash (patch 0027,
+  2026-12-11) holds it at 4.7 to 4.9 s, and on the M4's 9.2.2 bench takes back what step 4 of the guest space
+  seemed to cost (0.169 to 0.155 s, 0.156 before it): where the test's buffer fell against the clusters, not the
+  guest space.
+- **A mark writes code only when an exit is linked to the block** (patch 0027, 2026-12-11). A block's code is
+  reached by the loop, which tests `marked`, by the lookup table, and by exits linked to it; `linked_in` records
+  the last, once per generation. With none, a mark takes the lookup table's entry away and writes nothing: no write
+  window, no instruction-cache clean. Patching the entry each time cost `cpu_codegen` three host cache syncs a round
+  (the mark, the translation, the entry put back) and six W^X switches: on the M4, 517 ns a round against Blue's
+  150. The invalidation's lookup also passes 64-byte stretches `code_bits` lacks (16 lookups at most for an `icbi`
+  where no other code lies near, from 71), and `logic_imm32` is constant time (7% of the test went to its search).
+  On the M4, 9.2.2 at `SCALE=30`, best of five alternated: 4.49 to 2.62 s (×1.71, about 290 ns a round), the
+  checksum unchanged; in the whole bench, three runs each, 0.153 to 0.092 s (9.2.2) and 0.142 to 0.086 s (8.6),
+  no other test past the spread, every checksum equal: from ×0.30 of Blue's speed to ×0.5. What is left is the
+  host's: a translation's instruction-cache sync and the first run of the code it made cost about 150 ns on the M4
+  however it is done (`sys_icache_invalidate` or `dc cvau`/`ic ivau` inline, measured apart), Blue's whole round.
+  Blue's documentation says rewritten code runs 16 times again before it is translated; we have no such
+  count, and it would pay only here: the 68k OkapiaBench (the 68k emulator generating PowerPC code) retranslates 338
+  changed blocks on 9.2.2 and 6 on 8.6, against 160,000-170,000 marks that find the source equal
+  ([designs, §6](../notes/research/ppc-jit-designs.md#6-second-reading-code-that-changes-and-what-else-to-take)). A new `selfmod.txt` case returns through the table into a block
+  rewritten every other call. **Keep it true**: anything new that keeps a host pointer into a block's code (an
+  inline cache, a return predictor) must set `linked_in` or be cleared by `mark_block`, or it runs stale code.
+  The return stack keeps such pointers and holds the rule another way: each points at the word after a call, a static
+  exit to the next PC whose target a mark patches like any linked exit, and nothing is translated again or flushed but
+  from the loop, after every exit has emptied the stack (`rs_to_frame`).
+- **The return stack guesses, and each wrong guess costs time, not correctness** (2026-12-12). Its first version
+  made `cpu_codegen` ×0.89 and `tb_events` ×0.92 slower on 8.6. What fixed it, each to keep:
+  - A miss leaves out of line, through the shared `return_miss`: inline, it doubled every block ending in `blr`,
+    and `cpu_codegen` translates one 300,000 times.
+  - `blrl` does not push: the ROM jumps with `mtlr; blrl` (`0x20300c20` on 9.2.2), and the pair it left made the
+    next return miss.
+  - A `blr` whose LR was computed or loaded from a table before it (`lr_computed`: the 68k emulator's `rlwimi;
+    mtlr; blr` dispatch) is a jump through the lookup table; as a return it missed 395 million times a run. Its scan
+    reads the block and 16 words before it, never past pc's page, and only when the block has an `mtlr`: a wider
+    one cost `cpu_codegen` 10 %.
+  - The exit to the loop is `BR x30`, not `RET`: translated `BL`s leave predictor entries no `RET` pops.
+  `PPC_JIT_STATS` counts returns, misses, pushes, full windows and misses on an empty stack (`rstack=` in its line).
 - **A ROM patch site not found stops SheepShaver's route, not the NanoKernel 2 route.** `PatchROM` tries every site;
   one it misses writes to `ROM_PATCH_SCRATCH` and is logged (`ROM patch site missed at rom_patches.cpp:<line>`). On
   NanoKernel 1 (8.x, any ROM file) a single miss then fails the start, as upstream's early returns did. The

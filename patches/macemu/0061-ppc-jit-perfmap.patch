@@ -24,10 +24,9 @@ host code, with PPC_JIT_DUMP, then shows what each guest instruction
 costs.
 
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index 8d50ec54..c297185b 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -78,6 +78,7 @@ extern uint32 gGuestLow, gGuestSize;
+@@ -80,6 +80,7 @@ extern uint32 gGuestLow, gGuestSize;
  // cold path, which asks vm.hpp, and every cold store goes through vm.hpp's
  // writer, so that the device models see it.
  extern uint32 nk2_version, nk2_ram_size, nk2_ram_base;
@@ -35,7 +34,7 @@ index 8d50ec54..c297185b 100644
  static inline uint32 guest_low(void)
  {
  	if (nk2_version)
-@@ -214,6 +215,7 @@ struct switches_t {
+@@ -218,6 +219,7 @@ struct switches_t {
  	unsigned n_decline;
  	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
  	FILE *dump;				// PPC_JIT_DUMP=file: every block's code, as assembler source
@@ -43,7 +42,7 @@ index 8d50ec54..c297185b 100644
  	// Test modes
  	bool paranoid;			// PPC_JIT_PARANOID=1: every block entered from the loop compared with its source
  	unsigned poison;		// PPC_JIT_POISON=flags,scratch,shadow (POISON_*)
-@@ -1059,6 +1061,8 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -1135,6 +1137,8 @@ void build_thunks(powerpc_cpu *cpu)
  			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
  	}
  	write_end(start, code_ptr);
@@ -52,7 +51,7 @@ index 8d50ec54..c297185b 100644
  }
  
  /*
-@@ -1269,6 +1273,8 @@ void flush_all(powerpc_cpu *cpu)
+@@ -1348,6 +1352,8 @@ void flush_all(powerpc_cpu *cpu)
  		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
  		block_gen = 1;
  	}
@@ -61,7 +60,7 @@ index 8d50ec54..c297185b 100644
  	code_ptr = code_base;
  	build_thunks(cpu);
  	jit_cpu = cpu;
-@@ -3723,6 +3729,62 @@ void xl_report_exit(void) { xl_report("exit"); }
+@@ -4116,6 +4122,62 @@ void xl_report_exit(void) { xl_report("exit"); }
  
  // Translates the block at pc, into its entry if it has one; everything is
  // forgotten first if any table is short of room (flush_generation then moves)
@@ -124,7 +123,7 @@ index 8d50ec54..c297185b 100644
  uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  {
  	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
-@@ -3869,6 +3931,11 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -4263,6 +4325,11 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
  		fflush(sw.dump);
  	}
@@ -136,7 +135,7 @@ index 8d50ec54..c297185b 100644
  	stats.blocks++;
  	stats.guest_insns += n;
  	stats.host_words += code_ptr - start;
-@@ -4408,6 +4475,11 @@ bool ppc_jit_arm64_init(void)
+@@ -4840,6 +4907,11 @@ bool ppc_jit_arm64_init(void)
  #endif
  	if (const char *d = getenv("PPC_JIT_DUMP"))
  		sw.dump = fopen(d, "w");

@@ -1,0 +1,255 @@
+ppc: the guest space on the NanoKernel 2 route, by fault
+
+The route's RAM at logical 0, its kernel bank, its ROM at the two BAT
+addresses and the port's block are memory a port can alias in the guest
+space of 0068; Heathrow's megabyte, the Trampoline's graft and the
+InfoRecord pages are not: device models read and write the first, and
+the kernel chooses the bank page behind the last. A port that leaves
+those holes unmapped (vm_guest_holes) and the rest aliased sets
+vm_guest_faults.
+
+vm_do_get_real_address then answers VMBaseDiff + a for every address but
+the holes. The translator's x20 is VMBaseDiff, and a load or store is
+the access alone, as on SheepShaver's route, but keeps its stub, the
+cold path that routes a device access through vm.hpp: the stub is
+reached by no branch, and a table gives each site its stub. A fault in
+a hole comes to the port's handler, which asks jit_guest_fault: the PC
+of a site answers its stub, and the site becomes a branch to it, so
+that it faults once. lmw, stmw, dcbz and the vector forms keep their
+range check on the RAM. The table, a slot for 16 words of code, is
+cleared at every flush and flushes when half full. Everything is
+additions: with the flag clear nothing changes.
+
+Mac OS 9.2.2 under OkapiaBench on the desktop, the guest space against
+the windows: the 75 checksums identical, the shutdown clean.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -86,6 +86,11 @@ extern uint32 RAMBase, RAMSize, ROMBase;	// PPC_JIT_PERFMAP's traceback lookup (
+ // is at VMBaseDiff + EA, its last page past 2^32 included, and the window is
+ // all of it
+ extern bool vm_guest_space;
++// The NanoKernel 2 route in the guest space (vm.hpp): x20 is VMBaseDiff and a
++// load or store is the access alone; the pages the port leaves unmapped
++// (devices, the graft, the InfoRecord pages) fault, and jit_guest_fault sends
++// the site to its stub, the cold path it had before, once and for all
++extern bool vm_guest_faults;
+ static inline uint32 guest_low(void)
+ {
+ 	if (vm_guest_space)
+@@ -103,6 +108,8 @@ static inline uint32 guest_size(void)
+ // The host address of guest address 0
+ static inline uintptr guest_base(void)
+ {
++	if (vm_guest_faults)
++		return (uintptr)VMBaseDiff;
+ 	if (nk2_version)
+ 		return (uintptr)VMBaseDiff + nk2_ram_base;
+ 	return (uintptr)VMBaseDiff;
+@@ -302,6 +309,48 @@ void patch_word(uint32 *where, uint32 word)
+ #endif
+ }
+ 
++// vm_guest_faults: every load or store site's stub, as word offsets from
++// code_base (the site's plus one, 0 for an empty slot), open addressing. One
++// slot for 16 words of code, made with the first flush and cleared by every
++// one; compile_block flushes when it is half full.
++static uint32 *fault_site, *fault_stub;
++uint64 jit_guest_patched;			// sites made a branch to their stub
++static uint32 fault_mask, fault_n;
++
++static void fault_add(uint32 *site, uint32 *stub)
++{
++	const uint32 key = (uint32)(site - code_base) + 1;
++	uint32 i = (key * 0x9e3779b1u) & fault_mask;
++	while (fault_site[i] != 0 && fault_site[i] != key)
++		i = (i + 1) & fault_mask;
++	if (fault_site[i] == 0)
++		fault_n++;
++	fault_site[i] = key;
++	fault_stub[i] = (uint32)(stub - code_base);
++}
++
++// The host's fault handler, for a fault in the guest space at host PC pc: the
++// stub to resume at, the site made a branch to it for the next time; 0 if pc
++// is no site of translated code, a fault that is not ours (jit_guest_fault)
++uintptr guest_fault(uintptr pc)
++{
++	if (!vm_guest_faults || !fault_site || pc < (uintptr)code_base || pc >= (uintptr)code_ptr || (pc & 3))
++		return 0;
++	uint32 *const site = (uint32 *)pc;
++	const uint32 key = (uint32)(site - code_base) + 1;
++	for (uint32 i = (key * 0x9e3779b1u) & fault_mask; fault_site[i] != 0; i = (i + 1) & fault_mask) {
++		if (fault_site[i] != key)
++			continue;
++		uint32 *const stub = code_base + fault_stub[i];
++		write_begin();
++		patch_word(site, 0x14000000 | ((uint32)(stub - site) & 0x3ffffff));	// B stub
++		write_end(site, site + 1);
++		jit_guest_patched++;				// told by compile_block: no I/O in a fault handler
++		return (uintptr)stub;
++	}
++	return 0;
++}
++
+ void write_done(void)
+ {
+ #ifdef __APPLE__
+@@ -875,6 +924,30 @@ void build_thunks(powerpc_cpu *cpu)
+ 				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
+ 		}
+ 	}
++	if (vm_guest_faults) {
++		// Every page that is not a hole is at x20 + EA: no window. The table,
++		// once, at the first flush (the translator's start)
++		n_xwin = 0;
++		win2_ok = false;
++		if (!fault_site) {
++			size_t n = 1;
++			while (n < sw.code_size / 64)
++				n <<= 1;
++			fault_site = (uint32 *)calloc(n, sizeof(uint32));
++			fault_stub = (uint32 *)calloc(n, sizeof(uint32));
++			if (!fault_site || !fault_stub) {
++				fprintf(stderr, "ppc-jit: no memory for the guest space's fault table\n");
++				abort();
++			}
++			fault_mask = (uint32)n - 1;
++		}
++		static bool told;
++		if (!told) {
++			told = true;
++			fprintf(stderr, "ppc-jit: NanoKernel 2 in the guest space: RAM, banks and ROM at x20 + EA, no check; devices, graft and InfoRecord by fault (%u sites at most)\n",
++				(fault_mask + 1) / 2);
++		}
++	}
+ 	if (vm_guest_space) {
+ 		mem_fast_ok = true;
+ 		static bool told;
+@@ -1416,6 +1489,10 @@ void flush_all(powerpc_cpu *cpu)
+ 	}
+ 	n_made = 0;
+ 	n_src = 0;
++	if (fault_site) {
++		memset(fault_site, 0, (size_t)(fault_mask + 1) * sizeof(uint32));
++		fault_n = 0;
++	}
+ 	if (++block_gen == 0) {			// wrapped: an old entry could match again
+ 		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
+ 		block_gen = 1;
+@@ -1463,6 +1540,7 @@ struct stub_t {
+ 	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
+ 	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
+ 	int ea_reg;				// STUB_MEM: the register holding EA when the check left x16 alone, or -1
++	uint32 *site;			// STUB_MEM, vm_guest_faults: the access, which a fault sends here
+ };
+ stub_t stubs[MAX_STUBS];
+ unsigned n_stubs;
+@@ -1502,6 +1580,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+ 	t->store_kind = -1;
+ 	t->store_reg = -1;
+ 	t->ea_reg = -1;
++	t->site = NULL;
+ 	for (int k = 0; k < 16; k++)
+ 		if (cx.host_fpr[k] >= 0)
+ 			t->fcached = true;
+@@ -3618,6 +3697,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+ 		n_stubs--;
+ 		cold = &no_stub;
+ 	}
++	if (vm_guest_faults) {
++		// The access alone, at a site the fault table gives its stub: nothing
++		// branches there until the site faults (x16 = EA made in the stub)
++		code_ptr = check_at;
++		cold->branch = NULL;
++		cold->ea_reg = ea;
++		cold->site = code_ptr;
++	}
+ 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
+ 	uint32 word = 0;
+ 	int t = -1;										// a load's GPR
+@@ -4174,6 +4261,9 @@ void emit_stubs(void)
+ {
+ 	for (unsigned i = 0; i < n_stubs; i++) {
+ 		const stub_t &t = stubs[i];
++		if (t.site)
++			fault_add(t.site, code_ptr);
++		if (t.branch)					// none for a guest space site: the fault comes here
+ 		if (t.tbz) fix14(t.branch, code_ptr);
+ 		else fix19(t.branch, code_ptr);
+ 		switch (t.kind) {
+@@ -4434,6 +4524,13 @@ const char *tb_name(uint32 pc, char *buf, size_t size)
+ 
+ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ {
++	if (fault_site && fault_n >= (fault_mask + 1) / 2)
++		flush_all(cpu);					// the guest space's fault table half full
++	static uint64 guest_told;
++	if (jit_guest_patched >= 2 * guest_told + 1) {	// 1, 2, 4... at most: told, not every time
++		guest_told = jit_guest_patched;
++		fprintf(stderr, "ppc-jit: guest space: %llu sites sent to their stub by a fault\n", (unsigned long long)guest_told);
++	}
+ 	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
+ 		flush_all(cpu);
+ #if PPC_DIAGNOSTICS
+@@ -4793,6 +4890,12 @@ void print_stats(void)
+ 
+ } // namespace
+ 
++// The host's handler for a fault in the guest space (vm_guest_faults)
++uintptr jit_guest_fault(uintptr pc)
++{
++	return guest_fault(pc);
++}
++
+ #if PPC_DIAGNOSTICS
+ /*
+  *  PPC_JIT_CHECK=lo-hi: lockstep checking (bisection with no person in the loop).
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+@@ -250,6 +250,21 @@
+ extern void heathrow_write(uint32, uint32, int);
+ extern void burgundy_write(uint32, uint32, int, bool);
+ 
++#ifdef VM_PORT_PLACES_GUEST
++// The NanoKernel 2 route's holes in the guest space, 64 KB multiples: Heathrow's
++// megabyte (its interrupt registers, the davbus codec, the audio DBDMA channels,
++// read and written through device models), the Trampoline's graft at
++// 0x64000000, and the InfoRecord pages, whose bank page the kernel chooses
++static const uint32 vm_guest_holes[3][2] = {
++	{ 0xf3000000, 0x100000 }, { 0x64000000, 0x180000 }, { 0x5fff0000, 0x10000 } };
++static inline bool vm_guest_hole(uint32 a)
++{
++	for (int k = 0; k < 3; k++)
++		if ((uint32)(a - vm_guest_holes[k][0]) < vm_guest_holes[k][1])
++			return true;
++	return false;
++}
++#endif
+ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+ {
+ 	uintptr a = vm_wrap_address(addr);
+@@ -258,6 +273,10 @@
+ 	// the routing below done once by the port's aliases
+ 	extern bool vm_guest_space;
+ 	if (vm_guest_space) return (uint8 *)(VMBaseDiff + a);
++	// The NanoKernel 2 route in it: all but the holes, which the port leaves
++	// unmapped and which take the routing below, device models included
++	extern bool vm_guest_faults;
++	if (vm_guest_faults && !vm_guest_hole(a)) return (uint8 *)(VMBaseDiff + a);
+ #endif
+ #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK) || defined(VM_PORT_PLACES_GUEST)
+ 	extern uint8 gZeroPage[0x3000], gKernelBank[];
+diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs.cpp
+--- a/SheepShaver/jit-test/nk2_stubs.cpp
++++ b/SheepShaver/jit-test/nk2_stubs.cpp
+@@ -26,6 +26,7 @@
+ uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
+ uint32 heathrow_base = 0xf3000000;
+ bool vm_guest_space;		// the port's guest space (vm.hpp): never here, the test places its own memory
++bool vm_guest_faults;		// its NanoKernel 2 route (vm.hpp): never here either
+ uint32 trampoline_stage, trampoline_nk = 0x00f10000;
+ bool trampoline_here, trampoline_done, trampoline_quit;
+ uint32 usb_shim_lo[2] = {0x22d5c0, 0x22eff0}, usb_shim_len[2] = {0x1a00, 0x1450}, usb_shim_rts0 = 0x3ac8;

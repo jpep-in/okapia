@@ -417,7 +417,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3428 @@
+@@ -0,0 +1,3872 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -447,11 +447,13 @@ new file mode 100644
 + *     opcode) or the handler left spcflags non-empty (an interrupt, a cache
 + *     invalidation, the end of the run): translated code is then left.
 + *  4. Translations last while their source is unchanged. An invalidation
-+ *     that touches a block's source marks the block: its entry's first word
-+ *     becomes a branch to its own exit, so that nothing reaches its code again,
-+ *     neither the loop, nor a chained branch, nor the lookup table, before the
-+ *     loop has compared its source words with what memory holds. Equal, the
-+ *     word is put back; different, the block is translated again and its old
++ *     that touches a block's source marks the block, so that nothing reaches
++ *     its code again, neither the loop, nor a chained branch, nor the lookup
++ *     table, before the loop has compared its source words with what memory
++ *     holds. A block some exit was linked to has its entry's first word made a
++ *     branch to its own exit; one nothing is linked to loses only its lookup
++ *     table entry, and no code is written. Equal, the block is entered again
++ *     (its word put back); different, it is translated again and its old
 + *     entry branches to the new one. A bit per 64 bytes of guest memory says
 + *     where some translation came from, so that an invalidation elsewhere
 + *     costs one test.
@@ -551,6 +553,8 @@ new file mode 100644
 +	bool light;				// PPC_JIT_LIGHT=0: every handler call stores and reloads every pinned GPR
 +	bool fp;				// PPC_JIT_FP=0: every FP arithmetic, compare and FPSCR form through its handler
 +	bool crlive;			// PPC_JIT_CRLIVE=0: every exit makes its lazy CR field, whatever the target does with it
++	bool calive;			// PPC_JIT_CALIVE=0: every form that writes XER[CA] stores it, whatever follows
++	bool rstack;			// PPC_JIT_RSTACK=0: no return stack, bl a plain branch and blr through the lookup table
 +	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
 +	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
 +	unsigned n_decline;
@@ -724,31 +728,38 @@ new file mode 100644
 +       LDRH_W_X = 0x78606800, STRH_W_X = 0x78206800 };
 +
 +// A 32-bit logical immediate (AND, ORR, EOR), if v has one: a rotated run of
-+// ones, replicated. Every PowerPC rotate mask but all ones has one.
++// ones, replicated. Every PowerPC rotate mask but all ones has one. In
++// constant time: most constants a block loads have none, and a search over
++// sizes and rotations was 7% of cpu_codegen's time.
++inline uint32 ror32(uint32 v, unsigned r) { return r == 0 ? v : (v >> r) | (v << (32 - r)); }
 +bool logic_imm32(uint32 v, uint32 *enc)
 +{
 +	if (v == 0 || v == 0xffffffff)
 +		return false;
-+	for (unsigned size = 2; size <= 32; size <<= 1) {
-+		const uint32 mask = size == 32 ? 0xffffffff : (1u << size) - 1;
-+		const uint32 e = v & mask;
-+		bool rep = true;
-+		for (unsigned i = size; i < 32; i += size)
-+			if (((v >> i) & mask) != e) { rep = false; break; }
-+		if (!rep)
-+			continue;
-+		for (unsigned r = 0; r < size; r++) {
-+			const uint32 p = r == 0 ? e : (((e << r) | (e >> (size - r))) & mask);
-+			if (p != 0 && p != mask && (p & (p + 1)) == 0) {
-+				const unsigned ones = __builtin_popcount(p);
-+				const uint32 imms = ((~(size - 1) << 1) & 0x3f) | (ones - 1);
-+				*enc = (r << 16) | (imms << 10);
-+				return true;
-+			}
-+		}
-+		return false;
++	// The smallest element v replicates: each such period is a rotation of v into itself
++	unsigned size = 32;
++	while (size > 2 && v == ror32(v, size / 2))
++		size /= 2;
++	const uint32 mask = size == 32 ? 0xffffffff : (1u << size) - 1;
++	const uint32 e = v & mask;				// neither 0 nor mask, as v is neither
++	const unsigned ones = __builtin_popcount(e);
++	unsigned r;								// e rotated left by r: the run at bit 0
++	if (e & 1) {
++		// The run may wrap: its zeros must be one run that does not
++		const uint32 z = ~e & mask;
++		const unsigned tz = __builtin_ctz(z);
++		if ((z >> tz) != (1u << (size - ones)) - 1)
++			return false;
++		r = (ones - tz) & (size - 1);
++	} else {
++		const unsigned tz = __builtin_ctz(e);
++		if ((e >> tz) != (1u << ones) - 1)
++			return false;
++		r = size - tz;
 +	}
-+	return false;
++	const uint32 imms = ((~(size - 1) << 1) & 0x3f) | (ones - 1);
++	*enc = (r << 16) | (imms << 10);
++	return true;
 +}
 +// opc: 0 AND, 1 ORR, 2 EOR, 3 ANDS; rd = rn OP v, through IP1 when v has no encoding
 +void logic_wimm(int opc, int rd, int rn, uint32 v);
@@ -790,6 +801,42 @@ new file mode 100644
 +	for (int hw = 1; hw < 4; hw++)
 +		if ((v >> (16 * hw)) & 0xffff)
 +			movw(3, true, rd, (v >> (16 * hw)) & 0xffff, hw);
++}
++
++/*
++ *  The return stack (PPC_JIT_RSTACK): bl pushes {host return address, guest
++ *  return PC} on the host stack and calls the target's translation with BL;
++ *  blr compares LR with the top and returns with RET on a match, so that the
++ *  host's return predictor sees a call and its return. The pairs live in a
++ *  window of RS_BYTES that jit_enter aligns the stack pointer into, under a
++ *  sentinel holding the frame's stack pointer: any exit finds the frame from
++ *  the stack pointer alone, a miss empties the stack, a push that fills the
++ *  window keeps only itself.
++ */
++const uint32 RS_BYTES = 4096;		// 254 calls deep
++const int RS_LOG = 12;
++// AND or ORR (opc 0, 1) of an X register with the window's low bits (low) or
++// with the rest: no flag is set
++inline void rs_logic(int opc, int rd, int rn, bool low)
++{
++	const uint32 immr = low ? 0 : 64 - RS_LOG, imms = low ? RS_LOG - 1 : 63 - RS_LOG;
++	emit(0x92400000 | ((uint32)opc << 29) | (immr << 16) | (imms << 10) | (rn << 5) | rd);
++}
++// SP back to the frame jit_enter made, from anywhere in the window: the
++// sentinel's first word. x17 only.
++void rs_to_frame(void)
++{
++	ADD_xi(IP1, SP, 0);
++	rs_logic(1, IP1, IP1, true);			// the window's top - 1
++	emit(0xf8400000 | ((uint32)(-15 & 0x1ff) << 12) | (IP1 << 5) | IP1);	// LDUR x17, [x17, #-15]
++	ADD_xi(SP, IP1, 0);
++}
++// SP to the empty stack, the sentinel on top
++void rs_reset(int tmp)
++{
++	ADD_xi(tmp, SP, 0);
++	rs_logic(1, tmp, tmp, true);
++	SUB_xi(SP, tmp, 15);
 +}
 +
 +/*
@@ -856,6 +903,7 @@ new file mode 100644
 +uint32 *exit_via[EXIT_KINDS];		// w0 = the guest PC to go on at; x1 = the site to link, for EXIT_UNLINKED
 +uint32 *exit_nostore;				// the register file is already the truth
 +uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
++uint32 *return_miss;				// w0 = the PC a blr goes to, the return stack's top another: emptied, the lookup
 +uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
 +uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
 +uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
@@ -905,6 +953,8 @@ new file mode 100644
 +	}
 +}
 +
++void emit_exit_w0(void);
++
 +void build_thunks(powerpc_cpu *cpu)
 +{
 +	powerpc_registers *regs = ppc_jit_access::regs(cpu);
@@ -921,6 +971,16 @@ new file mode 100644
 +	STP_x(23, 24, SP, 48);
 +	STP_x(25, 26, SP, 64);
 +	STP_x(27, 28, SP, 80);
++	if (sw.rstack) {
++		// The return stack's window: the stack pointer aligned down to
++		// RS_BYTES, and a sentinel at its top that no return matches (an odd
++		// PC), holding the frame's own stack pointer for every exit
++		ADD_xi(IP0, SP, 0);
++		rs_logic(0, IP1, IP0, false);		// AND x17, x16, #~(RS_BYTES - 1)
++		ADD_xi(SP, IP1, 0);
++		movw(2, true, IP1, 1, 0);			// MOVZ x17, #1
++		STP_x_pre(IP0, IP1, SP, -16);
++	}
 +	MOV_ximm(X_REGS, (uintptr)regs);
 +	MOV_ximm(X_BASE, guest_base());
 +	MOV_ximm(X_SIZE, guest_size());
@@ -936,6 +996,8 @@ new file mode 100644
 +	STR_wi(W_CR, X_REGS, OFF_CR);
 +	STR_wi(0, X_REGS, OFF_PC);
 +	exit_nostore = code_ptr;
++	if (sw.rstack)
++		rs_to_frame();
 +	MOV_xx(0, 1);
 +	LDP_x(19, 20, SP, 16);
 +	LDP_x(21, 22, SP, 32);
@@ -943,7 +1005,13 @@ new file mode 100644
 +	LDP_x(25, 26, SP, 64);
 +	LDP_x(27, 28, SP, 80);
 +	LDP_x_post(29, 30, SP, 96);
-+	RET();
++	// With the return stack, translated code's calls leave the host's return
++	// predictor entries no RET takes: a RET here would be predicted to the
++	// last of them, and the loop is always where it goes
++	if (sw.rstack)
++		BR(30);
++	else
++		RET();
 +
 +	for (int k = 0; k < EXIT_KINDS; k++) {
 +		exit_via[k] = code_ptr;
@@ -954,6 +1022,14 @@ new file mode 100644
 +		ADD_xi(3, 3, 1);
 +		STR_xi(3, 2, 0);
 +		B_to(k == EXIT_LEAVE ? exit_nostore : exit_store);
++	}
++
++	// A blr whose PC is not the return stack's top: out of the block, which a
++	// block rewritten in a loop retranslates and syncs each time
++	return_miss = code_ptr;
++	if (sw.rstack) {
++		rs_reset(1);
++		emit_exit_w0();
 +	}
 +
 +	// Called with w0 = the instruction's PC, w1 = its opcode, x2 = its handler,
@@ -1159,8 +1235,10 @@ new file mode 100644
 +	uint32 src;				// its source words, in src_words
 +	uint32 n;				// how many: the instructions [pc, pc + 4n)
 +	uint32 extent;			// the furthest end any of its translations had, for code_bits
-+	uint32 head;			// its entry's own first word, while it is marked
++	uint32 head;			// its entry's own first word, while it is marked and patched
 +	bool marked;
++	bool patched;			// marked by its entry made a branch to marked_exit
++	bool linked_in;			// some exit was linked to one of its translations in this generation
 +};
 +// 2^16 slots, 32 K translations, by default: 4 MB of table, 2 MB of source words,
 +// 16 MB of code. A port with the memory, for a guest that translates more, builds
@@ -1189,7 +1267,7 @@ new file mode 100644
 +const size_t CODE_BITS_SIZE = (size_t)1 << 23;
 +uint8 *code_bits;
 +
-+inline unsigned block_hash(uint32 pc) { return ((pc >> 2) ^ (pc >> 18)) & (BLOCK_SLOTS - 1); }
++inline unsigned block_hash(uint32 pc) { return ((pc >> 2) * 0x9e3779b1u) >> (32 - BLOCK_BITS); }	// Fibonacci: neighbours apart
 +
 +block_entry *block_find(uint32 pc)
 +{
@@ -1243,8 +1321,9 @@ new file mode 100644
 +struct stats_t {
 +	unsigned long blocks, guest_insns, host_words, handlers;
 +	unsigned long entries, flushes, invalidations, inval_hits, links;
-+	unsigned long inval_all, marks, kept, retranslated, in_place, unannounced;
++	unsigned long inval_all, marks, marks_patched, kept, retranslated, in_place, unannounced;
 +	unsigned long cr_dead;			// exits that left a dead CR field unmade
++	unsigned long ca_dead;			// forms that left a dead CA unwritten
 +	unsigned long gslot_blocks, gslot_loads;	// blocks with a GPR copy in w29, and the loads of it emitted
 +} stats;
 +
@@ -1370,7 +1449,7 @@ new file mode 100644
 +const unsigned MAX_STUBS = 2 * MAX_INSNS;
 +
 +// Code emitted out of line, after the block's end
-+enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE, STUB_HANDLER, STUB_FP };
++enum { STUB_EXIT, STUB_EXIT_DYNAMIC, STUB_MEM, STUB_LEAVE, STUB_HANDLER, STUB_FP, STUB_RETURN };
 +struct stub_t {
 +	int kind;
 +	uint32 *branch;			// the branch to it, to be fixed
@@ -1651,6 +1730,70 @@ new file mode 100644
 +	}
 +	return false;
 +}
++
++// XER[CA] liveness within a block. A form that writes CA need not compute it
++// when a later form of the same block writes CA before anything reads it:
++// the words between are read ahead from guest memory, and every one of them,
++// the writer that ends the scan included, is then translated into this block,
++// since none ends a block (no branch, no trap, no FPU form, which NanoKernel
++// 2's blocks end before, no SheepShaver opcode) and the scan stops at the
++// block's last word. The block's source compare covers them. A handler among
++// them may leave translated code (spcflags), CA unwritten: the guest resumes
++// at the next word, which writes CA before reading it, as an exit with a dead
++// CR field assumes (cr_field_dead_at). What reads CA, and what is not known,
++// ends the scan with CA live.
++enum { CA_NEUTRAL, CA_KILL, CA_LIVE };
++int ca_effect(uint32 op)
++{
++	const int opcd = op >> 26;
++	switch (opcd) {
++	case 8: case 12: case 13:							// subfic addic addic.
++		return CA_KILL;
++	case 7: case 10: case 11: case 14: case 15:			// mulli cmpli cmpi addi addis
++	case 20: case 21: case 23:							// rlwimi rlwinm rlwnm
++	case 24: case 25: case 26: case 27: case 28: case 29:	// ori oris xori xoris andi. andis.
++	case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39:
++	case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:	// integer loads and stores, lmw, stmw
++		return CA_NEUTRAL;
++	case 31: {
++		const int xo = (op >> 1) & 0x3ff, xo9 = xo & 0x1ff;
++		switch (xo) {
++		case 824: case 792:								// srawi sraw
++			return CA_KILL;
++		case 0: case 32:								// cmp cmpl
++		case 28: case 60: case 124: case 284: case 316: case 412: case 444: case 476:	// logic
++		case 24: case 536: case 26: case 922: case 954:	// slw srw cntlzw extsh extsb
++		case 23: case 55: case 87: case 119: case 151: case 183: case 215: case 247:
++		case 279: case 311: case 343: case 375: case 407: case 439: case 662: case 918:	// indexed loads and stores
++			return CA_NEUTRAL;
++		}
++		switch (xo9) {
++		case 8: case 10:								// subfc addc
++			return CA_KILL;
++		case 11: case 40: case 75: case 104: case 235: case 266: case 459: case 491:	// mulhwu subf mulhw neg mullw add divwu divw
++			return CA_NEUTRAL;
++		}
++		return CA_LIVE;
++	}
++	}
++	return CA_LIVE;
++}
++
++// Whether the CA the form at pc writes is dead: written again, within a
++// block's reach and pc's page (mapped), before anything reads it
++bool ca_dead_after(uint32 pc)
++{
++	if (!sw.calive || sw.helpers)
++		return false;
++	const uint32 last = blk_pc + 4 * (sw.block_max - 1), page_end = (pc | 0xfff) + 1;
++	for (uint32 a = pc + 4; a <= last && a > pc && a < page_end; a += 4) {
++		const int e = ca_effect(vm_read_memory_4(a));
++		if (e != CA_NEUTRAL)
++			return e == CA_KILL;
++	}
++	return false;
++}
++
 +// The block ends at a branch to target: the lazy field made whole unless the
 +// target, among the words translated so far, writes it before reading it
 +void materialise_for(uint32 target)
@@ -1963,6 +2106,228 @@ new file mode 100644
 +	}
 +}
 +
++// The return stack's counters, with PPC_JIT_STATS: returns by RET, misses,
++// pushes, full windows, misses on an empty stack
++uint64 rs_count[5];
++inline void rs_counted(int k)
++{
++	if (!sw.stats)
++		return;
++	MOV_ximm(IP0, (uintptr)&rs_count[k]);
++	LDR_xi(IP1, IP0, 0);
++	ADD_xi(IP1, IP1, 1);
++	STR_xi(IP1, IP0, 0);
++}
++
++// Whether bl to target pushes on the return stack: not a bl to the next
++// word, the way code reads its own address (mflr after it), which never
++// returns; not when exits are not linked (PPC_JIT_CHAIN, PPC_JIT_CHECK)
++bool rs_call(uint32 target, uint32 from)
++{
++	const int dir = target <= from ? CHAIN_BACK : CHAIN_FORWARD;
++	return sw.rstack && sw.chain && target != from + 4 && (sw.chain_kinds & CHAIN_BRANCH) && (sw.chain_kinds & dir);
++}
++
++// bl from `from` to target, LR already written and x16 = from + 4, CR
++// complete: the pair pushed, then BL to the target's translation once the
++// loop has linked it. The callee's blr returns, by RET, to the word after the
++// BL: a static exit to from + 4. A push that fills the window moves itself to
++// the bottom of an empty stack.
++void emit_call_static(uint32 target, uint32 from)
++{
++	uint32 *spent = NULL, *flagged = NULL;
++	if (target <= from) {
++		SUB_wi(W_BUDGET, W_BUDGET, 1);
++		spent = CBZ_w_fwd(W_BUDGET);
++		LDR_wi(IP1, X_REGS, OFF_SPCFLAGS);
++		flagged = CBNZ_w_fwd(IP1);
++	}
++	uint32 * const adr = code_ptr;
++	emit(0x10000000 | IP1);							// ADR x17, ret (below)
++	STP_x_pre(IP1, IP0, SP, -16);
++	rs_counted(2);
++	ADD_xi(IP1, SP, 0);
++	rs_logic(0, IP1, IP1, true);
++	uint32 * const full = CBZ_w_fwd(IP1);
++	uint32 * const site = code_ptr;
++	emit(0x94000000);								// BL, to `unlinked` until linked
++	uint32 * const ret = code_ptr;
++	{
++		const uint32 off = (uint32)((const char *)ret - (const char *)adr);
++		*adr |= ((off & 3) << 29) | (((off >> 2) & 0x7ffff) << 5);
++	}
++	emit_exit_static(from + 4, from, CHAIN_BRANCH);
++	fix26(site, code_ptr);							// unlinked
++	MOV_wimm(0, target);
++	ADR_to(1, site);
++	B_to(exit_via[EXIT_UNLINKED]);
++	fix19(full, code_ptr);
++	rs_counted(3);
++	LDP_x(IP0, IP1, SP, 0);
++	ADD_xi(SP, SP, RS_BYTES - 32);
++	STP_x(IP0, IP1, SP, 0);
++	B_to(site);
++	if (spent) {
++		fix19(spent, code_ptr);
++		MOV_wimm(0, target);
++		B_to(exit_via[EXIT_BUDGET]);
++		fix19(flagged, code_ptr);
++		MOV_wimm(0, target);
++		B_to(exit_via[EXIT_FLAGS]);
++	}
++}
++
++// bctrl or blrl from `from` to the guest PC in w0, LR written, CR complete:
++// the lookup of emit_exit_w0, and on a hit the pair pushed and BLR to the
++// translation, the callee's blr returning by RET to the word after it
++void emit_call_w0(uint32 from)
++{
++	if (!sw.lut || !sw.rstack || !sw.chain || !(sw.chain_kinds & CHAIN_BRANCH)) {
++		emit_exit_w0();
++		return;
++	}
++	SUB_wi(W_BUDGET, W_BUDGET, 1);
++	uint32 *spent = CBZ_w_fwd(W_BUDGET);
++	LDR_wi(IP0, X_REGS, OFF_SPCFLAGS);
++	uint32 *flagged = CBNZ_w_fwd(IP0);
++	MOV_ximm(2, (uintptr)lut);
++	logic_reg(false, 2, false, 1, 0, 0, 1, 16);		// EOR w1, w0, w0, LSR #16
++	if (sw.lut_bits) UBFX_w(1, 1, 2, sw.lut_bits);
++	else MOV_ww(1, XZR);
++	addsub_reg(true, false, false, 1, 2, 1, 0, 4);		// ADD x1, x2, x1, LSL #4
++	LDR_wi(3, 1, 0);
++	logic_reg(false, 2, false, 3, 3, 0);				// EOR w3, w3, w0
++	uint32 *miss = CBNZ_w_fwd(3);
++	LDR_xi(2, 1, 8);
++	uint32 * const adr = code_ptr;
++	emit(0x10000000 | IP1);							// ADR x17, ret (below)
++	MOV_wimm(IP0, from + 4);
++	STP_x_pre(IP1, IP0, SP, -16);
++	rs_counted(2);
++	ADD_xi(IP1, SP, 0);
++	rs_logic(0, IP1, IP1, true);
++	uint32 * const full = CBZ_w_fwd(IP1);
++	uint32 * const call = code_ptr;
++	BLR(2);
++	{
++		const uint32 off = (uint32)((const char *)code_ptr - (const char *)adr);
++		*adr |= ((off & 3) << 29) | (((off >> 2) & 0x7ffff) << 5);
++	}
++	emit_exit_static(from + 4, from, CHAIN_BRANCH);
++	fix19(full, code_ptr);
++	rs_counted(3);
++	LDP_x(IP0, IP1, SP, 0);
++	ADD_xi(SP, SP, RS_BYTES - 32);
++	STP_x(IP0, IP1, SP, 0);
++	B_to(call);
++	fix19(miss, code_ptr);
++	B_to(exit_via[EXIT_TABLE]);
++	fix19(spent, code_ptr);
++	B_to(exit_via[EXIT_BUDGET]);
++	fix19(flagged, code_ptr);
++	B_to(exit_via[EXIT_FLAGS]);
++}
++
++// Whether the blr at pc jumps rather than returns: LR set in the block by
++// mtlr from a register computed in the straight line of code before it (the
++// 68k emulator's dispatch, rlwimi then mtlr then blr) or loaded from anywhere
++// but the stack frame (a table), not loaded from the frame (an epilogue) or
++// copied. Such a blr goes through the lookup table, inline, as any computed
++// jump: the return stack would miss there every time, through one shared
++// indirect branch. A guess either way costs time, never correctness. A block
++// with no mtlr is answered at its start: cpu_codegen retranslates one 300,000
++// times. The register's writer is looked for up to 16 words before the block,
++// in pc's page (mapped).
++bool lr_computed(uint32 pc)
++{
++	if (!sw.rstack)
++		return false;
++	int rs = -1;
++	for (uint32 a = pc, n = 0; (a & 0xfff) && (a > blk_pc || (rs >= 0 && n < 16)); ) {
++		a -= 4;
++		if (a < blk_pc)
++			n++;
++		const uint32 op = vm_read_memory_4(a);
++		const int opcd = op >> 26, rd = (op >> 21) & 31, ra = (op >> 16) & 31, rb = (op >> 11) & 31;
++		const int xo = (op >> 1) & 0x3ff;
++		if (opcd == 18 || ((opcd == 16 || opcd == 19) && (op & 1)))
++			return false;						// LR written by a branch, or not straight-line code
++		if ((opcd == 16 || (opcd == 19 && (xo == 16 || xo == 528))) && (rd & 0x14) == 0x14)
++			return false;						// a branch always taken: what is before is not on the way
++		if (rs < 0) {
++			if ((op & 0xfc1fffff) == 0x7c0803a6)		// mtlr rS
++				rs = rd;
++			continue;
++		}
++		switch (opcd) {
++		case 7: case 8: case 12: case 13: case 14: case 15:	// mulli subfic addic addic. addi addis
++			if (rd == rs) return true;
++			break;
++		case 20: case 21: case 23: case 24: case 25: case 26: case 27: case 28: case 29:
++			if (ra == rs) return true;			// rotates and immediate logic
++			break;
++		case 32: case 33: case 34: case 35: case 40: case 41: case 42: case 43:
++			if (rd == rs) return ra != 1;		// loaded: from the frame, a return address
++			break;
++		case 46:
++			if (rs >= rd) return ra != 1;		// lmw
++			break;
++		case 31:
++			switch (xo) {
++			case 28: case 60: case 124: case 284: case 316: case 412: case 476:
++			case 24: case 536: case 792: case 824: case 26: case 922: case 954:
++				if (ra == rs) return true;		// logic, shifts, counts, extends: rA
++				break;
++			case 444:
++				if (ra == rs) return rd != rb;	// or, but mr is a copy
++				break;
++			case 23: case 55: case 87: case 119: case 279: case 311: case 343: case 375:
++			case 534: case 790: case 20:
++				if (rd == rs) return true;		// loaded through an index: a table
++				break;
++			case 339:
++				if (rd == rs) return false;		// mfspr: LR saved in a register
++				break;
++			default:
++				switch (xo & 0x1ff) {
++				case 266: case 10: case 138: case 40: case 8: case 136: case 104:
++				case 235: case 75: case 11: case 491: case 459: case 202: case 234:
++					if (rd == rs) return true;	// arithmetic: rD
++					break;
++				}
++			}
++			break;
++		}
++	}
++	return false;
++}
++
++// blr to the guest PC in w0, CR complete: RET to the pair on top when its PC
++// is w0's, the lookup table otherwise, the stack emptied (a longjmp, a return
++// to a caller entered from the loop)
++void emit_return_w0(void)
++{
++	if (!sw.rstack) {
++		emit_exit_w0();
++		return;
++	}
++	LDP_x(2, 1, SP, 0);
++	addsub_reg(true, true, true, XZR, 1, 0);		// CMP x1, x0
++	uint32 * const miss = Bcond_fwd(CC_NE);
++	rs_counted(0);
++	ADD_xi(SP, SP, 16);
++	emit(0xd65f0000 | (2 << 5));					// RET x2
++	fix19(miss, code_ptr);
++	rs_counted(1);
++	if (sw.stats) {
++		addsub_imm(true, true, true, XZR, 1, 1);	// CMP x1, #1: the sentinel
++		uint32 * const kept = Bcond_fwd(CC_NE);
++		rs_counted(4);
++		fix19(kept, code_ptr);
++	}
++	B_to(return_miss);
++}
++
 +/*
 + *  Forms translated
 + */
@@ -2161,8 +2526,12 @@ new file mode 100644
 +		ADD_xi(IP0, IP0, 1);
 +	else if (c_kind == CIN_CA)
 +		addsub_reg(true, false, false, IP0, IP0, 3);
-+	LSR_xi(3, IP0, 32);
-+	STRB_wi(3, X_REGS, OFF_XER_CA);
++	if (ca_dead_after(cx.pc))
++		stats.ca_dead++;
++	else {
++		LSR_xi(3, IP0, 32);
++		STRB_wi(3, X_REGS, OFF_XER_CA);
++	}
 +	const int d = rdst(rd, 0);		// not IP0: a record materialises the lazy field first, with IP0
 +	MOV_ww(d, IP0);
 +	rput(rd, d);
@@ -2291,6 +2660,14 @@ new file mode 100644
 +	else {
 +		SXTW_x(IP0, s_);
 +		ASRV_x(IP1, IP0, b);
++		if (ca_dead_after(cx.pc)) {
++			stats.ca_dead++;
++			MOV_ww(a, IP1);
++			rput(ra, a);
++			if (op & 1)
++				emit_record(a);
++			return T_NEXT;
++		}
 +		LSLV_x(3, IP1, b);
 +		logic_reg(true, 2, false, 3, 3, IP0);			// EOR x3, x3, x16: the bits lost, nonzero
 +		addsub_reg(true, true, false, 4, XZR, 3);		// NEG x4, x3
@@ -2310,7 +2687,11 @@ new file mode 100644
 +{
 +	const int rs = (op >> 21) & 31, ra = (op >> 16) & 31, sh = (op >> 11) & 31;
 +	const int s_ = rget(rs, 1), a = rdst(ra, 0);
-+	if (sh == 0) {
++	if (ca_dead_after(cx.pc)) {
++		stats.ca_dead++;
++		if (sh == 0) MOV_ww(a, s_);
++		else ASR_wi(a, s_, sh);
++	} else if (sh == 0) {
 +		STRB_wi(XZR, X_REGS, OFF_XER_CA);
 +		MOV_ww(a, s_);
 +	} else {
@@ -2443,6 +2824,13 @@ new file mode 100644
 +	const bool lk = op & 1;
 +	if (opcd == 18) {						// b, bl, ba, bla
 +		const uint32 target = ((op & 2 ? 0 : cx.pc) + ((int32)(op << 6) >> 6)) & ~3u;
++		if (lk && rs_call(target, cx.pc)) {
++			materialise_for(target);
++			MOV_wimm(IP0, cx.pc + 4);
++			STR_wi(IP0, X_REGS, OFF_LR);
++			emit_call_static(target, cx.pc);
++			return T_END;
++		}
 +		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
 +		materialise_for(target);
 +		emit_exit_static(target, cx.pc, CHAIN_BRANCH);
@@ -2464,10 +2852,13 @@ new file mode 100644
 +	LDR_wi(0, X_REGS, xo == 16 ? OFF_LR : OFF_CTR);
 +	logic_wimm(0, 0, 0, ~3u);
 +	if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
-+	if (emit_bc_tests(op, STUB_EXIT_DYNAMIC, 0))
++	const bool ret = xo == 16 && !lk && !lr_computed(cx.pc);		// blr and its conditional forms: the return stack's
++	if (emit_bc_tests(op, ret ? STUB_RETURN : STUB_EXIT_DYNAMIC, 0))
 +		return T_NEXT;
 +	materialise();
-+	emit_exit_w0();
++	if (ret) emit_return_w0();
++	else if (lk && xo == 528) emit_call_w0(cx.pc);	// bctrl; a blrl is a jump more often than a call
++	else emit_exit_w0();
 +	return T_END;
 +}
 +
@@ -3310,10 +3701,12 @@ new file mode 100644
 +			B_to(exit_via[EXIT_LEAVE]);
 +			break;
 +		case STUB_EXIT_DYNAMIC:
++		case STUB_RETURN:
 +			if (t.lazy >= 0)
 +				emit_materialise(t.lazy, t.lazy_unsigned);
 +			emit_fprf(t.fprf, t.fprf_single);
-+			emit_exit_w0();
++			if (t.kind == STUB_RETURN) emit_return_w0();
++			else emit_exit_w0();
 +			break;
 +		}
 +	}
@@ -3412,6 +3805,7 @@ new file mode 100644
 +		made[n_made++] = e;
 +		e->extent = pc + 4;
 +		e->versions = 0;
++		e->linked_in = false;
 +	}
 +	e->code = start;
 +	e->marked_exit = marked_exit;
@@ -3444,25 +3838,56 @@ new file mode 100644
 + */
 +
 +// Nothing reaches the block's code before the loop has compared its source.
-+// Between write_begin and write_done.
++// Its code is reached by the loop, which tests marked, by the lookup table,
++// and by exits linked to it, which linked_in counts (an old entry branching
++// on to a new one was a translation of the same block, linked to or not). With
++// none linked, the lookup table's entry is all there is to take away: no code
++// is written, no write window opened, no instruction cache cleaned. A program
++// that rewrites and calls a function (cpu_codegen, a JIT's code reached through
++// a pointer) pays only the translation. mark_writing: a window open, closed by
++// mark_done.
++bool mark_writing;
++
 +void mark_block(block_entry *e)
 +{
 +	if (e->marked)
 +		return;
-+	e->head = *e->code;
-+	patch_word(e->code, branch_word(e->code, e->marked_exit));
++	if (e->linked_in) {
++		if (!mark_writing) {
++			write_begin();
++			mark_writing = true;
++		}
++		e->head = *e->code;
++		patch_word(e->code, branch_word(e->code, e->marked_exit));
++		e->patched = true;
++		stats.marks_patched++;
++	} else {
++		lut_entry &l = lut[lut_index(e->pc)];
++		if (l.pc == e->pc) {
++			l.pc = 1;					// odd: never a guest PC
++			l.code = NULL;
++		}
++		e->patched = false;
++	}
 +	e->marked = true;
 +	stats.marks++;
++}
++
++void mark_done(void)
++{
++	if (mark_writing) {
++		write_done();
++		mark_writing = false;
++	}
 +}
 +
 +void mark_all(void)
 +{
 +	if (n_made == 0)
 +		return;
-+	write_begin();
 +	for (unsigned i = 0; i < n_made; i++)
 +		mark_block(made[i]);
-+	write_done();
++	mark_done();
 +}
 +
 +bool source_equal(const block_entry *e)
@@ -3493,9 +3918,11 @@ new file mode 100644
 +		return e->code;
 +	if (source_equal(e)) {
 +		if (e->marked) {
-+			write_begin();
-+			patch_word(e->code, e->head);
-+			write_done();
++			if (e->patched) {
++				write_begin();
++				patch_word(e->code, e->head);
++				write_done();
++			}
 +			e->marked = false;
 +			stats.kept++;
 +		}
@@ -3596,14 +4023,17 @@ new file mode 100644
 +{
 +	int n = snprintf(buf, size,
 +		"blocks=%lu guest=%lu words=%lu handlers=%lu entries=%lu links=%lu flushes=%lu inval=%lu all=%lu hits=%lu "
-+		"marks=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
-+		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu gslot=%lu/%lu",
++		"marks=%lu patched=%lu kept=%lu again=%lu in_place=%lu unannounced=%lu "
++		"exits budget=%llu unlinked=%llu table=%llu leave=%llu flags=%llu marked=%llu crdead=%lu cadead=%lu "
++		"rstack=%llu/%llu push=%llu full=%llu empty=%llu gslot=%lu/%lu",
 +		stats.blocks, stats.guest_insns, stats.host_words, stats.handlers, stats.entries, stats.links, stats.flushes,
 +		stats.invalidations, stats.inval_all, stats.inval_hits,
-+		stats.marks, stats.kept, stats.retranslated, stats.in_place, stats.unannounced,
++		stats.marks, stats.marks_patched, stats.kept, stats.retranslated, stats.in_place, stats.unannounced,
 +		(unsigned long long)exit_count[EXIT_BUDGET], (unsigned long long)exit_count[EXIT_UNLINKED],
 +		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
 +		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
++		stats.ca_dead, (unsigned long long)rs_count[0], (unsigned long long)rs_count[1],
++		(unsigned long long)rs_count[2], (unsigned long long)rs_count[3], (unsigned long long)rs_count[4],
 +		stats.gslot_blocks, stats.gslot_loads);
 +	return n;
 +}
@@ -3638,6 +4068,8 @@ new file mode 100644
 +	sw.light = env_ulong("PPC_JIT_LIGHT", 1) != 0;
 +	sw.fp = env_ulong("PPC_JIT_FP", 1) != 0;
 +	sw.crlive = env_ulong("PPC_JIT_CRLIVE", 1) != 0;
++	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
++	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
 +	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
 +	sw.n_decline = 0;
 +	if (const char *d = getenv("PPC_JIT_DECLINE"))
@@ -3751,18 +4183,28 @@ new file mode 100644
 +	// A block that touches [start, end) begins at most MAX_INSNS - 1 words
 +	// before it: looked up word by word in a short range, the whole list in a long one
 +	const uint32 lo = start >= 4 * (MAX_INSNS - 1) ? (start - 4 * (MAX_INSNS - 1)) & ~3u : 0;
-+	write_begin();
 +	if ((end - lo) / 4 <= n_made) {
-+		for (uint32 pc = lo; pc < end; pc += 4) {
++		// A block starts only in 64 bytes that code_bits has: the others are
++		// passed whole (a 16-byte range took 71 lookups, now 16 at most
++		// where no other code lies near it)
++		for (uint32 pc = lo; pc < end; ) {
++			const uint32 a = pc >> 6;
++			if (!(code_bits[a >> 3] & (1 << (a & 7)))) {
++				if ((pc | 63) == 0xffffffff)
++					break;
++				pc = (pc | 63) + 1;
++				continue;
++			}
 +			block_entry *e = block_find(pc);
 +			if (e && pc + 4 * e->n > start)
 +				mark_block(e);
++			pc += 4;
 +		}
 +	} else
 +		for (unsigned i = 0; i < n_made; i++)
 +			if (made[i]->pc < end && made[i]->pc + 4 * made[i]->n > start)
 +				mark_block(made[i]);
-+	write_done();
++	mark_done();
 +}
 +
 +void ppc_jit_arm64_forget(powerpc_cpu *cpu)
@@ -3796,8 +4238,10 @@ new file mode 100644
 +		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
 +			// Its exit branches straight here from now on
 +			write_begin();
-+			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
++			*site = (*site & 0xfc000000) | ((uint32)(code - site) & 0x03ffffff);	// B, or a call's BL
 +			write_end(site, site + 1);
++			if (block_entry *t = block_find(pc))
++				t->linked_in = true;		// a mark must write its entry from now on
 +			stats.links++;
 +		}
 +		site_generation = flush_generation;
@@ -3846,3 +4290,69 @@ new file mode 100644
 +
 +#endif /* __aarch64__ */
 +#endif /* PPC_ENABLE_JIT_ARM64 */
+diff --git a/SheepShaver/jit-test/vectors/selfmod.txt b/SheepShaver/jit-test/vectors/selfmod.txt
+--- a/SheepShaver/jit-test/vectors/selfmod.txt
++++ b/SheepShaver/jit-test/vectors/selfmod.txt
+@@ -37,3 +37,8 @@
+ # the new one, and the translator forgets everything when one block has had
+ # too many (r5 = r6 = 2 * 500500)
+ selfmod_rewritten_in_turn|7fc802a6 48000005 7d2802a6 39490058 60000000 7d8903a6 7d6902a6 716b7fff 7cc65a14 7cc65a14 656b38a5 916a0000 916a0008 386a0000 388a0010 18000003 48000021 48000025 7c053000 4082000c 4200ffc8 48000004 7fc803a6 4e800020 38a50000 4e800020 38a50000 4e800020|GPR12=000003e8|GPR5=000f4628 GPR6=000f4628 CTR=00000000
++# The same return target, its word rewritten every other call (addi r8, r8,
++# (r12 >> 1) + 1): no exit is linked to it, so a mark takes away only its
++# lookup table entry, and the calls that leave the word as it was keep the
++# translation. r8 = 1 + 1 + 2 + 2 + 3 + 3.
++selfmod_return_target_unlinked|7fc802a6 39800000 39000000 4800001d 39080001 398c0001 2c0c0006 4082fff0 7fc803a6 4e800020 7d4802a6 3d603908 5580f87e 7d6b0214 396b0001 916a0000 386a0000 388a0004 18000003 4e800020||GPR8=0000000c GPR12=00000006
+diff --git a/SheepShaver/jit-test/vectors/calive.txt b/SheepShaver/jit-test/vectors/calive.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/calive.txt
+@@ -0,0 +1,20 @@
++# XER[CA] liveness within a block (patch 0027): a form whose CA a later form of the block writes
++# before anything reads it leaves CA unwritten; what reads it in between, or a branch, keeps it.
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++# addi, then addic r7, r4, 0 clears CA, which addze reads: r8 = 0 (the addic before it is dead only if it is one)
++ca_dead_then_read|38c3ffff 30e40000 7d090194|GPR3=00000005 GPR4=00000001 GPR9=00000000|GPR8=00000000 XER=00000000
++# addic r6, r3, -1 sets CA, dead: addic r7, r4, 0 clears it before addze reads it (r6 still computed)
++ca_dead_writer|30c3ffff 30e40000 7d090194|GPR3=00000005 GPR4=00000001 GPR9=00000000|GPR6=00000004 GPR8=00000000 XER=00000000
++# addic sets CA; a branch skips the addic that would clear it, and addze after it reads it: r8 = 1
++ca_live_across_branch|30c3ffff 48000008 30e40000 7d090194|GPR3=00000005 GPR4=00000001 GPR9=00000000|GPR6=00000004 GPR7=00000000 GPR8=00000001 XER=00000000
++# srawi of a negative odd number sets CA, dead: srawi of a positive one clears it before addze (r5 = -8)
++ca_srawi_dead|7c650e70 7c860e70 7d090194|GPR3=fffffff1 GPR4=00000011 GPR9=00000000|GPR5=fffffff8 GPR6=00000008 GPR8=00000000 XER=00000000
++# srawi sets CA, addze reads it before the next srawi clears it: r8 = 1
++ca_srawi_live|7c650e70 7d090194 7c860e70|GPR3=fffffff1 GPR4=00000011 GPR9=00000000|GPR5=fffffff8 GPR6=00000008 GPR8=00000001 XER=00000000
++# sraw sets CA, dead: a second sraw clears it, mfxer reads 0 (r5 = -4)
++ca_sraw_dead_mfxer|7c655630 7c865630 7d0102a6|GPR3=fffffff1 GPR4=00000011 GPR10=00000002|GPR5=fffffffc GPR6=00000004 GPR8=00000000
++# sraw sets CA, mfxer reads it before the second sraw clears it: r8 = 0x20000000
++ca_sraw_live_mfxer|7c655630 7d0102a6 7c865630|GPR3=fffffff1 GPR4=00000011 GPR10=00000002|GPR5=fffffffc GPR6=00000004 GPR8=20000000 XER=00000000
++# addc then adde: a carry chain, CA live between them; subfic sets CA, dead, subfc writes it last
++ca_addc_adde_subfic_subfc|7cc32014 7ce54914 21430000 7d641810|GPR3=ffffffff GPR4=00000002 GPR5=00000001 GPR9=00000010|GPR6=00000001 GPR7=00000012 GPR10=00000001 GPR11=fffffffd XER=20000000
+diff --git a/SheepShaver/jit-test/vectors/rstack.txt b/SheepShaver/jit-test/vectors/rstack.txt
+new file mode 100644
+--- /dev/null
++++ b/SheepShaver/jit-test/vectors/rstack.txt
+@@ -0,0 +1,24 @@
++# The return stack (patch 0027): bl pushes {host return, guest return}, blr compares LR with the top
++# and returns by RET on a match, through the lookup table otherwise.
++# Copyright (C) 2026  Jonathan Pepin
++# SPDX-License-Identifier: GPL-2.0-or-later
++# A loop calls a leaf 1,000 times: the call pushes, the return compares and RETs (r8 = 3 * 1000)
++rstack_call_loop|7fc802a6 39000000 392003e8 7d2903a6 48000011 4200fffc 7fc803a6 4e800020 39080003 4e800020||GPR8=00000bb8 CTR=00000000
++# Two levels of calls; the inner one returns by bgelr once r10 reaches 100, by blr before (r10 = 200, r11 = 99)
++rstack_conditional_return|7fc802a6 39400000 39600000 392000c8 7d2903a6 48000011 4200fffc 7fc803a6 4e800020 7fe802a6 4800000d 7fe803a6 4e800020 394a0001 2c0a0064 4c800020 396b0001 4e800020||GPR10=000000c8 GPR11=00000063 CTR=00000000
++# g returns with f's own LR, past f's frame: the top pair is not LR's, the stack is emptied, the lookup goes on (r8 = 50)
++rstack_longjmp|7fc802a6 39000000 39200032 7d2903a6 48000015 39080001 4200fff8 7fc803a6 4e800020 7fe802a6 48000011 39080064 7fe803a6 4e800020 7fe803a6 4e800020||GPR8=00000032 CTR=00000000
++# The callee returns to LR + 4, skipping the word after its call: a miss (r8 = 20)
++rstack_return_past|7fc802a6 39000000 39200014 7d2903a6 48000019 39080064 39080001 4200fff4 7fc803a6 4e800020 7d8802a6 398c0004 7d8803a6 4e800020||GPR8=00000014 CTR=00000000
++# Recursion 600 calls deep, ten times: deeper than the window, whose last push then empties it (r8 = 10 * 600 * 3)
++rstack_deep_recursion|7fc802a6 39000000 3920000a 7d2903a6 38600258 48000011 4200fff8 7fc803a6 4e800020 7c0802a6 9421fff0 90010008 39080001 3863ffff 2c030000 41820008 4bffffe5 80010008 7c0803a6 38210010 39080002 4e800020||GPR8=00004650 GPR3=00000000 CTR=00000000
++# A callee reads its own address with bl to the next word and mflr, then returns (r8 = 30)
++rstack_bl_next|7fc802a6 39000000 3920001e 7d2903a6 48000011 4200fffc 7fc803a6 4e800020 7fe802a6 48000005 7d8802a6 7fe803a6 39080001 4e800020||GPR8=0000001e GPR12=10004028 CTR=00000000
++# bctrl through a function pointer, 100 times, into a function that calls another by bl: both push (r8 = 100 * 5)
++rstack_bctrl|7fc802a6 39000000 39400064 3d201000 61294030 7d2903a6 4e800421 394affff 2c0a0000 4082fff0 7fc803a6 4e800020 7fe802a6 48000011 7fe803a6 39080002 4e800020 39080003 4e800020||GPR8=000001f4 GPR10=00000000 CTR=10004030
++# blrl to the function in LR, 50 times: a jump with link, no push; its blr goes through the lookup (r8 = 50 * 7)
++rstack_blrl|7fc802a6 39000000 39400032 3d201000 61294030 7d2803a6 4e800021 394affff 2c0a0000 4082fff0 7fc803a6 4e800020 39080007 4e800020||GPR8=0000015e GPR10=00000000
++# A called function dispatches 100 times by rlwinm, add, mtlr, blr to two handlers, then returns: the computed blr is a jump, the function's blr a return (r8 = 50 + 500)
++rstack_computed_dispatch|7fc802a6 39000000 4800000d 7fc803a6 4e800020 7fe802a6 39400000 3cc01000 60c64034 55451f38 7ca62a14 7ca803a6 4e800020 39080001 4800000c 3908000a 48000004 394a0001 2c0a0064 4180ffd8 7fe803a6 4e800020||GPR8=00000226 GPR10=00000064
++# The same dispatch through a table of handler addresses loaded from r7, not r1: a jump (r8 = 50 + 500)
++rstack_table_dispatch|7fc802a6 39000000 4800000d 7fc803a6 4e800020 7fe802a6 39400000 7c270b78 3cc01000 60c6404c 90c7fff0 3cc01000 60c64054 90c7fff4 5545177a 7ca72a14 80a5fff0 7ca803a6 4e800020 39080001 4800000c 3908000a 48000004 394a0001 2c0a0064 4180ffd4 7fe803a6 4e800020||GPR8=00000226 GPR10=00000064

@@ -41,10 +41,9 @@ index db37688d..b387d710 100644
 +lvx_low_memory|90600100 90800104 90a00108 90c0010c 7c2050ce 7c2069ce 806e0000 808e0004 80ae0008 80ce000c|GPR3=01020304 GPR4=05060708 GPR5=090a0b0c GPR6=0d0e0f10 GPR10=00000100 GPR13=10008030 GPR14=10008030|GPR3=01020304 GPR4=05060708 GPR5=090a0b0c GPR6=0d0e0f10 STRAYS=0
 +stvx_kernel_data_alias|7c2050ce 7c2069ce 3ce06900 80c7e00c 80a7e008 8087e004 8067e000|GPR10=10008000 GPR13=5fffe000 M10008000=11223344 M10008004=55667788 M10008008=99aabbcc M1000800c=ddeeff00|GPR3=11223344 GPR4=55667788 GPR5=99aabbcc GPR6=ddeeff00 STRAYS=0
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-index 758778bf..0f250398 100644
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -348,6 +348,7 @@ inline void ADR_to(int rd, const uint32 *to)
+@@ -352,6 +352,7 @@ inline void ADR_to(int rd, const uint32 *to)
  inline void CSET_w(int rd, int cc) { emit(0x1a800400 | (XZR << 16) | ((cc ^ 1) << 12) | (XZR << 5) | rd); }
  inline void REV_w(int rd, int rn) { emit(0x5ac00800 | (rn << 5) | rd); }
  inline void REV16_w(int rd, int rn) { emit(0x5ac00400 | (rn << 5) | rd); }
@@ -52,7 +51,7 @@ index 758778bf..0f250398 100644
  inline void SXTH_w(int rd, int rn) { bitfield(false, 0, rd, rn, 0, 15); }
  inline void BFI_w(int rd, int rn, int lsb, int width) { bitfield(false, 1, rd, rn, (32 - lsb) & 31, width - 1); }
  inline void UBFX_w(int rd, int rn, int lsb, int width) { bitfield(false, 2, rd, rn, lsb, lsb + width - 1); }
-@@ -470,6 +471,8 @@ const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
+@@ -517,6 +518,8 @@ const uint32 OFF_CTR = offsetof(powerpc_registers, ctr);
  const uint32 OFF_RESERVE_VALID = offsetof(powerpc_registers, reserve_valid);
  const uint32 OFF_RESERVE_ADDR = offsetof(powerpc_registers, reserve_addr);
  const uint32 OFF_FPSCR = offsetof(powerpc_registers, fpscr);
@@ -61,7 +60,7 @@ index 758778bf..0f250398 100644
  // powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
  // order (ppc_jit_arm64_init checks it)
  const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
-@@ -1376,6 +1379,8 @@ int cr_effect(uint32 op, int f)
+@@ -1455,6 +1458,8 @@ int cr_effect(uint32 op, int f)
  		case 790: case 918: case 20: case 1014: case 86: case 54: case 278: case 246:
  		case 598: case 854: case 339: case 467: case 371:	// indexed loads and stores, cache hints, mfspr mtspr mftb
  			return rc ? CR_LIVE : CR_NEUTRAL;
@@ -70,7 +69,7 @@ index 758778bf..0f250398 100644
  		case 28: case 60: case 124: case 284: case 316: case 412: case 444: case 476:
  		case 24: case 536: case 792: case 824: case 26: case 922: case 954:	// logic, shifts, cntlzw, extsh, extsb
  			return rc && f == 0 ? CR_KILL : CR_NEUTRAL;
-@@ -1499,6 +1504,7 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
+@@ -1642,6 +1647,7 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
  		case 151: case 215: case 407: case 662: case 150: case 918: rd_mask = D | B | A0; return true;
  		case 183: case 247: case 439: rd_mask = D | A | B; wr_mask = A; return true;
  		case 86: case 54: case 278: case 246: case 1014: case 982: case 470: rd_mask = A0 | B; return true;
@@ -78,7 +77,7 @@ index 758778bf..0f250398 100644
  		case 598: case 854: return true;								// sync, eieio
  		case 339: case 19: case 371: wr_mask = D; return true;			// mfspr mfcr mftb
  		case 467: case 144: rd_mask = D; return true;					// mtspr mtcrf
-@@ -2421,6 +2427,39 @@ int translate_dcbz(uint32 op)
+@@ -2812,6 +2818,39 @@ int translate_dcbz(uint32 op)
  	return T_NEXT;
  }
  
@@ -118,7 +117,7 @@ index 758778bf..0f250398 100644
  // Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
  // [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
  // gGuestSize with no flag set. Outside the block, a stub has the cold thunk
-@@ -2993,6 +3032,8 @@ int translate_native(uint32 op)
+@@ -3384,6 +3423,8 @@ int translate_native(uint32 op)
  		case 727: return translate_mem(op, M_STFD, false, true);	// stfdx
  		case 759: return translate_mem(op, M_STFD, true, true);	// stfdux
  		case 1014: return translate_dcbz(op);

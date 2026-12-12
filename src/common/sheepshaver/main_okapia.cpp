@@ -91,7 +91,17 @@ uint8 gZeroPage[0x3000];
 // NanoKernel 2: one bank for [0x68fb0000, 0x69400000), the v1 Kernel Data included (0x68ffe000).
 // The kernel's reserved area ends at HTABORG 0x69000000 + the HTAB, which NanoKernel 2 sizes from PhysicalMemorySize:
 // 2 MB up to 256 MB, 4 MB above (Mac RAM 256 MB + the area): [0x68fb2000, 0x69400000) for 256 MB under 2.27.
-uint8 gKernelBank[0x450000];
+// Page-aligned for the guest space, which aliases it whole (guest-space.md): 64 KB, Circle's page.
+alignas (65536) uint8 gKernelBank[0x450000];
+// The guest space: VMBaseDiff is its base when there is one, and vm.hpp then
+// answers VMBaseDiff + a on SheepShaver's route (vm_guest_space, set once the
+// ROM says which route this is; docs/notes/research/guest-space.md)
+static bool s_bGuestSpace;
+bool vm_guest_space;
+// The NanoKernel 2 route in the guest space (step 4): RAM, banks and ROM at
+// their guest addresses, vm.hpp's holes with no access and the translator's
+// fault path for them (vm_guest_faults)
+bool vm_guest_faults;
 uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
 // The machine Mac OS is told it runs on. Upstream tells every ROM it is a Power Macintosh 9500. A New World "Mac OS
 // ROM" file on SheepShaver's route (NanoKernel 1: 8.5 to 9.0.4) is told what it was made for, an iMac (Gestalt 406,
@@ -198,6 +208,30 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     gGuestLow  = s_Layout.nRAMBase;
     gGuestSize = s_Layout.nEnd - s_Layout.nRAMBase;
 
+    // The guest space, where the board has one: the block, the kernel bank and the
+    // bank's page that the InfoRecord pages 0x5fffe000 and 0x5ffff000 name on this
+    // route, each at its guest address; the zero page is G's own first page. The
+    // block's alias runs to the end of its last page, inside the claim's arena.
+    vm_guest_space = false;
+    s_bGuestSpace = false;
+    if (unsigned char *pSpace = MacGuestSpaceReserve ())
+    {
+        const size_t nBlock = (s_nMacMemorySize + 0xffff) & ~(size_t) 0xffff;
+        if (MacGuestSpaceAlias (pSpace, gGuestLow, s_pMacMemory, nBlock)
+            && MacGuestSpaceAlias (pSpace, 0x68fb0000, gKernelBank, sizeof gKernelBank)
+            && MacGuestSpaceAlias (pSpace, 0x5fff0000, &gKernelBank[0x68ff0000 - 0x68fb0000], 0x10000))
+        {
+            VMBaseDiff = (uintptr) pSpace;
+            s_bGuestSpace = true;
+            CLogger::Get ()->Write (FROM, LogNotice, "Guest space at %p: the block, the kernel bank and its InfoRecord alias",
+                                    pSpace);
+        }
+        else
+        {
+            CLogger::Get ()->Write (FROM, LogWarning, "Guest space refused: the windows instead");
+        }
+    }
+
     RAMBase     = s_Layout.nRAMBase;
     RAMSize     = s_Layout.nRAMSize;
     RAMBaseHost = Mac2HostAddr (RAMBase);
@@ -273,6 +307,45 @@ uintptr SignalStackBase (void)
  *  ever booted, and says which of the six nanokernels it carries.
  */
 
+#if defined (PPC_ENABLE_JIT_ARM64) && defined (__aarch64__)
+extern uintptr jit_guest_fault (uintptr nPC);
+static uintptr_t GuestSpaceFault (uintptr_t nPC)
+{
+    return jit_guest_fault (nPC);
+}
+#endif
+
+// The NanoKernel 2 route in the guest space, once the ROM chose it: the RAM at
+// logical 0 and the ROM at its two BAT addresses, aliased from the block, and the
+// holes vm.hpp lists, where a load or store faults to the translator's stub. The
+// block and the kernel bank stay as aliased; the InfoRecord page's alias becomes a
+// hole. False, the windows and vm.hpp's routing as before, if any of it fails:
+// none of it changes what those read.
+static bool GuestSpaceForNanoKernel2 (void)
+{
+#if defined (PPC_ENABLE_JIT_ARM64) && defined (__aarch64__)
+    unsigned char *pSpace = (unsigned char *) VMBaseDiff;
+    const uintptr nBlockDiff = MacLayoutBaseDiff (&s_Layout, s_pMacMemory);   // the block's own host address of a guest one
+    uint8 *pRAM = (uint8 *) (nBlockDiff + nk2_ram_base);
+    uint8 *pROM = (uint8 *) (nBlockDiff + nk2_rom_base);
+    bool bOK = MacGuestSpaceOnFault (GuestSpaceFault)
+               && MacGuestSpaceAlias (pSpace, 0, pRAM, nk2_ram_size)
+               && MacGuestSpaceAlias (pSpace, 0xffc00000, pROM, 0x400000)
+               && MacGuestSpaceAlias (pSpace, 0x68000000, pROM + 0x300000, 0x100000);
+    for (unsigned k = 0; bOK && k < sizeof vm_guest_holes / sizeof vm_guest_holes[0]; k++)
+    {
+        bOK = MacGuestSpaceHole (pSpace, vm_guest_holes[k][0], vm_guest_holes[k][1]);
+    }
+    if (bOK)
+    {
+        CLogger::Get ()->Write (FROM, LogNotice, "Guest space: NanoKernel 2's RAM and ROM aliased, its devices, graft and InfoRecord by fault");
+        return true;
+    }
+    CLogger::Get ()->Write (FROM, LogNotice, "Guest space: NanoKernel 2 keeps its windows");
+#endif
+    return false;
+}
+
 bool MacROMLoad (const char *pFileName)
 {
     FILE *pFile = fopen (CardPath (pFileName), "rb");
@@ -331,6 +404,15 @@ bool MacROMLoad (const char *pFileName)
             RAMBase = 0;    // the Mac sees its RAM at logical 0 (RAMBaseHost unchanged)
             memset (RAMBaseHost, 0, 0x3000);
         }
+    }
+    // SheepShaver's route, and the NanoKernel 2 route with its holes (guest-space.md,
+    // steps 2 and 4). Before InitAll, the first to write Low Memory, so that it is
+    // written where it is read.
+    vm_guest_faults = s_bGuestSpace && nk2_version != 0 && GuestSpaceForNanoKernel2 ();
+    vm_guest_space = s_bGuestSpace && nk2_version == 0;
+    if (vm_guest_space)
+    {
+        memset ((void *) VMBaseDiff, 0, 0x10000);
     }
     return true;
 }

@@ -77,7 +77,22 @@ END
 `check` is a hash of what the test computed or drew (the window read from the frame buffer at any depth), or
 CoreMark's and Embench's own verdict: two runs that disagree on it did not do the same work. The two clocks are
 both written so that a Macintosh whose clock drifts shows it (`run.py` says so above 2 %). Embench's global scale
-factor (`gsf`) grows until a program runs half a second; Embench's score divides by it.
+factor (`gsf`) grows until a program runs half a second; Embench's score divides by it. **So compare `cpu_coremark` and `emb_`
+by their own scores, never by their times**: a faster run does more work, and can take longer. The guest space
+made 8.6's CoreMark ×1.13 faster on the M4 and its time 1.6 s longer, 400 000 iterations against 300 000,
+and Embench ×1.22 faster with its times unchanged, every `gsf` larger (2026-12-11). Embench's speed is `gsf` over
+the time.
+
+**`emb_xgboost` alone moves by ×0.8 to ×1.3 between runs of one binary** on the M4 (speed 1,640 to 2,610 over a
+dozen stored series of 9.2.2), so a best of three can show a ×0.90 that is not there. Run for 17 s instead of
+0.6 s, the old and new block hash gave 1,820 and 1,717 against 1,730 and 1,965, with the profile all in
+translated code (2026-12-11). Read one Embench program's ratio only past that spread; the geometric mean holds.
+The cause is the host's branch predictor, not the translator: Instruments' CPU Counters (`xctrace record
+--template 'CPU Counters'`, bottleneck mode) put the engine's work thrown away by mispredictions at 26 % in the fast
+runs and 42 % in the slow ones, with speed over useful share constant (52 to 54) across six runs. A throwaway build
+that retranslated everything every second, shifted by 16 more bytes each time, changed it in steps within one run
+(42.5, 29.3, 46.2, 31.1, 39.4 %…), and the same shift eight retranslations later gave it back (42.5 then 39.2 %, 29.3 then
+30.1 %): where the tree walk's branches land in host memory decides how they alias in the predictor.
 
 ```
 RETRO68=~/github-repositories/Retro68-build ./scripts/build-okapiabench.sh   # build/okapiabench/OkapiaBench.bin, fat

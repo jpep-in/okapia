@@ -266,6 +266,13 @@ heap.
        - **`sc` translated, `0067`**: the five stores of `nk2_raise_exception(0xc00)` and an exit to the vector. M4,
          best of three against `0066`: `tb_traps` 0.468 to 0.436 s. From `0064` to `0067`, 9.2.2 on the M4:
          `tb_traps` 0.933 to 0.436 s, `tb_memory` ×1.6, QuickDraw ×1.05 to ×1.3, the whole bench 64.6 to 62.6 s.
+       - **The same on the Pi 4** (2026-12-11, through the rig: 9.2.2, three rounds alternated, kernels built
+         through `0064` and through `0067`): `tb_traps` 8.77 to 4.34 s (×2.02), `tb_memory` ×1.49, QuickDraw ×1.05
+         to ×1.11, `qd_text` at every depth 261.7 to 252.8 s, the whole bench 649 to 624 s (×1.04); `cpu_codegen`
+         0.86 to 0.94 s, its translation a little longer; checksums identical. Unlike `0064`, what the M4 gained
+         the Pi gains. On 8.6 (same kernels, three rounds) it barely shows: 647.0 to 643.7 s (×1.005), CoreMark
+         2,859 to 2,942 it/s, Embench 1,147 both ways, no test past the spread, `tb_traps` included: the
+         gain is the NanoKernel 2 route's.
        - **Why `0064` costs the Pi**: the profiler on 8.6, the same bench without and with it (743.7 against
          738.4 s on core 0): thunks −21.6 s and `mem_cold_offset` −6.9 s, but translated code +32.4 s. The stub's two
          window compares and its two taken branches cost the A72 what the C path cost it; the M4's wide core does

@@ -19,6 +19,7 @@
 #define _okapia_mac_ram_circle_h
 
 #include <stddef.h>
+#include <stdint.h>
 
 // What every engine adds on top of the Mac's RAM, so that the first claim is
 // big enough for the second engine too and the block is never re-taken.
@@ -35,5 +36,27 @@
 // quietly served from a second block, because that is the bug this exists to
 // prevent and it should be read about, not survived.
 extern void *MacRamClaim (size_t nBytes);
+
+// The PowerPC engine's guest space (docs/notes/research/guest-space.md): 4 GB
+// at G where G + a guest address is that address's byte, for translated code
+// and vm.hpp with no check. MacGuestSpaceReserve gives it fresh at each call
+// (memory where nothing is aliased, read and written as any: one page behind
+// them all on the Pi), or 0 where the board has none or the switch is off
+// (OKAPIA_GUEST_SPACE=1, guestspace=1), which the engine then does without. MacGuestSpaceAlias puts
+// host memory, the same bytes and not a copy, at G + nGuest; all three
+// multiples of the board's page. A claim replaces the block's pages, so the
+// aliases are made after it, at every start.
+extern unsigned char *MacGuestSpaceReserve (void);
+extern bool MacGuestSpaceAlias (unsigned char *pSpace, unsigned nGuest, void *pHost, size_t nBytes);
+
+// The NanoKernel 2 route's holes (guest-space.md, step 4): MacGuestSpaceHole
+// leaves [nGuest, +nBytes) with no access, so that a load or store there
+// faults; MacGuestSpaceOnFault has the board give such a fault's host PC to
+// pHandler, which answers the PC to resume at, or 0 for a fault that is not
+// the engine's (the board then stops as it would have). Both false where the
+// board has no way to do it.
+typedef uintptr_t TMacGuestFault (uintptr_t nPC);
+extern bool MacGuestSpaceHole (unsigned char *pSpace, unsigned nGuest, size_t nBytes);
+extern bool MacGuestSpaceOnFault (TMacGuestFault *pHandler);
 
 #endif

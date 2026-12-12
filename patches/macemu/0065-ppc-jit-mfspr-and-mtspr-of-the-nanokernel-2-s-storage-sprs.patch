@@ -22,7 +22,7 @@ to 0.540 s, tb_memory 0.162 to 0.114 s, QuickDraw 5 to 27 % faster,
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -111,6 +111,19 @@
+@@ -113,6 +113,19 @@ static const uint32 nk2_version = 0;
  // which raises FP-unavailable as a real PowerPC does
  extern uint32 nk2_msr;
  uint32 jit_fp_off;
@@ -42,7 +42,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // jit_ppc_host_poll ran powerpc_check_ticks: the loop then does what the
  // interpreter's loop does at the same seam (NanoKernel 2)
  bool jit_polled;
-@@ -2552,12 +2565,29 @@
+@@ -2943,12 +2956,29 @@ int translate_xer(uint32 op, bool to)
  }
  
  // mfspr/mtspr LR and CTR

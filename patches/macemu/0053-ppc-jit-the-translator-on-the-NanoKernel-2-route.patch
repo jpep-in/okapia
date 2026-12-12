@@ -30,7 +30,7 @@ undone, then translated, and compares.
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -42,10 +42,12 @@
+@@ -44,10 +44,12 @@
  #include "sysdeps.h"
  #include "cpu/vm.hpp"
  #include "cpu/ppc/ppc-cpu.hpp"
@@ -43,7 +43,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  #include <cstddef>
  #include <cstdio>
-@@ -69,23 +71,93 @@ void (*ppc_jit_arm64_irq_hook)(void);
+@@ -71,23 +73,93 @@ void (*ppc_jit_arm64_irq_hook)(void);
  // The block the port placed (vm.hpp): the only memory translated accesses
  // reach without a call
  extern uint32 gGuestLow, gGuestSize;
@@ -137,7 +137,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #endif
  
  // What the translator reads in the CPU
-@@ -104,6 +176,10 @@ struct ppc_jit_access {
+@@ -106,6 +178,10 @@ struct ppc_jit_access {
  	static bool check_spcflags(powerpc_cpu *cpu) { return cpu->check_spcflags(); }
  	static powerpc_spcflags &spcflags(powerpc_cpu *cpu) { return cpu->spcflags(); }
  	static void trigger_interrupt(powerpc_cpu *cpu) { cpu->trigger_interrupt(); }
@@ -148,7 +148,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  typedef ppc_jit_access::instr_info_t instr_info_t;
  typedef void (*handler_fn)(powerpc_cpu *, uint32);
-@@ -439,6 +515,8 @@ uint32 *handler_thunk;				// w0 = PC, w1 = opcode, x2 = handler
+@@ -487,6 +563,8 @@ uint32 *return_miss;				// w0 = the PC a blr goes to, the return stack's top ano
  uint32 *light_thunk;				// the same, for a form whose handler touches no GPR but its fields
  uint32 *mem_cold_thunk;				// x16 = EA - gGuestLow, outside the block: back as host - X_BASE, for [x20, x16]
  uint32 *mem_cold_fp_thunk;			// the same, d16-d31 kept as well
@@ -157,7 +157,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  uint32 *fprf_thunk[2];				// x16 = an FPR's bits: its class into FPSCR[FPRF], as a double [0] or a single [1]
  uint32 *fsave_thunk, *frestore_thunk;	// d16-d31 to fcache_save and back (a stub's call to C)
  uint64 fcache_save[16];
-@@ -448,11 +526,40 @@ uint64 fcache_save[16];
+@@ -496,11 +574,40 @@ uint64 fcache_save[16];
  uint64 mem_cold_offset(uint32 off)
  {
  	const uint32 ea = off + guest_low();
@@ -198,7 +198,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  typedef uint64 (*enter_fn)(void *code);
  enter_fn jit_enter;
-@@ -490,6 +597,50 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -540,6 +647,50 @@ void build_thunks(powerpc_cpu *cpu)
  	powerpc_registers *regs = ppc_jit_access::regs(cpu);
  	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
  		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
@@ -249,7 +249,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	write_begin();
  	uint32 *start = code_ptr;
  
-@@ -644,6 +795,39 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -720,6 +871,39 @@ void build_thunks(powerpc_cpu *cpu)
  	ADD_xi(SP, SP, 144);
  	RET();
  
@@ -289,7 +289,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	// The cached FPRs (d16-d31) around a stub's call to C, which may
  	// clobber them, while the block goes on with them afterwards. Kept in
  	// memory, not on the stack: a handler that leaves exits from inside
-@@ -746,6 +930,8 @@ struct block_entry {
+@@ -824,6 +1008,8 @@ struct block_entry {
  // 16 MB of code. A port with the memory, for a guest that translates more, builds
  // with -DPPC_JIT_BLOCK_BITS=18 (16 MB of table, 8 MB of source words; the code
  // buffer's default grows with it, PPC_JIT_CODE_SIZE).
@@ -298,7 +298,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #ifndef PPC_JIT_BLOCK_BITS
  #define PPC_JIT_BLOCK_BITS 16
  #endif
-@@ -967,6 +1153,8 @@ struct stub_t {
+@@ -1046,6 +1232,8 @@ struct stub_t {
  	int fhost;				// STUB_FP: the host register caching FRT, reloaded after the handler
  	bool fcached;			// d16-d31 hold FPRs there
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
@@ -307,7 +307,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -1003,6 +1191,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -1082,6 +1270,8 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fprf = cx.fprf;
  	t->fprf_single = cx.fprf_single;
  	t->fcached = false;
@@ -316,7 +316,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -1425,11 +1615,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
+@@ -1568,11 +1758,14 @@ bool light_ok(uint32 op, const instr_info_t *ii)
  	switch (op >> 26) {
  	case 6: case 17: case 46: case 47:
  		return false;
@@ -331,7 +331,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			return false;
  		}
  	}
-@@ -2236,6 +2429,28 @@ int translate_dcbz(uint32 op)
+@@ -2627,6 +2820,28 @@ int translate_dcbz(uint32 op)
  enum { M_LWZ, M_LBZ, M_LHZ, M_LHA, M_LWBR, M_LHBR, M_LFS, M_LFD,
         M_STW, M_STB, M_STH, M_STWBR, M_STHBR, M_STFS, M_STFD };
  
@@ -360,7 +360,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // The value stfs stores, as fp_store_single_convert computes it, from FPR r
  // into w3: the bits moved for exponents outside [874, 896], FCVT (rounding
  // as the host's FPCR stands, as the handler's C conversion) inside. No flag.
-@@ -2324,6 +2539,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+@@ -2715,6 +2930,10 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
  	emit(word ^ UXTW);
  	cold->access = word;
  	cold->back = code_ptr;
@@ -371,7 +371,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	switch (kind) {
  	case M_LWZ: case M_LBZ: case M_LHZ: case M_LHA: case M_LWBR: case M_LHBR:
  		if (kind == M_LWZ) REV_w(t, t);
-@@ -2656,6 +2875,26 @@ int translate_fp(uint32 op)
+@@ -3047,6 +3266,26 @@ int translate_fp(uint32 op)
  	return r;
  }
  
@@ -398,7 +398,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  int translate_native(uint32 op)
  {
  	switch (op >> 26) {
-@@ -2688,6 +2927,7 @@ int translate_native(uint32 op)
+@@ -3079,6 +3318,7 @@ int translate_native(uint32 op)
  		case 33: return translate_crop(op, 1, false, true);			// crnor
  		case 193: return translate_crop(op, 2, false, false);		// crxor
  		case 289: return translate_crop(op, 2, true, false);		// creqv
@@ -406,7 +406,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		}
  		return T_NONE;
  	}
-@@ -2757,6 +2997,8 @@ int translate_native(uint32 op)
+@@ -3148,6 +3388,8 @@ int translate_native(uint32 op)
  		case 150: return translate_stwcx(op);
  		case 19: return translate_mfcr(op);
  		case 144: return translate_mtcrf(op);
@@ -415,7 +415,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		case 598: case 854:								// sync, eieio
  		case 278: case 246: case 54: case 86: case 470:	// dcbt, dcbtst, dcbst, dcbf, dcbi
  			return T_NEXT;								// kpx's nop
-@@ -2831,6 +3073,30 @@ void emit_stubs(void)
+@@ -3222,6 +3464,30 @@ void emit_stubs(void)
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
  		case STUB_MEM:
@@ -446,7 +446,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			// The access again, as vm.hpp routes it: [x20, x16], x16 the
  			// thunk's offset; the block goes on after its own access
  			BL_to(t.fcached ? mem_cold_fp_thunk : mem_cold_thunk);
-@@ -2900,15 +3166,137 @@ void emit_stubs(void)
+@@ -3293,15 +3559,137 @@ void emit_stubs(void)
  	n_stubs = 0;
  }
  
@@ -584,7 +584,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	cx.cpu = cpu;
  	cx.pc = pc;
  	blk_pc = pc;
-@@ -2927,9 +3315,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -3320,9 +3708,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	bool ended = false;
  	while (n < sw.block_max) {
  		if ((size_t)(code_end - code_ptr) < INSN_MAX_WORDS + TAIL_WORDS + (n_stubs + 4) * STUB_MAX_WORDS) {
@@ -599,7 +599,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		src_words[n_src + n] = opcode;
  		const instr_info_t *ii = ppc_jit_access::decode(cpu, opcode);
  		gslot_before(opcode);
-@@ -2960,6 +3353,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -3353,6 +3746,14 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  		}
  		if (r == T_END) {
  			ended = true;
@@ -614,7 +614,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			break;
  		}
  		cx.pc += 4;
-@@ -3018,6 +3419,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -3412,6 +3813,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	write_end(start, code_ptr);
  	return start;
  }
@@ -622,7 +622,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  /*
   *  Coherence: marks, and the compare that lifts them
-@@ -3092,10 +3494,16 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
+@@ -3519,10 +3921,16 @@ uint32 *resolve(powerpc_cpu *cpu, block_entry *e, uint32 **site)
  		if (e->src + e->n == n_src)
  			n_src = e->src;
  		stats.in_place++;
@@ -639,7 +639,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	uint32 * const code = compile_block(cpu, e->pc);		// a flush empties the table: e is gone then
  	if (generation == flush_generation) {
  		write_begin();
-@@ -3135,12 +3543,296 @@ void print_stats(void)
+@@ -3562,12 +3970,296 @@ void print_stats(void)
  	char line[1024];
  	ppc_jit_arm64_report(line, sizeof line);
  	fprintf(stderr, "ppc-jit: %s\n", line);
@@ -936,7 +936,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #ifndef JIT_PPC_OWN_MEMORY
  void *jit_ppc_host_alloc_code(size_t size)
  {
-@@ -3168,6 +3860,7 @@ void jit_ppc_host_poll(void)
+@@ -3595,6 +4287,7 @@ void jit_ppc_host_poll(void)
  		return;
  	poll_next = now + poll_period;
  	powerpc_check_ticks();
@@ -944,9 +944,9 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  #endif
  }
  #endif
-@@ -3185,6 +3878,11 @@ int ppc_jit_arm64_report(char *buf, size_t size)
- 		(unsigned long long)exit_count[EXIT_TABLE], (unsigned long long)exit_count[EXIT_LEAVE],
- 		(unsigned long long)exit_count[EXIT_FLAGS], (unsigned long long)exit_count[EXIT_MARKED], stats.cr_dead,
+@@ -3615,6 +4308,11 @@ int ppc_jit_arm64_report(char *buf, size_t size)
+ 		stats.ca_dead, (unsigned long long)rs_count[0], (unsigned long long)rs_count[1],
+ 		(unsigned long long)rs_count[2], (unsigned long long)rs_count[3], (unsigned long long)rs_count[4],
  		stats.gslot_blocks, stats.gslot_loads);
 +#if PPC_DIAGNOSTICS
 +	if (n >= 0 && (size_t)n < size)
@@ -956,7 +956,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	return n;
  }
  
-@@ -3233,9 +3931,30 @@ bool ppc_jit_arm64_init(void)
+@@ -3665,9 +4363,30 @@ bool ppc_jit_arm64_init(void)
  	sw.code_size = env_ulong("PPC_JIT_CODE_SIZE", (size_t)16 * 1024 * 1024 << (BLOCK_BITS - 16)) & ~(size_t)4095;	// grows with the table
  	if (sw.code_size < 256 * 1024)
  		sw.code_size = 256 * 1024;
@@ -987,7 +987,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	sw.poison = 0;
  	if (const char *p = getenv("PPC_JIT_POISON")) {
  		if (strstr(p, "flags")) sw.poison |= POISON_FLAGS;
-@@ -3367,6 +4086,30 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3809,6 +4528,30 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  		if (flush_pending)
  			flush_all(cpu);
  		const uint32 pc = regs->pc;
@@ -1018,7 +1018,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		uint32 *code;
  		if (block_entry *e = block_find(pc)) {
  			code = resolve(cpu, e, &site);
-@@ -3375,15 +4118,58 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
+@@ -3817,17 +4560,60 @@ bool ppc_jit_arm64_execute(powerpc_cpu *cpu)
  			code = compile_block(cpu, pc);
  		if (site && site_generation == flush_generation && sw.chain && pc >= sw.chain_lo && pc < sw.chain_hi) {
  			// Its exit branches straight here from now on
@@ -1026,8 +1026,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			const uint64 lt = xl.on ? xl_cpu() : 0;
 +#endif
  			write_begin();
- 			*site = 0x14000000 | ((uint32)(code - site) & 0x03ffffff);
+ 			*site = (*site & 0xfc000000) | ((uint32)(code - site) & 0x03ffffff);	// B, or a call's BL
  			write_end(site, site + 1);
+ 			if (block_entry *t = block_find(pc))
+ 				t->linked_in = true;		// a mark must write its entry from now on
  			stats.links++;
 +#if PPC_DIAGNOSTICS
 +			if (xl.on) {

@@ -302,7 +302,9 @@ What a user of the upstream macOS build (kanjitalk755's SDL Basilisk II) sees ch
   unchanged. The boot menu and the Macintosh are on this thread.
 - **The compositor's thread** plays the Pi's core 1 (`BoardWorker*`, `board_desktop.cpp`): the emulation thread
   hands it each frame at the VBL and goes on ([Display](display.md#on-the-boards-second-processor)).
-  `OKAPIA_COMPOSITOR_INLINE=1` keeps the compositor on the emulation thread, for measuring. The tick thread
+  `OKAPIA_COMPOSITOR_INLINE=1` keeps the compositor on the emulation thread, for measuring. `OKAPIA_GUEST_SPACE=1` maps the PowerPC
+  engine's whole 4 GB (`MacGuestSpaceReserve`, `board_desktop.cpp`; [guest space](../notes/research/guest-space.md)),
+  on SheepShaver's route and, with its holes and a fault handler, on the NanoKernel 2 route. The tick thread
   below is the fourth.
 
 **The picture.** Two outputs, `0x00RRGGBB` as on the Pi's (2026-11-22). The menu's (`HostOutputClaim`) is in the

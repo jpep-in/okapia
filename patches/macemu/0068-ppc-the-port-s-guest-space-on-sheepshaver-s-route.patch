@@ -1,0 +1,118 @@
+ppc: the port's guest space on SheepShaver's route
+
+A port that gives every guest address its byte at VMBaseDiff + a, the
+zero page, the Kernel Data bank and the strays included, sets
+vm_guest_space. Okapia does it with aliases of the same memory at the
+guest addresses (docs/notes/research/guest-space.md), on SheepShaver's
+route only; the NanoKernel 2 route has devices that need their hooks.
+
+vm_do_get_real_address then answers VMBaseDiff + a before any of its
+compares. The translator makes every address part of its window: a
+load or store is the access alone, with no range check and no cold
+stub; lmw, stmw, dcbz and the vector forms take the host address with
+no check either. The guest space's last page lies past 2^32, so that an
+access that starts below it and ends above it stays in memory (the
+PowerPC would wrap to 0). Everything is additions: with the flag clear,
+which is every port's case but Okapia's when asked, nothing changes.
+
+Mac OS 8.6 under OkapiaBench on the desktop, the guest space against
+the windows of 0064: the 75 checksums identical, the shutdown clean.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -82,8 +82,14 @@ extern uint32 gGuestLow, gGuestSize;
+ // writer, so that the device models see it.
+ extern uint32 nk2_version, nk2_ram_size, nk2_ram_base;
+ extern uint32 RAMBase, RAMSize, ROMBase;	// PPC_JIT_PERFMAP's traceback lookup (cpu_emulation.h)
++// The port's guest space (vm.hpp): on SheepShaver's route every guest address
++// is at VMBaseDiff + EA, its last page past 2^32 included, and the window is
++// all of it
++extern bool vm_guest_space;
+ static inline uint32 guest_low(void)
+ {
++	if (vm_guest_space)
++		return 0;
+ 	if (nk2_version)
+ 		return 0;
+ 	return gGuestLow;
+@@ -869,6 +875,14 @@ void build_thunks(powerpc_cpu *cpu)
+ 				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
+ 		}
+ 	}
++	if (vm_guest_space) {
++		mem_fast_ok = true;
++		static bool told;
++		if (!told) {
++			told = true;
++			fprintf(stderr, "ppc-jit: SheepShaver's route in the guest space: every address in the window, no check\n");
++		}
++	} else
+ 	if (!nk2_version && mem_fast_ok) {
+ 		// SheepShaver's route: the same bank, which vm.hpp serves from gKernelBank on
+ 		// every route, holds Kernel Data (0x68ffe000) and the ROM's 68k emulator's
+@@ -923,6 +937,8 @@ void build_thunks(powerpc_cpu *cpu)
+ 	MOV_ximm(X_REGS, (uintptr)regs);
+ 	MOV_ximm(X_BASE, guest_base());
+ 	MOV_ximm(X_SIZE, guest_size());
++	if (vm_guest_space)
++		MOV_ximm(X_SIZE, (1ull << 32) + 0x10000);	// the guest space's 4 GB and its last page
+ 	move_pinned(false);
+ 	LDR_wi(W_CR, X_REGS, OFF_CR);
+ 	MOV_wimm(W_BUDGET, sw.budget);
+@@ -3135,6 +3151,13 @@ int translate_mfmsr(uint32 op)
+ // address of EA. The stub's `back` is set by the caller.
+ stub_t *emit_range_check(uint32 len, uint32 opcode)
+ {
++	if (vm_guest_space) {
++		// Every byte has its place (its last page past 2^32 included): no check and
++		// no stub; the caller's writes to the stub land in a scratch one
++		static stub_t none;
++		emit(0x8b204000 | (0 << 16) | (X_BASE << 5) | IP1);	// ADD x17, x20, w0, UXTW
++		return &none;
++	}
+ 	MOV_wimm(IP1, guest_low());
+ 	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
+ 	ADD_xi(IP1, IP0, len - 1);
+@@ -3587,6 +3610,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
+ 		cold->branch = TBZ_fwd(false, IP1, 63);
+ 		cold->ea_reg = ea == 0 ? 0 : -1;
+ 	}
++	if (vm_guest_space) {
++		// In the guest space every EA has its byte at x20 + EA: the access alone, and
++		// the stub taken back (it is the last one added)
++		static stub_t no_stub;
++		code_ptr = check_at;
++		n_stubs--;
++		cold = &no_stub;
++	}
+ 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
+ 	uint32 word = 0;
+ 	int t = -1;										// a load's GPR
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+@@ -253,6 +253,12 @@
+ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+ {
+ 	uintptr a = vm_wrap_address(addr);
++#ifdef VM_PORT_PLACES_GUEST
++	// The port's guest space: every guest address has its byte at VMBaseDiff + a,
++	// the routing below done once by the port's aliases
++	extern bool vm_guest_space;
++	if (vm_guest_space) return (uint8 *)(VMBaseDiff + a);
++#endif
+ #if defined(__APPLE__) && defined(__x86_64__) || defined(MEM_BULK) || defined(VM_PORT_PLACES_GUEST)
+ 	extern uint8 gZeroPage[0x3000], gKernelBank[];
+ 	// NanoKernel 2: Mac OS RAM is logical = physical from 0 (Bank0 at 0), backed by the block's RAM
+diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs.cpp
+--- a/SheepShaver/jit-test/nk2_stubs.cpp
++++ b/SheepShaver/jit-test/nk2_stubs.cpp
+@@ -25,6 +25,7 @@
+ uint8 gKernelBank[0x450000], gGraft64[0x180000], gHeathrowRegs[0x40], gSndCodec[0x100], gSndDma[0x200];
+ uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
+ uint32 heathrow_base = 0xf3000000;
++bool vm_guest_space;		// the port's guest space (vm.hpp): never here, the test places its own memory
+ uint32 trampoline_stage, trampoline_nk = 0x00f10000;
+ bool trampoline_here, trampoline_done, trampoline_quit;
+ uint32 usb_shim_lo[2] = {0x22d5c0, 0x22eff0}, usb_shim_len[2] = {0x1a00, 0x1450}, usb_shim_rts0 = 0x3ac8;

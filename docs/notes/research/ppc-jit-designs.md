@@ -105,7 +105,8 @@ Kernel Data and strays. It costs one `TBZ` and two `SUB`s over Cemu's unchecked 
 Dolphin's non-fastmem table. Take Dolphin's out-of-line slow path layout (already the cold stub) and Cemu's
 `UXTW`-indexed access. Keep Dolphin's table as the documented fallback if a fourth region ever needs to be inline.
 Refuse fastmem on the board; on the desktop it would be a second memory path to test, for a gain the counters have not
-asked for.
+asked for. **Reopened 2026-12-11** with what 0064 measured on the Pi (the stubs cost an A72 what the C path
+did): [the guest space](guest-space.md) maps every page so that SheepShaver's route needs no fault at all.
 
 ## 4. Blocks, chaining, indirect branches, budget
 
@@ -147,6 +148,124 @@ fingerprint as a cheap first test before the byte compare, and its ROM shortcut 
 (the ROM is writable here, unlike Emu68's). Dolphin's 32 B bit is our 64 B `code_bits`. Refuse eager destruction
 through `std::map` and `std::unordered_set` (allocation while the guest runs) and page-wide destruction (a CFM load
 into a page would lose its neighbours' translations).
+
+## 6. Second reading: code that changes, and what else to take
+
+> Reading study of 2026-12-11, after the lazy marks of `0027` ([Engine PowerPC](../../topics/engine-powerpc.md)).
+> The question: is Blue's rule "rewritten code must run 16 times again before it's translated" (`reference/Blue/docs/jit.md`)
+> a principle other translators share, and what else do they do that we don't? Read, not built: Dolphin `44a1e00`,
+> PearPC, Cemu, and newly cloned QEMU, MAME (`ppcdrc`), Xenia, Box64 and FEX (all 2026-12-11). Transmeta's Code Morphing
+> Software is unpublished; its self-modifying code handling is read from Dehnert's SCOPES 2003 slides
+> (complang.tuwien.ac.at/scopes03/slides/dehnert.pdf, slides 13-31), the CGO 2003 paper being unreachable.
+
+**What our workloads do** (`perfreport`, M4, desktop build with the PowerPC translator, 2026-12-11). Retranslations
+of code that really changed are rare; marks that find the source unchanged are common:
+
+| Run | Blocks translated | Changed, retranslated | Marked, source equal (`kept`) |
+|---|---|---|---|
+| 9.2.2 boot to the Finder | 37,950 | 99 | 97 |
+| 9.2.2, PowerPC OkapiaBench, `cpu_codegen` alone | — | +300,214 (all in place) | — |
+| 9.2.2, the rest of the PowerPC bench | +8,000 | +14 | +117,000 |
+| 9.2.2, 68k OkapiaBench (92 tests, the 68k emulator) | +64,400 | +338 | +172,300 |
+| 8.6, 68k OkapiaBench | +33,600 | +6 | +159,400 |
+
+So the 68k emulator, the case Blue's rule was written for (its 222,000 → 140,000 blocks per boot), does not rewrite
+code we retranslate: our source compare already keeps what Blue retranslated.
+
+**The threshold rule elsewhere.**
+- UAE's translator, the one Basilisk shipped: a block runs `optcount[0]` times in the interpreter before it is
+  translated (10 in Basilisk, 4 in UAE), and `invalidate_block()` sets the count back, so the same rule holds after an
+  invalidation (`external/macemu/BasiliskII/src/uae_cpu_2021/compiler/compemu_support.cpp:325`); its lazy flush keeps
+  blocks whose checksum is unchanged. Our 68k translator (`0012`) and our PowerPC translator translate at first run.
+- Dolphin, QEMU, MAME, PearPC, Xenia, Box64 and FEX translate at first run; Cemu interprets first and compiles whole
+  functions on a background thread. Box64 alone has a policy for code written often: 32 "hot page" slots, a page
+  written while protected is interpreted for the next 64 lookups (`box64/src/custommem.c:2597-2713`).
+- DynamoRIO switches a region to per-fragment checking after 10 write faults and back after 20 executions
+  (`core/optionsx.h`, `ro2sandbox_threshold`, `sandbox2ro_threshold`); sandboxing everything costs 14× on SPEC
+  (Bruening and Amarasinghe, CGO 2005, §3.3).
+- The reasoning behind a count is break-even: interpret while the extra cost so far is below the cost of a
+  translation, N = ΔT / (per-run gain). Hu (ISCA 2006, §3.2) derives 25 from interpretation to superblocks and 8,000
+  for a second, optimising tier. Our numbers (~290 ns a retranslation on the M4, of which ~150 ns is the host's
+  icache upkeep, against 10-50 ns saved a run) give 6-30. Blue's 16 sits in that range; its docs give the measured
+  effect, not a derivation.
+
+**How each finds code that changed.**
+
+| | Detection | Unchanged code after an invalidation |
+|---|---|---|
+| Okapia | `icbi`, `MakeDataExecutable`; `code_bits` per 64 B | Marked; compared with its source at its next entry, kept if equal |
+| Dolphin | `icbi` via the interpreter; a bit per 32 B, inline for `dcbf` loops (`JitArm64/JitArm64_LoadStore.cpp:809-870`) | Destroyed, retranslated |
+| QEMU | Stores, by page (`TLB_NOTDIRTY`, `accel/tcg/cputlb.c:1298-1320`); `icbi` does nothing (`target/ppc/mem_helper.c:344-357`) | Destroyed, retranslated |
+| MAME | First word (or all, `PPCDRC_STRICT_VERIFY`) checked at every block entry (`powerpc/ppcdrc.cpp:2175-2207`); `icbi` clears hash slots around the page | Reuse cache keyed on a 32-bit hash of the words (`ppcdrc.cpp:508-551`) |
+| PearPC | `icbi` destroys the whole 4 KB page (`cpu_jitc_aarch64/jitc.cc:722-757`) | Destroyed |
+| Cemu | HLE calls; for generated code a shadow copy, `icbi` compares the 32 B line with it at once (`Cafe/OS/libs/coreinit/coreinit_CodeGen.cpp:97-116`) | Never invalidated |
+| Box64 | Write-protected pages; the mark swaps a jump-table slot, no code written (`dynarec/dynablock.c:294`) | Rehashed at next entry, kept if equal |
+| FEX | Write-protected pages | Whole page destroyed, always recompiled |
+| Transmeta | Sub-page protection; self-revalidating then self-checking translations; *stylized SMC* loads immediates from guest code; translation groups keep several versions (slides 26-31) | Revalidated |
+
+**What to take, by case.**
+- **Unchanged code after an invalidation** (110k-170k a run). Cemu compares when `icbi` comes, not at the next entry;
+  MAME's ICFI does the same per page; MAME, QEMU, Cemu and PearPC's readers all point at it. It is sound under the
+  contract the decode cache already has (every write to code is followed by an invalidation that covers it), and
+  each later write brings its own invalidation and its own compare. It would remove the mark's two patches and two
+  syncs for blocks some exit links to. **Worth: about 40 ms in a two-minute bench on the M4** (170,000 × ~250 ns):
+  tidiness, not speed. Box64's alternative, unlinking through a data slot, costs every linked exit a load.
+- **One block rewritten in a loop** (`cpu_codegen`, 300,000 rewrites, ×0.5 of Blue). Transmeta's stylized SMC fits
+  it exactly (`lis`/`ori` whose immediates change); a count of changed retranslations per block that demotes it to
+  the interpreter (Box64, Blue, DynamoRIO) is simpler. Only that test gains; no real workload measured here does it.
+- **Not coherence, but cheap where we are behind:**
+  - A return stack: `bl` pushes {guest return address, host address}, `blr` compares LR and does `RET` on a match, so
+    the host's return predictor works (Dolphin `JitArm64/Jit.cpp:528-550`, `:780-823`; Box64; FEX; Xenia; Emu68's
+    `ReturnStack`). Our `blr` goes through the inline lookup table (`emit_exit_w0`).
+  - CA kept in the host's C flag between carry instructions, with a backward liveness pass for CA (Dolphin
+    `JitArm64/JitArm64_Integer.cpp:87-143`, `PPCAnalyst.cpp:1014-1044`). We have CR liveness at exits
+    (`cr_field_dead_at`), not CA's.
+  - Idle loops: a self-loop with no stores calls the idle path (Dolphin `PPCAnalyst.cpp:758-815`).
+  - Interrupt checks only on backward branches and indirect exits (Cemu `PPCRecompilerImlGen.cpp:2997-3044`).
+  - Reading `CTR_EL0` IDC/DIC once to skip cache maintenance a core does not need (Box64
+    `dynarec/dynarec_native.c:359-389`); the A72 needs both, the M4 probably not `DC CVAU`.
+- **Refused:** function-level translation (Xenia, Cemu: Mac OS code has no reliable function bounds, and invalidation
+  becomes coarse), hash dispatch at every exit (MAME), page-wide destruction (PearPC, FEX), interpretation first with
+  background compiles (Cemu: a second thread, and the Pi's engines run on core 0).
+
+**The four cheap leads, built and measured (2026-12-12).** M4, desktop build, the PowerPC OkapiaBench (95 timed
+tests); each build against the one before it in alternated runs, best of three per test; seconds are the sum of each
+test's best; ×: the later build's speed over the earlier one's, above 1 faster; "beyond spread": past both builds' own
+run-to-run spread. Every checksum equal in every run.
+
+| Lead | Outcome | 9.2.2, all timed tests | 8.6, all timed tests |
+|---|---|---|---|
+| CA liveness | Kept, `PPC_JIT_CALIVE` | 44.03 → 43.90 s, ×1.003; 7 tests faster beyond spread | 43.84 → 43.85 s, ×1.000; 16 faster, 6 slower by 0.5 to 3.4 %, none of them in the other three runs |
+| Return stack, on top of it | Kept, `PPC_JIT_RSTACK` | 43.90 → 42.62 s, ×1.030; 33 faster, none slower | 43.85 → 42.57 s, ×1.030; 34 faster, none slower |
+| Both, against the build before | | 44.03 → 42.62 s, ×1.033; 40 faster, none slower | 43.84 → 42.57 s, ×1.030; 45 faster, none slower |
+| Idle loops, checks on back edges only | Dropped: we have it, or cannot use it | — | — |
+| `CTR_EL0` IDC/DIC | Dropped: the host libraries do it | — | — |
+
+- **CA liveness.** A carry form whose CA the code after it writes before any form reads it (`ca_dead_after`, a forward
+  scan bounded by the page, as `gslot_choose` is) leaves XER.CA alone. Keeping CA in the host's C flag, Dolphin's other
+  half, does not fit: NZCV holds the lazy CR. On 9.2.2 `cpu_muldiv` ×1.09, `app_adpcm` ×1.09, `app_jpeg_dec` ×1.07,
+  `app_sheet` ×1.05; CoreMark does not move beyond its spread (25,263 and 25,085 it/s). `emb_huffbench` reads ×0.984 in
+  two runs of four with a 1 % spread and ×1.00 in the other two; the pass only removes instructions, so it is taken
+  for the code's layout, and with the return stack on it is ×1.009. The same holds for 8.6's six (`qd_regions`
+  ×0.966 here, ×1.003 to ×1.009 in the other three runs of CA alone); 8.6's gains are the same tests' as 9.2.2's.
+- **Return stack.** `bl` and `bctrl` push {host return address, guest PC} and call with `BL`/`BLR`; a `blr` compares
+  the top with LR and returns with `RET`, so the host's return predictor sees a call and its return (Dolphin's scheme,
+  rewritten for our stack window and exits). QuickDraw is where it pays: on 9.2.2 `qd_windows` ×1.13, `qd_text` ×1.07
+  to ×1.11 over five depths, `qd_copybits` ×1.04 to ×1.11, `tb_textwidth` ×1.09, `emb_depthconv` ×1.07. The first
+  version lost: `cpu_codegen` ×0.89 on 8.6, `tb_traps`, `tb_resources`, `tb_events` ×0.92 to ×0.96. Three causes,
+  each fixed and kept as a pitfall in [Engine PowerPC](../../topics/engine-powerpc.md#pitfalls): the miss path inline
+  doubled every block ending in `blr`, and `cpu_codegen` rewrites one 300,000 times; the ROM uses `mtlr; blrl` as a
+  jump (`0x20300c20` on 9.2.2), so a `blrl` that pushed made the next return miss; and the 68k emulator dispatches
+  with `rlwimi; mtlr; blr`, a jump that missed on an empty stack 395 million times a 9.2.2 run. A `blr` whose LR was
+  computed or loaded from a table in the code before it (`lr_computed`) now stays a jump through the lookup table:
+  misses went from 443 to 45 million a 9.2.2 run, against 3.04 billion returns by `RET`.
+- **Idle loops and back-edge checks.** The checks are already where Cemu puts them: the budget and the flags at
+  backward branches and lookups, none on a forward exit. Dolphin's idle skip advances an emulated clock to the next
+  event; ours is the host's clock, so an idle loop could only sleep, and Mac OS already does (`SynchIdleTime`,
+  MSR[POW]).
+- **`CTR_EL0`.** On macOS `sys_icache_invalidate` already leaves `DC CVAU` out on Apple's cores (IDC set, DIC not),
+  and `CTR_EL0` cannot be read at EL0 there. On the Pi, libgcc's `__aarch64_sync_cache_range` reads it once and skips
+  what IDC and DIC allow; the A72 sets neither.
 
 ## Reusable code
 

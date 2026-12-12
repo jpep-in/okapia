@@ -19,7 +19,7 @@ interpreted forms, checksum identical, the boot and the shutdown clean.
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -130,6 +130,8 @@
+@@ -132,6 +132,8 @@ static inline bool nk2_spr_is_storage(int spr, bool to)
  // every change (heathrow.cpp's hw_sync): the line is up when either is not 0
  extern uint64 *const nk2_check_next_at;
  extern uint8 gHeathrowRegs[0x40];
@@ -28,13 +28,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // jit_ppc_host_poll ran powerpc_check_ticks: the loop then does what the
  // interpreter's loop does at the same seam (NanoKernel 2)
  bool jit_polled;
-@@ -2692,6 +2694,35 @@
- 	fix19(due, code_ptr);
- 	fix19(line, code_ptr);
- 	emit_nk2_slow(op);
-+	return T_END;
-+}
-+
+@@ -3086,6 +3088,35 @@ int translate_mtmsr(uint32 op)
+ 	return T_END;
+ }
+ 
 +// NanoKernel 2's system call: the exception at 0xc00, as execute_syscall
 +// raises it (nk2_raise_exception): SRR0 the next instruction, SRR1 the MSR,
 +// the MSR down to ME, IP and ILE, and on at the vector. 9.2.2's 68k
@@ -61,10 +58,13 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +	MOV_wimm(2, 0x300c00);
 +	addsub_reg(false, false, false, 0, 0, 2);		// the vector
 +	emit_exit_w0();
- 	return T_END;
- }
- 
-@@ -3541,6 +3572,7 @@
++	return T_END;
++}
++
+ int translate_mfmsr(uint32 op)
+ {
+ 	if (!nk2_version)
+@@ -3932,6 +3963,7 @@ int translate_isync(uint32 op)
  int translate_native(uint32 op)
  {
  	switch (op >> 26) {

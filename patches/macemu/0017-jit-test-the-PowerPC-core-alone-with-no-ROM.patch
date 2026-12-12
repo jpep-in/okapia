@@ -909,7 +909,7 @@ diff --git a/SheepShaver/jit-test/README.md b/SheepShaver/jit-test/README.md
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/jit-test/README.md
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,101 @@
 +# testppc: the PowerPC core alone
 +
 +`testppc` runs PowerPC code through kpx_cpu with no ROM and no Macintosh, on the
@@ -976,7 +976,8 @@ new file mode 100644
 +`--stream int 1 2000` and `--stream fp 1 2000` digests with the interpreter's.
 +`PPC_JIT=0` runs it interpreted; the translator's switches (`PPC_JIT_BLOCK=n`,
 +`PPC_JIT_PIN=0`, `PPC_JIT_STATS=n`, `PPC_JIT_DUMP=file`, `PPC_JIT_CODE_SIZE`,
-+`PPC_JIT_FP=0`, `PPC_JIT_CRLIVE=0`, `PPC_JIT_GCACHE=0`)
++`PPC_JIT_FP=0`, `PPC_JIT_CRLIVE=0`, `PPC_JIT_GCACHE=0`, `PPC_JIT_CALIVE=0`,
++`PPC_JIT_RSTACK=0`)
 +are read from the environment, so `PPC_JIT_BLOCK=1 ./compare.py` reruns
 +everything one instruction per block.
 +
@@ -992,6 +993,16 @@ new file mode 100644
 +it, then read again. A copy kept past any one of those writes makes one of
 +them differ. lmw's write and the rule that forgets the copy after a handler
 +call back each other up there: only both removed show.
++
++`vectors/rstack.txt` holds the return stack: calls in loops, conditional
++returns, a callee returning past its caller's frame or past the word after its
++call, recursion deeper than the stack's window, `bl` to the next word, `bctrl`
++and `blrl`, and dispatches by `mtlr` of a computed or table-loaded register
++inside a called function. A return that RETs without its compare, a miss that
++keeps the stack, a push of the wrong guest address or a full window not moved
++makes some of them crash or differ. `vectors/calive.txt` holds XER[CA]'s
++liveness: a carry left uncomputed only where a later form of the block writes
++it first, never across a read (`adde`, `mfxer`), a branch or the block's end.
 +
 +Its test modes run the same way: `PPC_JIT_PARANOID=1` compares every block
 +the loop enters with its source and logs code changed with no invalidation;

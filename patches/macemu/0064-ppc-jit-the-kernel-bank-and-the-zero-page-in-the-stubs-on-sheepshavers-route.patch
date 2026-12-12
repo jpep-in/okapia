@@ -25,7 +25,7 @@ the stub changes; the NanoKernel 2 route is unchanged.
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -48,6 +48,7 @@
+@@ -50,6 +50,7 @@
  
  void (*ppc_jit_arm64_irq_hook)(void);
  extern uint8 gKernelBank[];		// main_okapia.cpp: NanoKernel 2's kernel bank (vm.hpp)
@@ -33,12 +33,10 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  #include <cstddef>
  #include <cstdio>
-@@ -795,6 +796,35 @@
- 				guest_size(), win2_ok ? xwin[0].low : gGuestLow,
- 				win2_ok ? xwin[0].low + (xwin[0].units << xwin[0].shift) : gGuestLow + gGuestSize,
+@@ -847,6 +848,35 @@ void build_thunks(powerpc_cpu *cpu)
  				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
-+		}
-+	}
+ 		}
+ 	}
 +	if (!nk2_version && mem_fast_ok) {
 +		// SheepShaver's route: the same bank, which vm.hpp serves from gKernelBank on
 +		// every route, holds Kernel Data (0x68ffe000) and the ROM's 68k emulator's
@@ -66,6 +64,8 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			told = true;
 +			fprintf(stderr, "ppc-jit: SheepShaver's route: direct window [%08x, %08x); kernel bank [68fb0000, 69400000) and zero page [0, 3000) in the stubs\n",
 +				guest_low(), guest_low() + guest_size());
- 		}
- 	}
++		}
++	}
  #endif
+ 	write_begin();
+ 	uint32 *start = code_ptr;
