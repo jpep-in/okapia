@@ -14,7 +14,7 @@
   binary. *Still true — see [Architecture](../../project/architecture.md#multicore).*
 - **Four toolchain bottlenecks** had escaped the first study, all trivial to fix: newlib unoptimised, libhfs's
   byte-by-byte `memcmp` linked kernel-wide, FatFs without fast seek on 4 KB clusters, and periodic reports on a
-  polled serial port. *Three fixed, fast seek open.*
+  polled serial port. *All four fixed (fast seek 2026-12-12).*
 - **Frequency did not explain everything**: the same SheepShaver fork, interpreted, on a Pi 4 under Linux, published
   Speedometer CPU 5.44 and Graf 3.22 against Okapia's 1.24 and 0.46 — 4.4× and 7×, beyond the 2.5× a low frequency can
   explain. Candidates: compositor and log on the emulation core, compiler flags, guest System version.
@@ -78,7 +78,9 @@ why 7.6 boots so much slower than 7.1 under QEMU.
 1. **32 KB clusters** (`mformat -F -c 64`): jumps and commands divided by 8. *Done, and in
    [Getting started](../../getting-started.md).*
 2. **FatFs fast seek**: a cluster link map built when an image opens (`f_lseek(fp, CREATE_LINKMAP)`). No cache: it
-   describes where a fixed-size file's clusters are, and FatFs refuses to grow a file in fast-seek mode. *Open.*
+   describes where a fixed-size file's clusters are, and FatFs refuses to grow a file in fast-seek mode. *Done
+   (2026-12-12): measured first at 9.5 s of a 9.2.2 boot on a Pi 4, with a patch that leaves fast seek before a file
+   grows ([Storage](../../topics/storage.md#fast-seek-a-map-of-the-clusters-not-a-cache)).*
 3. **`SD_HIGH_SPEED`** (the bus runs at 25 MHz, data in PIO): only after the SD write-error path is tested. *Open.*
 
 Also found: `_lseek(int, int, int)` in circle-newlib (`io.cpp:377`, `:688`) refuses offsets ≥ 2 GiB, so a volume of
@@ -116,7 +118,7 @@ for S2. `spcflags` sharing a cache line with the PC is negligible at ≤ 1 kHz.
 | 5 | 32 KB clusters | seeks ÷8 | 1 | **done** |
 | 6 | Serial reports behind a switch | ~1%, no 15 ms stops | 1 | **done** |
 | 7 | Dead `fault_pc`, lock-free `SPCFLAGS` | 3–8% | 1 | **done** (`0009`), plus `pc_p` fetch (`0010`) |
-| 8 | FatFs fast seek | O(1) seeks | 2–3 | open |
+| 8 | FatFs fast seek | O(1) seeks | 2–3 | **done** (`circle-stdlib/0003`) |
 | 9 | PMU counters in RAM (`PMCR_EL0`, events `0x08`, `0x10`, `0x03`, `0x17`, `0x05`; check `PMCR_EL0.N` = 6, Circle does not set `MDCR_EL2`) | instrument | 2 | open |
 | 10 | AArch64 host flags from `macemu-jit`, validated on its `jit-test` and `qa/tests` corpus | 5–15% | 3 | open |
 | 11 | S1: engine on core 1 | 0–5% direct | 4 | open |

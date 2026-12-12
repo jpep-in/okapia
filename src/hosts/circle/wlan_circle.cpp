@@ -26,6 +26,8 @@
  *   thing the card's rules forbid (docs/topics/storage.md). The three are
  *   wrapped at the final link instead: one name, CONFIG_NAME, opens a file
  *   object that is read from memory, and every other file goes to FatFs.
+ *   The same wrappers give the card's large files their fast-seek link map
+ *   (fastseek_circle.cpp), since a symbol is wrapped once.
  *
  * Copyright (C) 2026  Jonathan Pepin
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -44,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fastseek_circle.h"
 #include "net_config_okapia.h"
 #include "wlan_hostap.h"
 
@@ -91,7 +94,12 @@ extern "C" FRESULT __wrap_f_open (FIL *pFile, const TCHAR *pPath, BYTE nMode)
         s_nConfigRead = 0;
         return FR_OK;
     }
-    return __real_f_open (pFile, pPath, nMode);
+    const FRESULT Result = __real_f_open (pFile, pPath, nMode);
+    if (Result == FR_OK)
+    {
+        FastSeekOpened (pFile, pPath);
+    }
+    return Result;
 }
 
 // As FatFs's own: up to nLength - 1 characters, the line's '\n' included,
@@ -123,6 +131,7 @@ extern "C" FRESULT __wrap_f_close (FIL *pFile)
         s_pConfigFile = 0;
         return FR_OK;
     }
+    FastSeekClosing (pFile);
     return __real_f_close (pFile);
 }
 

@@ -300,8 +300,12 @@ FIRMWARE_SRCS = $(wildcard $(FIRMWARE)/*.cpp) \
 #
 # clock_circle.cpp is the board's clock, one for both engines, and
 # net_clock.cpp the pure half of its question to the network.
+#
+# fastseek_circle.cpp gives the card's large files FatFs's link map, from the
+# final link's f_open wrapper (wlan_circle.cpp): one pool for both engines.
 SHARED_SRCS = $(OKAPIA)/hal_circle.cpp $(OKAPIA)/board_sound_circle.cpp \
               $(OKAPIA)/board_net_circle.cpp $(OKAPIA)/wlan_circle.cpp \
+              $(OKAPIA)/fastseek_circle.cpp \
               $(COMMON)/net_config_okapia.cpp \
               $(OKAPIA)/clock_circle.cpp $(OKAPIA)/net_clock.cpp \
               $(OKAPIA)/net_bench_circle.cpp $(OKAPIA)/execmem_circle.cpp \

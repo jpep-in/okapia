@@ -1,0 +1,67 @@
+circle/fatfs: fast seek, which a file that grows leaves
+
+FatFs keeps no map of a file's clusters unless FF_USE_FASTSEEK is on, so
+f_lseek follows the cluster chain one link at a time: forwards from the
+current cluster, backwards from the file's first. A disk image of 300 MB on
+32 KB clusters is a chain of 9,600 links over 75 FAT sectors, and the
+Macintosh seeks backwards in it all the time. Measured on a Pi 4: 9.5 s of
+Mac OS 9.2.2's boot and 0.9 s of a 5 s benchmark test were f_lseek reading
+FAT sectors, more than the reads themselves took.
+
+FF_USE_FASTSEEK gives a file a link map (f_lseek with CREATE_LINKMAP into a
+table its caller provides), after which a seek and a cluster boundary cost
+nothing. It is not a cache: it says where the clusters already are, and
+the data still goes to the card as before. Its catch is that a file in fast
+seek mode can no longer grow — f_write stops at the end of the last
+cluster the map knows and f_lseek clips at the file's size, silently, which
+on a file someone appends to is lost data.
+
+So a file leaves fast seek mode, back to following its chain, as soon as
+it would grow: a write that ends past its size, a seek past its end when it
+is open for writing, a truncation (after which the map would name clusters
+the file no longer has). A file that never grows, a disk image, keeps its
+map for as long as it is open. The caller decides which files get one.
+
+diff --git a/libs/circle/addon/fatfs/ff.c b/libs/circle/addon/fatfs/ff.c
+--- a/libs/circle/addon/fatfs/ff.c
++++ b/libs/circle/addon/fatfs/ff.c
+@@ -4118,6 +4118,9 @@
+ 	res = validate(&fp->obj, &fs);			/* Check validity of the file object */
+ 	if (res != FR_OK || (res = (FRESULT)fp->err) != FR_OK) LEAVE_FF(fs, res);	/* Check validity */
+ 	if (!(fp->flag & FA_WRITE)) LEAVE_FF(fs, FR_DENIED);	/* Check access mode */
++#if FF_USE_FASTSEEK
++	if (fp->cltbl && (FSIZE_t)btw > fp->obj.objsize - fp->fptr) fp->cltbl = 0;	/* Growing the file leaves fast seek: the link map holds only the clusters it had */
++#endif
+ 
+ 	/* Check fptr wrap-around (file size cannot reach 4 GiB at FAT volume) */
+ 	if ((!FF_FS_EXFAT || fs->fs_type != FS_EXFAT) && (DWORD)(fp->fptr + btw) < (DWORD)fp->fptr) {
+@@ -4579,6 +4582,7 @@
+ 	if (res != FR_OK) LEAVE_FF(fs, res);
+ 
+ #if FF_USE_FASTSEEK
++	if (fp->cltbl && ofs != CREATE_LINKMAP && ofs > fp->obj.objsize && (fp->flag & FA_WRITE)) fp->cltbl = 0;	/* Expanding leaves fast seek, as writing does */
+ 	if (fp->cltbl) {	/* Fast seek */
+ 		DWORD cl, pcl, ncl, tcl, tlen, ulen;
+ 		DWORD *tbl;
+@@ -5052,6 +5056,9 @@
+ 	if (res != FR_OK || (res = (FRESULT)fp->err) != FR_OK) LEAVE_FF(fs, res);
+ 	if (!(fp->flag & FA_WRITE)) LEAVE_FF(fs, FR_DENIED);	/* Check access mode */
+ 
++#if FF_USE_FASTSEEK
++	fp->cltbl = 0;		/* The link map would describe clusters the file no longer has */
++#endif
+ 	if (fp->fptr < fp->obj.objsize) {	/* Process when fptr is not on the eof */
+ 		if (fp->fptr == 0) {	/* When set file size to zero, remove entire cluster chain */
+ 			res = remove_chain(&fp->obj, fp->obj.sclust, 0);
+diff --git a/libs/circle/addon/fatfs/ffconf.h b/libs/circle/addon/fatfs/ffconf.h
+--- a/libs/circle/addon/fatfs/ffconf.h
++++ b/libs/circle/addon/fatfs/ffconf.h
+@@ -34,7 +34,7 @@
+ /* This option switches f_mkfs(). (0:Disable or 1:Enable) */
+ 
+ 
+-#define FF_USE_FASTSEEK	0
++#define FF_USE_FASTSEEK	1
+ /* This option switches fast seek feature. (0:Disable or 1:Enable) */
+ 
+ 

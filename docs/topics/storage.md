@@ -144,6 +144,39 @@ truncating it into a valid one.
 file starts at 2,127 MB, the script puts it alone on a throwaway 4 GB card, and the kernel must log the System version
 it reads from that file. Verified 2026-09-15: `says System 7.1.2` with the patch, `no System version found` without.
 
+### Fast seek: a map of the clusters, not a cache
+
+Without FatFs's fast seek, every `f_lseek` inside an image follows the file's FAT chain, forwards from the current
+cluster or **backwards from the file's first** (`ff.c`, `f_lseek`), a FAT sector read per 128 clusters. A 300 MB image
+on 32 KB clusters is 9,600 links over 75 FAT sectors, and the Mac seeks backwards all the time. Measured on a Pi 4
+with the card counters (`OKAPIA_PROFILE`, 2026-12-12): 9.5 s of Mac OS 9.2.2's boot and 0.9 s of a 5 s `tb_events`
+went to `f_lseek` reading FAT sectors, more than the data reads took.
+
+`patches/circle-stdlib/0003` turns on `FF_USE_FASTSEEK`. A file opened through the final link's `f_open` wrapper
+(`wlan_circle.cpp`) gets a link map from `fastseek_circle.cpp` when it is 1 MB or more: a static pool of 8 tables of
+256 words (127 runs of consecutive clusters; an image copied whole is one run). A file in more pieces, or a ninth
+large file, is read the old way and the log says so. The map says where clusters already are; data goes to the card
+exactly as before, so the durability model above is unchanged.
+
+FatFs's own fast seek cannot grow a file: `f_write` stops at the last cluster the map knows and `f_lseek` clips at
+the size, **silently**, which on a file someone appends to is lost data. The patch makes a file leave fast seek before
+anything that would grow or shrink it: a write ending past its size, a seek past its end on a writable file, a
+truncation. `tests/host/check_fastseek` runs Circle's `ff.c` and the board's pool over a FAT32 volume in memory, two
+files written in turns so each is in pieces: 2,000 random reads must match the slow way with no FAT sector read by a
+seek, and each growing case must write every byte. Without the patch's three guards, seven of its checks fail.
+
+Measured on a Pi 4, Mac OS 9.2.2, the same kernel without and with fast seek (2026-12-12, checksums equal):
+
+| Measurement | Without | With | Reading |
+|---|---|---|---|
+| Boot to "Macintosh idle", two boots each | 45.7 s, 43.9 s | 35.95 s, 35.88 s | smaller = faster |
+| `tb_events` | 5.32 s, 5.30 s | 4.28 s, 4.29 s | smaller = faster |
+| `f_lseek` over a whole profiled run | 11.8 s, 35,600 FAT sectors at boot | 1.9 s, 3,100 | smaller = faster |
+| Timed tests, best of two | 403.7 s | 400.6 s | smaller = faster |
+
+The map costs one walk of the chain at each open: the card check opens every large file several times and reads
+about 770 FAT sectors more for it, 0.18 s; the check as a whole still went from 8.3 to 7.3 s.
+
 ### CD images
 
 **A CD image is partition 1, a disk image partition 0**, and libhfs refuses the wrong one outright ("not a
@@ -246,8 +279,8 @@ Card 4's three HFS+ installs (8.5, 9.1, 9.2.2), shut down from Special, read `01
 - [ ] Format check at open, as BlueSCSI's `QuirksCheck.cpp` does: report a bare HFS volume where a real Mac expects a
       device image
 - [ ] Rescue volume (optional now that repair works): a small System as a second `disk`, read-only
-- [ ] FatFs fast seek (`FF_USE_FASTSEEK`) for large images — see the
-      [bottleneck study](../notes/research/bottlenecks.md)
+- [x] FatFs fast seek for files of 1 MB and more, leaving it before a file grows; host test (2026-12-12) —
+      [Fast seek](#fast-seek-a-map-of-the-clusters-not-a-cache)
 - [ ] `hfsck`-level checks (MDB and B-trees) before trusting a repair on a damaged volume
 - [x] The `Mac OS ROM` read from HFS+ volumes, bare, partitioned or wrapped; host tests (2026-12-03)
 - [x] HFS wrappers at the startup check: the HFS+ volume's own state, size and free space; no repair of the wrapper
@@ -329,4 +362,5 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
 - libhfs `volume.c:140`, `:241`, `:440`, `:1059`; `file.c:16`; `hfs.c:53`
 - BlueSCSI v2 `BlueSCSI_disk.cpp:2740`, `QuirksCheck.cpp`
 - circle-newlib `libgloss/circle/io.cpp` (`CGlueIoFatFs::LSeek`, `_lseek`), `cglueio.h`
+- FatFs `ff.c` (`f_lseek` with `CREATE_LINKMAP`, `clmt_clust`), `ffconf.h` (`FF_USE_FASTSEEK`)
 - [Testing and debugging](../contributing/testing-and-debugging.md)

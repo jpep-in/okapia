@@ -313,7 +313,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 	$(CXX) -o $@ $^
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
-       check_install check_blit \
+       check_install check_blit check_fastseek fastseek.img \
        check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
@@ -332,6 +332,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_clock
 	./check_fpu
 	./check_fpu_core
+	./check_fastseek fastseek.img
 	@$(MAKE) --no-print-directory check-ppc
 
 # The PowerPC core alone (patches/macemu/0017): testppc built here, outside the
@@ -377,6 +378,34 @@ check-ppc:
 
 .PHONY: check-ppc
 
+# FatFs's fast seek as the board has it (patches/circle-stdlib/0003): Circle's
+# ff.c compiled here, the board's fastseek_circle.cpp over it, and an empty FAT32
+# volume of 72 MB in two-sector clusters, the smallest FAT32 that still has
+# offsets inside a cluster. check_fastseek writes its own files on a copy in
+# memory; the image stays empty.
+FATFS_DIR = $(ROOT)/external/circle-stdlib/libs/circle/addon/fatfs
+
+fs_ff.o: $(FATFS_DIR)/ff.c $(FATFS_DIR)/ffconf.h
+	$(CC) -O2 -w -I$(FATFS_DIR) -MMD -MP -c -o $@ $<
+
+fs_ffunicode.o: $(FATFS_DIR)/ffunicode.c
+	$(CC) -O2 -w -I$(FATFS_DIR) -MMD -MP -c -o $@ $<
+
+fs_fastseek_circle.o: $(CHOST)/fastseek_circle.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -I$(FATFS_DIR)/.. -MMD -MP -c -o $@ $<
+
+check_fastseek.o: check_fastseek.cpp
+	$(CXX) $(PLATFORM_CXXFLAGS) -I$(FATFS_DIR)/.. -I$(CHOST) -MMD -MP -c -o $@ $<
+
+check_fastseek: check_fastseek.o fs_fastseek_circle.o fs_ff.o fs_ffunicode.o
+	$(CXX) -o $@ $^
+
+fastseek.img:
+	@command -v mformat >/dev/null || { echo "mtools missing: brew install mtools" >&2; exit 1; }
+	dd if=/dev/zero of=$@.tmp bs=1m count=0 seek=72 2>/dev/null
+	mformat -i $@.tmp -F -c 2 -v FASTSEEK ::
+	mv $@.tmp $@
+
 # Every page, the count being the flow's to decide: naming them here again is
 # how the second page went stale the day a third appeared.
 specimen.ppm: render_specimen render_chooser render_pages
@@ -392,7 +421,7 @@ clean:
 	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_inventory check_rom check_card check_install check_blit \
-	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume \
+	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek fastseek.img \
 	      specimen*.ppm chooser*.ppm var*.ppm
 
 .PHONY: all view check clean

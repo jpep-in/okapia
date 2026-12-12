@@ -287,6 +287,7 @@ order from a scratch copy of the files it touches, not of each patch alone.
 | macemu `0067` ppc-jit: sc on the NanoKernel 2 route | 9.2.2's 68k emulator enters the kernel by `sc`, which raised the 0xc00 exception through its handler from translated code. Translated: SRR0, SRR1, the MSR, then the ROM's vector, `nk2_rom_base` read at run time; SheepShaver's route keeps its handler. M4, 9.2.2, against `0066`: `tb_traps` ×1.07, checksums identical |
 | circle-stdlib `0001` configure: optimise newlib outside debug builds | newlib at `-O2` (libm was `-O0`) |
 | circle-stdlib `0002` libgloss/circle: seek with an off_t | files read past 2 GiB ([Storage](../topics/storage.md#volumes-past-2-gib)) |
+| circle-stdlib `0003` circle/fatfs: fast seek, which a file that grows leaves | `FF_USE_FASTSEEK`; a write, seek or truncation that would change a file's clusters drops its link map first ([Storage](../topics/storage.md#fast-seek-a-map-of-the-clusters-not-a-cache)) |
 | hfsutils `0001` libhfs: scavenge a boot volume marked inconsistent | `v_mount()` scavenged only without drAtrb bit 8; Mac OS 7.6 and later leave `0900` (bit 11) after a pulled plug, which went to the Mac unscavenged ([Storage](../topics/storage.md#status)) |
 
 ## Status
