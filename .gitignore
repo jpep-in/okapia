@@ -45,6 +45,7 @@ tests/host/check_platform
 tests/host/check_platform.tmp
 tests/host/check_blit
 tests/host/check_fastseek
+tests/host/check_okb_picks
 tests/host/check_quickdraw
 tests/host/check_encoding
 tests/host/check_addressing24

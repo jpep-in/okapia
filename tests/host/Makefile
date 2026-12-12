@@ -313,7 +313,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 	$(CXX) -o $@ $^
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
-       check_install check_blit check_fastseek fastseek.img \
+       check_install check_blit check_fastseek fastseek.img check_okb_picks \
        check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
@@ -333,6 +333,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_fpu
 	./check_fpu_core
 	./check_fastseek fastseek.img
+	./check_okb_picks
 	@$(MAKE) --no-print-directory check-ppc
 
 # The PowerPC core alone (patches/macemu/0017): testppc built here, outside the
@@ -406,6 +407,18 @@ fastseek.img:
 	mformat -i $@.tmp -F -c 2 -v FASTSEEK ::
 	mv $@.tmp $@
 
+# OkapiaBench's list of tests (tools/okapiabench/picks.c), which has no Toolbox
+OKB_DIR = $(ROOT)/tools/okapiabench
+
+okb_picks.o: $(OKB_DIR)/picks.c
+	$(CC) -O2 -Wall -I$(OKB_DIR) -MMD -MP -c -o $@ $<
+
+check_okb_picks.o: check_okb_picks.c
+	$(CC) -O2 -Wall -I$(OKB_DIR) -MMD -MP -c -o $@ $<
+
+check_okb_picks: check_okb_picks.o okb_picks.o
+	$(CC) -o $@ $^
+
 # Every page, the count being the flow's to decide: naming them here again is
 # how the second page went stale the day a third appeared.
 specimen.ppm: render_specimen render_chooser render_pages
@@ -421,7 +434,7 @@ clean:
 	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_inventory check_rom check_card check_install check_blit \
-	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek fastseek.img \
+	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek fastseek.img check_okb_picks \
 	      specimen*.ppm chooser*.ppm var*.ppm
 
 .PHONY: all view check clean

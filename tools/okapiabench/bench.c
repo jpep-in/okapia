@@ -146,8 +146,17 @@ int benchHasTrap(unsigned short trap)
 #endif
 }
 
+void benchPutTests(void)
+{
+	int k, n = benchListCount();
+	if (!benchTestsListed()) { put("all"); return; }
+	if (n == 0) { put("none"); return; }
+	for (k = 0; k < n; k++) { if (k) put(","); put(benchListWord(k)); }
+}
+
 int benchWants(const char *name)
 {
+	if (!benchListWants(name, g_suffix)) return 0;	/* "OkapiaBench Tests" (picks.c) */
 #ifdef ONLY
 	if (strcmp(name, ONLY_NAME) != 0) return 0;	/* a build that runs one test, to look at it alone */
 #endif
@@ -166,7 +175,13 @@ int benchWantsFamily(const char *prefix)
 #ifdef ONLY
 	if (strncmp(ONLY_NAME, prefix, strlen(prefix)) != 0) return 0;
 #endif
-	return 1;
+	return benchListWantsFamily(prefix);
+}
+
+/* Is the depth sweep's pass at that many bits a pixel wanted? */
+int benchWantsDepth(int bits)
+{
+	return (benchWantsFamily("qd_") || benchWantsFamily("cqd_")) && benchListWantsDepth(bits);
 }
 
 void skip(const char *name, const char *why)

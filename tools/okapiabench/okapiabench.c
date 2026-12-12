@@ -28,6 +28,7 @@
  *  a PowerPC engine with run.py (docs/notes/research/jit-ppc.md).
  *  2026-12-10: the Control Strip hidden for the run (stripHide), and again
  *  before every test, for a strip that comes up late (Mac OS 8.6).
+ *  2026-12-12: "OkapiaBench Tests", a list of the tests to run, read at start.
  */
 
 #include <Quickdraw.h>
@@ -153,6 +154,7 @@ static void header(unsigned long now)
 	putKey("compiler"); put("GCC " __VERSION__); put("\r");
 	putKey("scale"); putNum(SCALE); put("\r");
 	putKey("clock"); put(benchHasMicroseconds() ? "microseconds" : "ticks"); put("\r");
+	if (benchTestsListed()) { putKey("tests"); benchPutTests(); put("\r"); }
 }
 
 /* ---- the results file ---- */
@@ -171,6 +173,23 @@ static short findShare(void)
 			return pb.volumeParam.ioVRefNum;
 	}
 	return 0;
+}
+
+/* "OkapiaBench Tests", beside the results (the shared folder's root, or the
+   application's folder): the tests to run (picks.c). A bench rig
+   writes it to ask one question (docs/contributing/benchmarks.md); with no
+   file, every test runs. */
+static void readTests(void)
+{
+	static char text[1024];
+	short vol = findShare(), ref;
+	long count = sizeof text;
+	if (HOpen(vol, vol ? 2 : 0, "\pOkapiaBench Tests", fsRdPerm, &ref) != noErr) return;
+	{
+		OSErr err = FSRead(ref, &count, text);	/* eofErr: the file is shorter than the buffer */
+		if (err == noErr || err == eofErr) benchSetTests(text, count);
+	}
+	FSClose(ref);
 }
 
 /* "OkapiaBench 2026-11-27 1432", then " b", " c"... if a run of the same minute
@@ -324,10 +343,12 @@ static void depthSweep(void)
 	GDHandle screen = GetMainDevice();
 	short original = (**(**screen).gdPMap).pixelSize, k;
 	if (!g_colorQD || (!benchWantsFamily("qd_") && !benchWantsFamily("cqd_"))) return;
+	for (k = 0; k < 4 && !benchWantsDepth(depths[k]); k++) ;
+	if (k == 4) return;	/* a list that wants no pass: the screen keeps its depth */
 	if (!benchHasTrap(0xAAA2)) { skip("qd_rects@1", "no-setdepth"); return; }	/* HasDepth, SetDepth: PaletteDispatch */
 	for (k = 0; k < 4; k++) {
 		short d = depths[k];
-		if (!HasDepth(screen, d, 0, 0) || SetDepth(screen, d, 0, 0) != noErr) continue;
+		if (!benchWantsDepth(d) || !HasDepth(screen, d, 0, 0) || SetDepth(screen, d, 0, 0) != noErr) continue;
 		makeWindow();
 		g_suffix[0] = '@'; g_suffix[1] = 0;
 		{ char b[4]; int i = 3; b[i] = 0; do { b[--i] = '0' + d % 10; d /= 10; } while (d); strcat(g_suffix, b + i); }
@@ -379,6 +400,7 @@ int main(void)
 
 	bufA = (unsigned char *)NewPtr(BUF); bufB = (unsigned char *)NewPtr(BUF + 1024); bufC = (unsigned char *)NewPtr(BUF * 2 + 1024);
 	if (!bufA || !bufB || !bufC) ExitToShell();
+	readTests();
 	cpuPrepare();
 
 #ifdef DEPTH	/* start at this many bits a pixel, when the screen can */

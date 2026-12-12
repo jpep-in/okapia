@@ -102,6 +102,15 @@ quit, for a harness that waits for the emulator to end (`run.py okapia --shutdow
 iteration count; `-DSTRETCH_DEBUG` hashes `qd_stretch` part by part. `NO_EMBENCH=1` and `REFERENCE=<header>` are
 given to the script, not as flags.
 
+**A list at run time.** A file `OkapiaBench Tests` at the shared folder's root (or beside the application) chooses the
+tests without a new build (`picks.c`): words apart by commas, spaces or lines, `name` (at the screen's depth),
+`name@8` (one pass of the depth sweep), `name@*` (the screen's depth and every pass), `prefix_` (a family, every
+pass), `none` (no test: the boot and the shutdown alone), `all`. The depth sweep changes depth only for a pass a word
+asks for; the header says `# tests <list>`; with no file every test runs, and the compile-time switches still apply on
+top. A bench rig writes the file (`pi-rig.sh tests <list>`): an exploratory run makes what answers its question, the
+whole suite stays the check before a commit. Desktop, 9.2.2: `cpu_interp,qd_rects@8,emb_nsichneu` boots, runs and
+shuts down in 10 s, the checks equal to the full run's.
+
 **Comparing a 68k and a PowerPC.** The same source compiled for each, big-endian both, `int` and `long` 32 bits:
 
 | Family | Times comparable | Same checks | Why |

@@ -48,7 +48,7 @@ endforeach()
 string(APPEND EMB_BASELINE "};\n")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/emb_baseline.h "${EMB_BASELINE}")
 
-set(MAIN_SRCS okapiabench.c bench.c recap.c)
+set(MAIN_SRCS okapiabench.c bench.c picks.c recap.c)
 set(INT_SRCS cpu.c toolbox.c quickdraw.c cquickdraw.c apps.c imgenc_soft.c)
 set(FPU_SRCS fp.c imgenc_fpu.c)
 if(NOT PPC)

@@ -13,6 +13,8 @@
 #include <Memory.h>
 #include <Gestalt.h>
 
+#include "picks.h"
+
 #ifndef SCALE
 #define SCALE 1		/* multiplies every iteration count */
 #endif
@@ -37,6 +39,8 @@ int benchHasMicroseconds(void);		/* 0: the times are ticks scaled (System 7.1) *
 void skip(const char *name, const char *why);
 int benchWants(const char *name);	/* -DONLY, -DFAMILY: does this build run that test? */
 int benchWantsFamily(const char *prefix);	/* could a test whose name starts with prefix run? */
+int benchWantsDepth(int bits);		/* is the depth sweep's pass at that depth wanted? */
+void benchPutTests(void);		/* the list of "OkapiaBench Tests", as the header's `tests` line says it */
 int benchHasTrap(unsigned short trap);	/* is this A-trap implemented? System 6 lacks some of 32-bit QuickDraw's */
 extern char g_suffix[8];		/* appended to every name: "@16" in the depth sweep */
 extern char g_extra[40];		/* a test may set it: written after its check */
