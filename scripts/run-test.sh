@@ -307,7 +307,7 @@ inspect_card() {
 inspect_card || exit 1
 KILL_INUSE="$VOL_INUSE"
 printf '\nafter kill: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
-    "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11, as expected' ;; *) echo 'in use, as expected' ;; esac)" "$VOL_FSCK"
+    "$(case "$VOL_INUSE" in (no) echo 'clean' ;; (bit11) echo 'in use by bit 11, as expected' ;; (*) echo 'in use, as expected' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 # --- does the guest recover on its own? ---
@@ -365,7 +365,7 @@ rm -f "$RECOVER_LOG"
 # use; what it must never leave is structural damage that survives the repair.
 inspect_card || exit 1
 printf 'after repair: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
-    "$(case "$VOL_INUSE" in no) echo 'clean' ;; bit11) echo 'in use by bit 11' ;; *) echo 'in use' ;; esac)" "$VOL_FSCK"
+    "$(case "$VOL_INUSE" in (no) echo 'clean' ;; (bit11) echo 'in use by bit 11' ;; (*) echo 'in use' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 if [ "$VOL_FSCK" = "bad" ]; then
