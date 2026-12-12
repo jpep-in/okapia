@@ -85,7 +85,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
  	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
  	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
-@@ -1297,6 +1298,7 @@ struct block_entry {
+@@ -1318,6 +1319,7 @@ struct block_entry {
  	uint32 versions;		// old entries that branch on to its code: the longest path to it
  	uint32 src;				// its source words, in src_words
  	uint32 n;				// how many: the instructions [pc, pc + 4n)
@@ -93,7 +93,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	uint32 extent;			// the furthest end any of its translations had, for code_bits
  	uint32 head;			// its entry's own first word, while it is marked and patched
  	bool marked;
-@@ -1332,6 +1334,42 @@ size_t n_src;
+@@ -1353,6 +1355,42 @@ size_t n_src;
  const size_t CODE_BITS_SIZE = (size_t)1 << 23;
  uint8 *code_bits;
  
@@ -136,7 +136,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  inline unsigned block_hash(uint32 pc) { return ((pc >> 2) * 0x9e3779b1u) >> (32 - BLOCK_BITS); }	// Fibonacci: neighbours apart
  
  block_entry *block_find(uint32 pc)
-@@ -1482,6 +1520,11 @@ void flush_all(powerpc_cpu *cpu)
+@@ -1503,6 +1541,11 @@ void flush_all(powerpc_cpu *cpu)
  	for (unsigned i = 0; i < n_made; i++)
  		for (uint32 a = made[i]->pc >> 6; a <= (made[i]->extent - 1) >> 6; a++)
  			code_bits[a >> 3] = 0;
@@ -148,7 +148,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (unsigned i = 0; i < n_made; i++) {
  		lut_entry &e = lut[lut_index(made[i]->pc)];
  		e.pc = 1;					// odd: never a guest PC
-@@ -1724,6 +1767,9 @@ void lazy_prepare(int field)
+@@ -1745,6 +1788,9 @@ void lazy_prepare(int field)
  // target, which writes the field before reading it.
  uint32 blk_pc;
  uint32 blk_last;			// the block's last instruction, once the block is complete
@@ -158,7 +158,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  enum { CR_NEUTRAL, CR_KILL, CR_LIVE };
  int cr_effect(uint32 op, int f)
  {
-@@ -1817,6 +1863,13 @@ int cr_effect(uint32 op, int f)
+@@ -1838,6 +1884,13 @@ int cr_effect(uint32 op, int f)
  // address that is not one of them, [blk_pc, last]
  int blk_word(uint32 a, uint32 last)
  {
@@ -172,7 +172,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	if (a < blk_pc || a > last)
  		return -1;
  	return (int)((a - blk_pc) / 4);
-@@ -2444,6 +2497,7 @@ void emit_return_w0(void)
+@@ -2465,6 +2518,7 @@ void emit_return_w0(void)
   */
  
  enum { T_NONE, T_NEXT, T_END };		// not translated; go on; the block ends here
@@ -180,7 +180,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  inline uint32 ppc_mask(int mb, int me)
  {
-@@ -2928,6 +2982,41 @@ bool emit_bc_tests(uint32 op, int kind, uint32 target)
+@@ -2949,6 +3003,41 @@ bool emit_bc_tests(uint32 op, int kind, uint32 target)
  	return true;
  }
  
@@ -222,7 +222,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  int translate_branch(uint32 op)
  {
  	fprf_flush();
-@@ -2942,6 +3031,10 @@ int translate_branch(uint32 op)
+@@ -2963,6 +3052,10 @@ int translate_branch(uint32 op)
  			emit_call_static(target, cx.pc);
  			return T_END;
  		}
@@ -233,7 +233,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
  		materialise_for(target);
  		emit_exit_static(target, cx.pc, CHAIN_BRANCH);
-@@ -4580,6 +4673,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -4607,6 +4700,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	cx.fprf = -1;
  	fcache_clear();
  	n_stubs = 0;
@@ -241,7 +241,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  	unsigned n = 0;
  	bool ended = false;
-@@ -4633,6 +4727,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -4660,6 +4754,12 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  #endif
  			break;
  		}
@@ -254,7 +254,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		cx.pc += 4;
  	}
  	if (!ended) {
-@@ -4670,12 +4770,23 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -4697,12 +4797,23 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  	e->end = code_ptr;
  	e->src = n_src;
  	e->n = n;
@@ -278,7 +278,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	lut_set(pc, start);
  	if (sw.dump) {
  		// clang -c file.s && objdump -d file.o reads it back
-@@ -4757,6 +4868,8 @@ void mark_all(void)
+@@ -4784,6 +4895,8 @@ void mark_all(void)
  // The guest address of the block's source word i
  inline uint32 block_word_pc(const block_entry *e, uint32 i)
  {
@@ -287,7 +287,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	return e->pc + 4 * i;
  }
  
-@@ -5029,6 +5142,8 @@ bool chk_before(powerpc_cpu *cpu, uint32 pc)
+@@ -5056,6 +5169,8 @@ bool chk_before(powerpc_cpu *cpu, uint32 pc)
  		chk_save(regs, chk_step[chk_nsteps]);
  		chk_step_log[chk_nsteps++] = chk_nlog;
  		uint32 next = at + 4;		// the block's next word
@@ -296,7 +296,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		if (regs->pc != next)		// a branch taken; one not taken goes on, as translated code does
  			break;
  	}
-@@ -5252,6 +5367,7 @@ bool ppc_jit_arm64_init(void)
+@@ -5279,6 +5394,7 @@ bool ppc_jit_arm64_init(void)
  	sw.crlive = env_ulong("PPC_JIT_CRLIVE", 1) != 0;
  	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
  	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
@@ -304,7 +304,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
  	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
  	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);
-@@ -5415,6 +5531,10 @@ void ppc_jit_arm64_invalidate_range(uint32 start, uint32 end)
+@@ -5442,6 +5558,10 @@ void ppc_jit_arm64_invalidate_range(uint32 start, uint32 end)
  		for (unsigned i = 0; i < n_made; i++)
  			if (made[i]->pc < end && made[i]->pc + 4 * made[i]->n > start)
  				mark_block(made[i]);

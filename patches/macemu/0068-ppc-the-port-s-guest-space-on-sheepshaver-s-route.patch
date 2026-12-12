@@ -36,31 +36,40 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	if (nk2_version)
  		return 0;
  	return gGuestLow;
-@@ -869,6 +875,14 @@ void build_thunks(powerpc_cpu *cpu)
- 				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
- 		}
- 	}
+@@ -825,6 +831,8 @@ void emit_exit_w0(void);
+ // a block the port placed whose bounds the checks can hold
+ bool mem_fast_possible(void)
+ {
++	if (vm_guest_space)
++		return true;			// every address in the window
+ 	if (nk2_version)		// NanoKernel 2: Mac OS RAM at logical 0, which vm.hpp routes before anything else
+ 		return guest_size() != 0 && guest_size() <= 0x5fffe000;
+ 	return guest_size() != 0 && guest_low() >= 0x3000
+@@ -834,6 +842,8 @@ bool mem_fast_possible(void)
+ // The direct window's size from guest_low(), which x21 (X_SIZE) holds
+ uint64 guest_span(void)
+ {
++	if (vm_guest_space)
++		return (1ull << 32) + 0x10000;	// the guest space's 4 GB and its last page
+ 	return guest_size();
+ }
+ 
+@@ -844,6 +854,14 @@ void build_windows(void)
+ 	win2_ok = false;
+ 	n_xwin = 0;
+ #ifdef VM_PORT_PLACES_GUEST
 +	if (vm_guest_space) {
-+		mem_fast_ok = true;
 +		static bool told;
 +		if (!told) {
 +			told = true;
 +			fprintf(stderr, "ppc-jit: SheepShaver's route in the guest space: every address in the window, no check\n");
 +		}
-+	} else
- 	if (!nk2_version && mem_fast_ok) {
- 		// SheepShaver's route: the same bank, which vm.hpp serves from gKernelBank on
- 		// every route, holds Kernel Data (0x68ffe000) and the ROM's 68k emulator's
-@@ -923,6 +937,8 @@ void build_thunks(powerpc_cpu *cpu)
- 	MOV_ximm(X_REGS, (uintptr)regs);
- 	MOV_ximm(X_BASE, guest_base());
- 	MOV_ximm(X_SIZE, guest_size());
-+	if (vm_guest_space)
-+		MOV_ximm(X_SIZE, (1ull << 32) + 0x10000);	// the guest space's 4 GB and its last page
- 	move_pinned(false);
- 	LDR_wi(W_CR, X_REGS, OFF_CR);
- 	MOV_wimm(W_BUDGET, sw.budget);
-@@ -3143,6 +3159,13 @@ int translate_mfmsr(uint32 op)
++		return;					// no window: no stub either
++	}
+ 	if (nk2_version && gGuestSize && (uint64)gGuestLow + gGuestSize <= 0x5fffe000 && gGuestLow >= nk2_ram_size) {
+ 		// The whole block if its bounds make immediates (128 MB: [10000000, 19590000)), else the part
+ 		// above the RAM's other name, which this route's Mac never uses: ROM, frame buffer (256 MB:
+@@ -3163,6 +3181,13 @@ int translate_mfmsr(uint32 op)
  // address of EA. The stub's `back` is set by the caller.
  stub_t *emit_range_check(uint32 len, uint32 opcode)
  {
@@ -74,21 +83,19 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	MOV_wimm(IP1, guest_low());
  	addsub_reg(false, true, false, IP0, 0, IP1);		// w16 = EA - low
  	ADD_xi(IP1, IP0, len - 1);
-@@ -3595,6 +3618,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
- 		cold->branch = TBZ_fwd(false, IP1, 63);
- 		cold->ea_reg = ea == 0 ? 0 : -1;
- 	}
+@@ -3557,6 +3582,12 @@ void emit_store_single(int r)
+ // first that applies
+ stub_t *emit_mem_check(int ea)
+ {
 +	if (vm_guest_space) {
-+		// In the guest space every EA has its byte at x20 + EA: the access alone, and
-+		// the stub taken back (it is the last one added)
++		// In the guest space every EA has its byte at x20 + EA: the access alone,
++		// and no stub (the caller's writes to it land in a scratch one)
 +		static stub_t no_stub;
-+		code_ptr = check_at;
-+		n_stubs--;
-+		cold = &no_stub;
++		return &no_stub;
 +	}
- 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
- 	uint32 word = 0;
- 	int t = -1;										// a load's GPR
+ 	if (sw.short_check && guest_low() == 0) {
+ 		// The low bound is 0, as on the NanoKernel 2 route: x16 = EA - 0 is
+ 		// EA, so the four words below become two, x17 = EA - size from w0,
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp

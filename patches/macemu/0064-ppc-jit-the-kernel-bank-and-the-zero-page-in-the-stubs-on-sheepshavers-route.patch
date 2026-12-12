@@ -33,7 +33,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  
  #include <cstddef>
  #include <cstdio>
-@@ -847,6 +848,35 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -860,6 +861,35 @@ void build_windows(void)
  				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
  		}
  	}
@@ -67,5 +67,5 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +		}
 +	}
  #endif
- 	write_begin();
- 	uint32 *start = code_ptr;
+ }
+ 

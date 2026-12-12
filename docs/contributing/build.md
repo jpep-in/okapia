@@ -213,7 +213,11 @@ accessors `0034` wraps), but **a patch never rewrites a line an earlier patch ad
 patch that wrote the line, and an extension is written as lines of its own (`0041` accepts the SE's ROM on a line
 beside `0039`'s Mac II one), so that each patch reads as its final state. Where the later line would change an
 earlier one, the earlier patch takes a shape the later one only adds to: `0027` writes `guest_low()` as a function
-body, `0053` adds its `if (nk2_version)`. `scripts/check-patch-series.sh [patches/<submodule>]` holds every set to
+body, `0053` adds its `if (nk2_version)`; `0027` writes the address check as `emit_mem_check()`, and `0062`,
+`0068` and `0069` each put their form at its head, the first that applies returning. A later patch that finds no
+such shape gives the earlier one a shape first, a correction of that patch; it never emits the earlier form and then
+takes it back (`code_ptr` rewound, a stub removed, a value computed twice), which hides how many forms there are
+and leaves each patch reading as an undo of the one before. `scripts/check-patch-series.sh [patches/<submodule>]` holds every set to
 this: it commits the patches one by one over the pin's files in a scratch repository, blames every line a patch
 removes on its parent, and fails on any that an earlier patch wrote. A rewritten patch is developed in a clone of
 the pin with one commit per patch, amended at its own commit, the rest rebased over it, and exported; the exported

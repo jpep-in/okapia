@@ -60,7 +60,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // powerpc_xer_register is four bytes, SO, OV, CA and the byte count, in that
  // order (ppc_jit_arm64_init checks it)
  const uint32 OFF_XER_SO = offsetof(powerpc_registers, xer);
-@@ -1455,6 +1458,8 @@ int cr_effect(uint32 op, int f)
+@@ -1475,6 +1478,8 @@ int cr_effect(uint32 op, int f)
  		case 790: case 918: case 20: case 1014: case 86: case 54: case 278: case 246:
  		case 598: case 854: case 339: case 467: case 371:	// indexed loads and stores, cache hints, mfspr mtspr mftb
  			return rc ? CR_LIVE : CR_NEUTRAL;
@@ -69,7 +69,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		case 28: case 60: case 124: case 284: case 316: case 412: case 444: case 476:
  		case 24: case 536: case 792: case 824: case 26: case 922: case 954:	// logic, shifts, cntlzw, extsh, extsb
  			return rc && f == 0 ? CR_KILL : CR_NEUTRAL;
-@@ -1650,6 +1655,7 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
+@@ -1670,6 +1675,7 @@ bool gpr_use(uint32 op, uint32 &rd_mask, uint32 &wr_mask)
  		case 151: case 215: case 407: case 662: case 150: case 918: rd_mask = D | B | A0; return true;
  		case 183: case 247: case 439: rd_mask = D | A | B; wr_mask = A; return true;
  		case 86: case 54: case 278: case 246: case 1014: case 982: case 470: rd_mask = A0 | B; return true;
@@ -77,7 +77,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		case 598: case 854: return true;								// sync, eieio
  		case 339: case 19: case 371: wr_mask = D; return true;			// mfspr mfcr mftb
  		case 467: case 144: rd_mask = D; return true;					// mtspr mtcrf
-@@ -2820,6 +2826,39 @@ int translate_dcbz(uint32 op)
+@@ -2840,6 +2846,39 @@ int translate_dcbz(uint32 op)
  	return T_NEXT;
  }
  
@@ -117,7 +117,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // Loads and stores, D-form and X-form: EA in w0 (or rA itself), the access at
  // [X_BASE, wEA, UXTW], and beside it x16 = EA - gGuestLow checked against
  // gGuestSize with no flag set. Outside the block, a stub has the cold thunk
-@@ -3392,6 +3431,8 @@ int translate_native(uint32 op)
+@@ -3421,6 +3460,8 @@ int translate_native(uint32 op)
  		case 727: return translate_mem(op, M_STFD, false, true);	// stfdx
  		case 759: return translate_mem(op, M_STFD, true, true);	// stfdux
  		case 1014: return translate_dcbz(op);

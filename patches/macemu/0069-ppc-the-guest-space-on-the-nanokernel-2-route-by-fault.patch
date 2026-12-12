@@ -96,15 +96,13 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  void write_done(void)
  {
  #ifdef __APPLE__
-@@ -875,6 +924,30 @@ void build_thunks(powerpc_cpu *cpu)
- 				win2_ok ? "in the stubs" : "NOT USED (its bounds are no immediate)");
- 		}
- 	}
+@@ -854,6 +903,29 @@ void build_windows(void)
+ 	win2_ok = false;
+ 	n_xwin = 0;
+ #ifdef VM_PORT_PLACES_GUEST
 +	if (vm_guest_faults) {
-+		// Every page that is not a hole is at x20 + EA: no window. The table,
-+		// once, at the first flush (the translator's start)
-+		n_xwin = 0;
-+		win2_ok = false;
++		// Every page that is not a hole is at x20 + EA: no window. The fault
++		// table instead, once, at the first flush (the translator's start)
 +		if (!fault_site) {
 +			size_t n = 1;
 +			while (n < sw.code_size / 64)
@@ -123,11 +121,12 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 +			fprintf(stderr, "ppc-jit: NanoKernel 2 in the guest space: RAM, banks and ROM at x20 + EA, no check; devices, graft and InfoRecord by fault (%u sites at most)\n",
 +				(fault_mask + 1) / 2);
 +		}
++		return;
 +	}
  	if (vm_guest_space) {
- 		mem_fast_ok = true;
  		static bool told;
-@@ -1416,6 +1489,10 @@ void flush_all(powerpc_cpu *cpu)
+ 		if (!told) {
+@@ -1438,6 +1510,10 @@ void flush_all(powerpc_cpu *cpu)
  	}
  	n_made = 0;
  	n_src = 0;
@@ -138,7 +137,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	if (++block_gen == 0) {			// wrapped: an old entry could match again
  		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
  		block_gen = 1;
-@@ -1463,6 +1540,7 @@ struct stub_t {
+@@ -1485,6 +1561,7 @@ struct stub_t {
  	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
  	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
  	int ea_reg;				// STUB_MEM: the register holding EA when the check left x16 alone, or -1
@@ -146,7 +145,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -1502,6 +1580,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -1524,6 +1601,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->store_kind = -1;
  	t->store_reg = -1;
  	t->ea_reg = -1;
@@ -154,22 +153,22 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -3626,6 +3705,14 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
- 		n_stubs--;
- 		cold = &no_stub;
- 	}
+@@ -3582,6 +3660,14 @@ void emit_store_single(int r)
+ // first that applies
+ stub_t *emit_mem_check(int ea)
+ {
 +	if (vm_guest_faults) {
 +		// The access alone, at a site the fault table gives its stub: nothing
 +		// branches there until the site faults (x16 = EA made in the stub)
-+		code_ptr = check_at;
-+		cold->branch = NULL;
++		stub_t *cold = add_stub(STUB_MEM, NULL, true);
 +		cold->ea_reg = ea;
 +		cold->site = code_ptr;
++		return cold;
 +	}
- 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
- 	uint32 word = 0;
- 	int t = -1;										// a load's GPR
-@@ -4182,6 +4269,9 @@ void emit_stubs(void)
+ 	if (vm_guest_space) {
+ 		// In the guest space every EA has its byte at x20 + EA: the access alone,
+ 		// and no stub (the caller's writes to it land in a scratch one)
+@@ -4210,6 +4296,9 @@ void emit_stubs(void)
  {
  	for (unsigned i = 0; i < n_stubs; i++) {
  		const stub_t &t = stubs[i];
@@ -179,7 +178,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		if (t.tbz) fix14(t.branch, code_ptr);
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
-@@ -4442,6 +4532,13 @@ const char *tb_name(uint32 pc, char *buf, size_t size)
+@@ -4470,6 +4559,13 @@ const char *tb_name(uint32 pc, char *buf, size_t size)
  
  uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  {
@@ -193,7 +192,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
  		flush_all(cpu);
  #if PPC_DIAGNOSTICS
-@@ -4807,6 +4904,12 @@ void print_stats(void)
+@@ -4835,6 +4931,12 @@ void print_stats(void)
  
  } // namespace
  

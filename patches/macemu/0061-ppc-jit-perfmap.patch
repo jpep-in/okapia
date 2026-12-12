@@ -42,7 +42,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	// Test modes
  	bool paranoid;			// PPC_JIT_PARANOID=1: every block entered from the loop compared with its source
  	unsigned poison;		// PPC_JIT_POISON=flags,scratch,shadow (POISON_*)
-@@ -1135,6 +1137,8 @@ void build_thunks(powerpc_cpu *cpu)
+@@ -1155,6 +1157,8 @@ void build_thunks(powerpc_cpu *cpu)
  			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
  	}
  	write_end(start, code_ptr);
@@ -51,7 +51,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  }
  
  /*
-@@ -1348,6 +1352,8 @@ void flush_all(powerpc_cpu *cpu)
+@@ -1368,6 +1372,8 @@ void flush_all(powerpc_cpu *cpu)
  		memset(block_table, 0, BLOCK_SLOTS * sizeof(block_entry));
  		block_gen = 1;
  	}
@@ -60,7 +60,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	code_ptr = code_base;
  	build_thunks(cpu);
  	jit_cpu = cpu;
-@@ -4124,6 +4130,62 @@ void xl_report_exit(void) { xl_report("exit"); }
+@@ -4153,6 +4159,62 @@ void xl_report_exit(void) { xl_report("exit"); }
  
  // Translates the block at pc, into its entry if it has one; everything is
  // forgotten first if any table is short of room (flush_generation then moves)
@@ -123,7 +123,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  {
  	if ((size_t)(code_end - code_ptr) < 16384 || n_made >= BLOCK_MAX || n_src + MAX_INSNS > SRC_MAX)
-@@ -4271,6 +4333,11 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+@@ -4300,6 +4362,11 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
  			fprintf(sw.dump, "\t.inst 0x%08x\n", *w);
  		fflush(sw.dump);
  	}
@@ -135,7 +135,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	stats.blocks++;
  	stats.guest_insns += n;
  	stats.host_words += code_ptr - start;
-@@ -4855,6 +4922,11 @@ bool ppc_jit_arm64_init(void)
+@@ -4884,6 +4951,11 @@ bool ppc_jit_arm64_init(void)
  #endif
  	if (const char *d = getenv("PPC_JIT_DUMP"))
  		sw.dump = fopen(d, "w");

@@ -43,7 +43,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // jit_ppc_host_poll ran powerpc_check_ticks: the loop then does what the
  // interpreter's loop does at the same seam (NanoKernel 2)
  bool jit_polled;
-@@ -3000,6 +3006,106 @@ int translate_spr(uint32 op, bool to)
+@@ -3020,6 +3026,106 @@ int translate_spr(uint32 op, bool to)
  	return T_NEXT;
  }
  
@@ -150,7 +150,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  // x16 = EA - gGuestLow for EA in w0, and a branch to a stub that runs the
  // form through its handler unless the bytes [EA, EA + len) all lie in the
  // block (EA below gGuestLow wraps to a large x16). Then x17 = the host
-@@ -3864,6 +3970,7 @@ int translate_native(uint32 op)
+@@ -3892,6 +3998,7 @@ int translate_native(uint32 op)
  		case 193: return translate_crop(op, 2, false, false);		// crxor
  		case 289: return translate_crop(op, 2, true, false);		// creqv
  		case 150: return translate_isync(op);
@@ -158,7 +158,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  		}
  		return T_NONE;
  	}
-@@ -3957,6 +4064,8 @@ int translate_native(uint32 op)
+@@ -3985,6 +4092,8 @@ int translate_native(uint32 op)
  		case 26: return translate_unary(op, UN_CNTLZW);
  		case 339: return translate_spr(op, false);				// mfspr
  		case 467: return translate_spr(op, true);				// mtspr

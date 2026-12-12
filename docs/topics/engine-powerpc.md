@@ -93,6 +93,17 @@ logs them when they move. On a complete 7.6 boot both stay at zero. Absorbing is
 trapping host (`ignoresegv` defaults to true). `patches/macemu/0002` lets a port that does not trap at all
 compile the glue, which otherwise stops on `#error "you don't have the capability to skip instruction"`.
 
+The translator reaches that memory four ways, one per route and guest space. Each is a form of its own, chosen
+once per access by `emit_mem_check()` and once per start by `build_windows()` (`ppc-jit-arm64.cpp`), the patch
+that brought a way adding its form at their head, so that every way stays readable and testable:
+
+| Route | Guest space | Check per load or store | Outside the direct window | Exercised by |
+|---|---|---|---|---|
+| SheepShaver's (7.x to 8.6) | off: Pi 3, QEMU, the default | four words, EA − low against the size (`0027`) | the stub: kernel bank and zero page by windows (`0064`), the rest by `vm.hpp` | QEMU's 7.6.1, the desktop |
+| SheepShaver's | on (`OKAPIA_GUEST_SPACE=1`, `guestspace=1`) | none, every address mapped (`0068`) | nothing: no stub | 8.6 on the Pi rig and the M4 |
+| NanoKernel 2 (9.x) | off | two or three words, the low bound being 0 (`0062`; `PPC_JIT_SHORT_CHECK=0` gives the four) | the stub: the block's second window and the kernel bank (`0053`) | 9.2.2 on the desktop |
+| NanoKernel 2 | on | none; a fault in a hole sends the site to its stub once and for all (`0069`) | devices, the graft, the InfoRecord pages | 9.2.2 on the Pi rig and the M4 |
+
 ### CPU: `kpx_cpu`, interpreted
 
 - **No AArch64 JIT backend** upstream (`configure.ac:1595-1618` enables dyngen only for PowerPC, x86 and MIPS).

@@ -36,7 +36,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	uint32 decline[16];		// PPC_JIT_DECLINE=op[/xo],...: forms left to their handler (bisection)
  	unsigned n_decline;
  	size_t code_size;		// PPC_JIT_CODE_SIZE: bytes of code memory
-@@ -1394,6 +1395,7 @@ struct stub_t {
+@@ -1414,6 +1415,7 @@ struct stub_t {
  	uint32 access;			// STUB_MEM: the access, to run again on [x20, x16] once the cold thunk has routed it
  	int store_kind;			// STUB_MEM, NanoKernel 2: the store's form (M_*), or -1 for a load
  	int store_reg;			// STUB_MEM, NanoKernel 2: the host register holding the store's value
@@ -44,7 +44,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  };
  stub_t stubs[MAX_STUBS];
  unsigned n_stubs;
-@@ -1432,6 +1434,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
+@@ -1452,6 +1454,7 @@ stub_t *add_stub(int kind, uint32 *branch, bool tbz)
  	t->fcached = false;
  	t->store_kind = -1;
  	t->store_reg = -1;
@@ -52,36 +52,30 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  	for (int k = 0; k < 16; k++)
  		if (cx.host_fpr[k] >= 0)
  			t->fcached = true;
-@@ -3373,11 +3376,28 @@ int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
- 	// The check beside the access, not before it: the access indexes x20 with
- 	// the EA itself, and the check's branch, taken only outside the block, is
- 	// predicted, so a load waits for its address and nothing else
-+	uint32 *const check_at = code_ptr;
- 	MOV_wimm(IP1, guest_low());
- 	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
- 	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
- 	uint32 *br = TBZ_fwd(false, IP1, 63);
- 	stub_t *cold = add_stub(STUB_MEM, br, true);
+@@ -3357,6 +3360,22 @@ void emit_store_single(int r)
+ // first that applies
+ stub_t *emit_mem_check(int ea)
+ {
 +	if (sw.short_check && guest_low() == 0) {
 +		// The low bound is 0, as on the NanoKernel 2 route: x16 = EA - 0 is
-+		// EA, so the four words above become two, x17 = EA - size from w0,
-+		// which every path above writes with a 32-bit form (its high half
-+		// 0), or three from a GPR's host register through w16, whose high
-+		// half nothing promises. A stub taken from w0 makes x16 itself.
-+		code_ptr = check_at;
++		// EA, so the four words below become two, x17 = EA - size from w0,
++		// which every path before the check writes with a 32-bit form (its
++		// high half 0), or three from a GPR's host register through w16, whose
++		// high half nothing promises. A stub taken from w0 makes x16 itself.
 +		if (ea == 0)
 +			addsub_reg(true, true, false, IP1, 0, X_SIZE);
 +		else {
 +			MOV_ww(IP0, ea);
 +			addsub_reg(true, true, false, IP1, IP0, X_SIZE);
 +		}
-+		cold->branch = TBZ_fwd(false, IP1, 63);
++		stub_t *cold = add_stub(STUB_MEM, TBZ_fwd(false, IP1, 63), true);
 +		cold->ea_reg = ea == 0 ? 0 : -1;
++		return cold;
 +	}
- 	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
- 	uint32 word = 0;
- 	int t = -1;										// a load's GPR
-@@ -3934,6 +3954,8 @@ void emit_stubs(void)
+ 	MOV_wimm(IP1, guest_low());
+ 	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
+ 	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
+@@ -3963,6 +3982,8 @@ void emit_stubs(void)
  		else fix19(t.branch, code_ptr);
  		switch (t.kind) {
  		case STUB_MEM:
@@ -90,7 +84,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
  			for (unsigned k = 0; k < n_xwin; k++) {
  				// NanoKernel 2: x16 = EA (the direct window's low end is 0). In the
  				// port's block or the kernel bank: [x20, EA + delta], the access, back.
-@@ -4894,6 +4916,7 @@ bool ppc_jit_arm64_init(void)
+@@ -4923,6 +4944,7 @@ bool ppc_jit_arm64_init(void)
  	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
  	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
  	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);

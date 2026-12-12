@@ -11,7 +11,7 @@ A build without diagnostics is unchanged.
 diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 --- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -4511,7 +4511,11 @@ uint64 poll_period;
+@@ -4539,7 +4539,11 @@ uint64 poll_period;
  #if PPC_CHECK_TICKS
  uint64 poll_next;
  #endif

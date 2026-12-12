@@ -417,7 +417,7 @@ diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/Sheep
 new file mode 100644
 --- /dev/null
 +++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
-@@ -0,0 +1,3886 @@
+@@ -0,0 +1,3908 @@
 +/*
 + *  ppc-jit-arm64.cpp - PowerPC to AArch64 translator for kpx_cpu
 + *
@@ -955,11 +955,24 @@ new file mode 100644
 +
 +void emit_exit_w0(void);
 +
++// Whether loads and stores index the guest's memory from x20 at all (mem_fast_ok):
++// a block the port placed whose bounds the checks can hold
++bool mem_fast_possible(void)
++{
++	return guest_size() != 0 && guest_low() >= 0x3000
++		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
++}
++
++// The direct window's size from guest_low(), which x21 (X_SIZE) holds
++uint64 guest_span(void)
++{
++	return guest_size();
++}
++
 +void build_thunks(powerpc_cpu *cpu)
 +{
 +	powerpc_registers *regs = ppc_jit_access::regs(cpu);
-+	mem_fast_ok = guest_size() != 0 && guest_low() >= 0x3000
-+		&& (uint64)guest_low() + guest_size() <= 0x5fffe000;
++	mem_fast_ok = mem_fast_possible();
 +	write_begin();
 +	uint32 *start = code_ptr;
 +
@@ -983,7 +996,7 @@ new file mode 100644
 +	}
 +	MOV_ximm(X_REGS, (uintptr)regs);
 +	MOV_ximm(X_BASE, guest_base());
-+	MOV_ximm(X_SIZE, guest_size());
++	MOV_ximm(X_SIZE, guest_span());
 +	move_pinned(false);
 +	LDR_wi(W_CR, X_REGS, OFF_CR);
 +	MOV_wimm(W_BUDGET, sw.budget);
@@ -3079,6 +3092,19 @@ new file mode 100644
 +	fix26(done, code_ptr);
 +}
 +
++// translate_mem's check of the EA in w<ea> against the direct window, and the
++// stub its branch goes to, taken when the EA is outside: x16 = EA - low, x17 =
++// x16 - size, negative inside. One form per way the guest is placed, the
++// first that applies
++stub_t *emit_mem_check(int ea)
++{
++	MOV_wimm(IP1, guest_low());
++	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
++	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
++	uint32 *br = TBZ_fwd(false, IP1, 63);
++	return add_stub(STUB_MEM, br, true);
++}
++
 +int translate_mem(uint32 op, int kind, bool update, bool indexed = false)
 +{
 +	if (!mem_fast_ok || !sw.mem)
@@ -3121,11 +3147,7 @@ new file mode 100644
 +	// The check beside the access, not before it: the access indexes x20 with
 +	// the EA itself, and the check's branch, taken only outside the block, is
 +	// predicted, so a load waits for its address and nothing else
-+	MOV_wimm(IP1, guest_low());
-+	addsub_reg(false, true, false, IP0, ea, IP1);		// w16 = EA - low
-+	addsub_reg(true, true, false, IP1, IP0, X_SIZE);	// x17 = x16 - size, negative inside
-+	uint32 *br = TBZ_fwd(false, IP1, 63);
-+	stub_t *cold = add_stub(STUB_MEM, br, true);
++	stub_t *cold = emit_mem_check(ea);
 +	const uint32 UXTW = 0x4000 ^ 0x6000;				// the register offset's option, LSL to UXTW
 +	uint32 word = 0;
 +	int t = -1;										// a load's GPR
