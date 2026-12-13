@@ -8,7 +8,9 @@ parcels at a 4 MB boundary, /rom/macos AAPL,toolbox-image,lzss), then
 answers every IEEE 1275 client-interface call from a synthetic device
 tree in the shape of a Blue & White G3's (Grackle, Paddington mac-io,
 Heathrow PIC, Cuda, ADB, RTC, NVRAM, davbus with a Burgundy), and logs
-it.
+it. The ROM file is read in one unbuffered read: a port's stdio may
+refill a small buffer per read call (1 KB on Circle's newlib, 2,500 card
+reads for a 2.5 MB ROM).
 
 The Trampoline runs once per ROM file and boot device, a stage the port
 starts before InitAll in the engine's own process, on every host (a
@@ -484,7 +486,7 @@ new file mode 100644
 +uint32 trampoline_load(const char *file, uint32 ram)
 +{
 +	FILE *f = fopen(file, "rb"); if (!f) { fprintf(stderr, "NK2 TRAMP: cannot open %s\n", file); return 0; }
-+	std::vector<uint8> d; { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n); fread(d.data(), 1, n, f); fclose(f); }
++	std::vector<uint8> d; { setvbuf(f, 0, _IONBF, 0); fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n); fread(d.data(), 1, n, f); fclose(f); }
 +	auto num = [&](const char *key) { const char *s = strstr((const char *)d.data(), key); return s ? (uint32)strtoul(s - 7, 0, 16) : 0u; };
 +	uint32 elf_off = num("constant elf-offset"), elf_size = num("constant elf-size"), lz_off = num("constant lzss-offset"), lz_size = num("constant lzss-size");
 +	// ROM files from 7.x on carry the toolbox as uncompressed parcels: "parcels-offset"/"parcels-size", published as
