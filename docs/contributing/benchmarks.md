@@ -691,6 +691,14 @@ between runs 1.1 to 2.9 %.
   Strip for the run and shows it again at the end (`stripHide()`, trap `AAF2` inline on the 68k, through Mixed Mode
   on the PowerPC so that a System with no strip still starts it). A volume run at one screen size carries traces
   into runs at another: bench from a copy of a reference volume.
+- **On Mac OS 9.2.2, `tb_events` times other processes as well.** Its `WaitNextEvent` calls are the first time
+  the bench gives the processor away, and the background processes started at boot take it. Traced on a Pi 4
+  (`OKAPIA_PROFILE_IO`, `tb_traps` then `tb_events`, two runs, identical, 2026-12-13): 308 reads, 18.3 MB, 1.4 s of
+  card time. 17.4 MB of that was read while `ATI Video Accelerator` was the current process, from its extensions
+  (`ATI Radeon 3D Accelerator` 6.3 MB, `ATI Rage 128 3D Accelerator` 6.2 MB, `ATI Resource Manager` 2.8 MB, `QuickDraw™
+  3D RAVE` 1.4 MB), for a card the emulated Mac does not have. The Control Strip read its modules (140 reads,
+  0.26 MB), and 59 of the ranges were read more than once. The test takes 4.2 s on 9.2.2 and 1.0 s on 8.6 on the
+  same Pi. Compare `tb_events` only between runs of the same volume.
 - **A hand-made PowerPC transition vector needs a barrier.** `cpu_codegen` calls its generated code through a
   `{ code, toc }` descriptor of its own; GCC did not see that the indirect call reads it and dropped the store of
   the code address, so the call jumped anywhere and SheepShaver logged 79 million illegal instructions (4 GB) before
