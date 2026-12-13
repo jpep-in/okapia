@@ -28,6 +28,9 @@
 #include "okapia_circle.h"
 #include "hal_circle.h"
 #include "guest_clock.h"
+#if OKAPIA_PROFILE_IO           // the board's profiler, src/kernel/Makefile; the desktop has none
+#include "profile_circle.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,8 +193,28 @@ static bool StartupFastStart (void)
     }
 }
 
+#if OKAPIA_PROFILE_IO
+// For the profiler's I/O lines: CurApName ($910, Str31), printable characters
+// only, since it is read from the first block of the boot on
+static void CurrentApplication (char *pOut, size_t nSize)
+{
+    unsigned nLen = ReadMacInt8 (0x910);
+    nLen = nLen > 31 ? 0 : nLen;
+    size_t n = 0;
+    for (unsigned i = 1; i <= nLen && n + 1 < nSize; i++)
+    {
+        const unsigned c = ReadMacInt8 (0x910 + i);
+        pOut[n++] = c > ' ' && c < 0x7f ? (char) c : '_';
+    }
+    pOut[n] = '\0';
+}
+#endif
+
 void GuestClockStart (void)
 {
+#if OKAPIA_PROFILE_IO
+    ProfileGuestApp (CurrentApplication);
+#endif
     // Guest time goes on from where it was: a restart in place must not see
     // the clock go back
     GuestClockRaw ();

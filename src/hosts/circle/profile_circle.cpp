@@ -42,6 +42,10 @@ void ProfileMark (const void *, size_t)
 {
 }
 
+void ProfileGuestApp (void (*) (char *, size_t))
+{
+}
+
 extern "C" FILE *__real_fopen (const char *pName, const char *pMode);
 extern "C" FILE *__wrap_fopen (const char *pName, const char *pMode)
 {
@@ -249,29 +253,102 @@ extern "C" FRESULT __real_f_read (FIL *pFile, void *pBuffer, UINT nBytes, UINT *
 extern "C" FRESULT __real_f_write (FIL *pFile, const void *pBuffer, UINT nBytes, UINT *pWritten);
 extern "C" FRESULT __real_f_lseek (FIL *pFile, FSIZE_t nOffset);
 
+/*
+ *  Each read and write of a disk image, where and for whom
+ *
+ *  With OKAPIA_PROFILE_IO=<entries> (src/kernel/Makefile): every f_read and
+ *  f_write of a file of 64 MB or more is kept, its offset, length, time and
+ *  the guest's current application (CurApName, named by the running engine),
+ *  and the report sends them as I lines: what a test reads, which the host
+ *  maps to the volume's files (docs/contributing/testing-and-debugging.md).
+ *  A report with more than <entries> keeps the first ones and says how many
+ *  it dropped.
+ */
+static void (*s_pGuestApp) (char *, size_t);
+
+void ProfileGuestApp (void (*pName) (char *pOut, size_t nSize))
+{
+    s_pGuestApp = pName;
+}
+
+#if OKAPIA_PROFILE_IO
+static const FSIZE_t IO_MIN_BYTES = 64U << 20;
+struct TIoEntry
+{
+    u64  nFileSize;
+    u64  nOffset;
+    u32  nBytes;
+    u32  nMicros;
+    char cKind;                 // 'r' or 'w'
+    char App[23];
+};
+static TIoEntry s_Io[OKAPIA_PROFILE_IO];
+static unsigned s_nIo, s_nIoDropped;
+
+static void IoNote (char cKind, const FIL *pFile, FSIZE_t nOffset, UINT nBytes, u64 nTicks)
+{
+    if (pFile->obj.objsize < IO_MIN_BYTES)
+    {
+        return;
+    }
+    if (s_nIo == OKAPIA_PROFILE_IO)
+    {
+        s_nIoDropped++;
+        return;
+    }
+    u64 nFrequency;
+    asm volatile ("mrs %0, cntfrq_el0" : "=r" (nFrequency));
+    TIoEntry &e = s_Io[s_nIo++];
+    e.nFileSize = pFile->obj.objsize;
+    e.nOffset = nOffset;
+    e.nBytes = nBytes;
+    e.nMicros = (u32) (nTicks * 1000000 / nFrequency);
+    e.cKind = cKind;
+    e.App[0] = '\0';
+    if (s_pGuestApp != 0)
+    {
+        s_pGuestApp (e.App, sizeof e.App);
+    }
+}
+#endif
+
 extern "C" FRESULT __wrap_f_read (FIL *pFile, void *pBuffer, UINT nBytes, UINT *pRead)
 {
     const u64 nStart = CounterRead ();
+#if OKAPIA_PROFILE_IO
+    const FSIZE_t nOffset = pFile->fptr;
+#endif
     s_bInFile = true;
     const FRESULT Result = __real_f_read (pFile, pBuffer, nBytes, pRead);
     s_bInFile = false;
+    const u64 nTicks = CounterRead () - nStart;
     TFileCount *p = FileCount (pFile);
-    p->nReadTicks += CounterRead () - nStart;
+    p->nReadTicks += nTicks;
     p->nReads++;
     p->nReadBytes += nBytes;
+#if OKAPIA_PROFILE_IO
+    IoNote ('r', pFile, nOffset, nBytes, nTicks);
+#endif
     return Result;
 }
 
 extern "C" FRESULT __wrap_f_write (FIL *pFile, const void *pBuffer, UINT nBytes, UINT *pWritten)
 {
     const u64 nStart = CounterRead ();
+#if OKAPIA_PROFILE_IO
+    const FSIZE_t nOffset = pFile->fptr;
+#endif
     s_bInFile = true;
     const FRESULT Result = __real_f_write (pFile, pBuffer, nBytes, pWritten);
     s_bInFile = false;
+    const u64 nTicks = CounterRead () - nStart;
     TFileCount *p = FileCount (pFile);
-    p->nWriteTicks += CounterRead () - nStart;
+    p->nWriteTicks += nTicks;
     p->nWrites++;
     p->nWriteBytes += nBytes;
+#if OKAPIA_PROFILE_IO
+    IoNote ('w', pFile, nOffset, nBytes, nTicks);
+#endif
     return Result;
 }
 
@@ -786,6 +863,18 @@ void ProfileDump (const char *pWhy)
                  (unsigned long) f.nSeeks, (unsigned long) (f.nSeekTicks * 1000 / nFrequency), (unsigned long) f.nSeekSectors);
         }
     }
+
+#if OKAPIA_PROFILE_IO
+    // I <r|w> <file size> <offset> <bytes> <microseconds> <application>
+    Put ("I entries=%u dropped=%u\n", s_nIo, s_nIoDropped);
+    for (unsigned i = 0; i < s_nIo; i++)
+    {
+        const TIoEntry &e = s_Io[i];
+        Put ("I %c %lu %lu %u %u %s\n", e.cKind, (unsigned long) e.nFileSize, (unsigned long) e.nOffset,
+             e.nBytes, e.nMicros, e.App[0] != '\0' ? e.App : "-");
+    }
+    s_nIo = s_nIoDropped = 0;
+#endif
 
     unsigned nSorted = 0;
     for (unsigned i = 0; i < SLOTS; i++)

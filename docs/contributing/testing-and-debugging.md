@@ -287,6 +287,15 @@ $MAKE -C src/kernel okapia-clean && $MAKE -C src/kernel OKAPIA_JIT_ARM64=1 OKAPI
   with the number of times the translator wrote it. Only the blocks a sample fell in are sent, and every block
   translated 64 times or more. The script names kernel addresses from the ELF, which must be the one that ran,
   gathers translated blocks by guest routine, and lists the blocks translated again and again.
+- **Disk accesses, where and for whom**: with `OKAPIA_PROFILE_IO=<entries>` as well (4096, 48 bytes each), each
+  report lists every `f_read` and `f_write` of a file of 64 MB or more as an `I` line: `I r|w <file size> <offset>
+  <bytes> <µs> <application>`, the application being the guest's `CurApName` at that moment (registered by
+  `guest_clock.cpp` at each start, so the engine that runs names it). Run the test after another
+  (`rig.sh tests tb_traps,tb_events`) so its report holds it alone. To name the files, attach a copy of the volume
+  read-only (`hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage copy.dsk`) and give
+  `fsck_hfs -n -B blocks.txt /dev/rdiskN` the 512-byte block numbers: on a bare volume (boot blocks `LK` at 0, no
+  partition map) a block is the offset over 512, an HFS wrapper's embedded HFS+ volume included; free space answers
+  `NO MATCH`. A copy older than the card names the System's files right and may miss what changed since.
 - **Callers**: a sample in `memcmp`, `memcpy`, `memmove` or `memset` also records the interrupted x30, read from
   Circle's FIQ frame (`[sp, #248]` at the handler's entry): the script says who asked for the comparison or the copy.
 - **Cost**: 4 MB of table, the 16 MB map and its 16 MB index, an FIQ of a few hundred cycles per sample. The perf

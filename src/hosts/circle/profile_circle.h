@@ -47,6 +47,11 @@ void ProfileDump (const char *pWhy);
 // results file after each test, so a run gives one report per test.
 void ProfileMark (const void *pText, size_t nLength);
 
+// The running engine's way to name the guest's current application, for the
+// I/O lines a build with OKAPIA_PROFILE_IO=<entries> adds to each report
+// (guest_clock.cpp registers it at each start).
+void ProfileGuestApp (void (*pName) (char *pOut, size_t nSize));
+
 #else
 
 static inline void ProfileStart (void)
@@ -58,6 +63,10 @@ static inline void ProfileDump (const char *)
 }
 
 static inline void ProfileMark (const void *, size_t)
+{
+}
+
+static inline void ProfileGuestApp (void (*) (char *, size_t))
 {
 }
 

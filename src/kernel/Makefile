@@ -431,8 +431,13 @@ OKAPIA_NETBENCH ?= 0
 # tool: OKAPIA_PROFILE=<samples per second>, 997 for instance, a Pi 4 only.
 # okapia-clean to toggle it.
 OKAPIA_PROFILE ?= 0
+# With it, OKAPIA_PROFILE_IO=<entries>: each report also lists the reads and
+# writes of the disk images, where and for which guest application, up to
+# <entries> of them (4096 for instance, 48 bytes each).
+OKAPIA_PROFILE_IO ?= 0
 EMU_DEFINES = $(ENGINE_DEFINES) -D_GNU_SOURCE -DOKAPIA_BUILD_TIME=$(OKAPIA_BUILD_TIME) \
-              -DOKAPIA_NETBENCH=$(OKAPIA_NETBENCH) -DOKAPIA_PROFILE=$(OKAPIA_PROFILE)
+              -DOKAPIA_NETBENCH=$(OKAPIA_NETBENCH) -DOKAPIA_PROFILE=$(OKAPIA_PROFILE) \
+              -DOKAPIA_PROFILE_IO=$(OKAPIA_PROFILE_IO)
 # The engine's own config.h comes first, which is the whole reason it lives in
 # a directory of its own.
 # CPUGEN ahead of GEN: both hold a cputbl.h when the JIT core is built.
