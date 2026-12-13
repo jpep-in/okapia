@@ -467,6 +467,9 @@ LIBS := $(CIRCLEHOME)/lib/sound/libsound.a \
 # wpa_supplicant_add_iface: the supplicant's interface is kept static in
 # Circle's main_okapia.c, so wlan_hostap.c takes the pointer as it is made.
 FINAL_WRAPS = --wrap=f_open --wrap=f_gets --wrap=f_close --wrap=wpa_supplicant_add_iface
+# f_unlink and f_truncate, which free clusters: the link maps fastseek_circle.cpp
+# keeps between two opens of a file are forgotten first.
+FINAL_WRAPS += --wrap=f_unlink --wrap=f_truncate
 # fopen, with the profiler only: the PowerPC translator's perf map is opened by
 # name, and profile_circle.cpp answers that name with a stream in memory.
 # disk_read and disk_write, FatFs's way to the card, and f_read, f_write and

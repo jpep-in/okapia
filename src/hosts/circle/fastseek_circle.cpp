@@ -15,6 +15,18 @@
  * the clusters are, reads and writes still go to the card as before, and a
  * file that would grow drops its map first (patches/circle-stdlib/0003).
  *
+ * Building a map reads the file's whole FAT chain, a sector per 128 clusters
+ * read one at a time: 440 sectors and 0.12 s for a 1.7 GB image. The card
+ * check opens each image three or four times per pass and makes three passes
+ * per start, so a slot keeps its map after the close, with what it belongs to
+ * (the mount, the first cluster, the size), and an open of the same file takes
+ * it back. A chain changes under an unchanged first cluster and size only
+ * when clusters are freed and taken again, so every kept map is forgotten
+ * before anything that may free one: f_unlink, f_truncate, and an f_open with
+ * FA_CREATE_ALWAYS of a file large enough to have a map (wlan_circle.cpp).
+ * A file only shrinks through one of those, so a kept map's file stays large
+ * enough until its map is forgotten.
+ *
  * Copyright (C) 2026  Jonathan Pepin
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -40,8 +52,12 @@ const unsigned TABLE_WORDS = 256;
 
 struct TSlot
 {
-    FIL  *pFile;
-    DWORD Table[TABLE_WORDS];
+    FIL     *pFile;             // the FIL it serves, 0 when free
+    // The file its map describes, kept after the close; nMountId 0: none
+    WORD     nMountId;
+    DWORD    nFirstCluster;
+    FSIZE_t  nBytes;
+    DWORD    Table[TABLE_WORDS];
 };
 
 TSlot s_Slots[SLOTS];
@@ -56,6 +72,45 @@ TSlot *SlotOf (const FIL *pFile)
         }
     }
     return 0;
+}
+
+// A free slot that keeps the map of this very file
+TSlot *SlotKeeping (const FIL *pFile)
+{
+    for (unsigned i = 0; i < SLOTS; i++)
+    {
+        const TSlot &Slot = s_Slots[i];
+        if (   Slot.pFile == 0 && Slot.nMountId != 0 && Slot.nMountId == pFile->obj.id
+            && Slot.nFirstCluster == pFile->obj.sclust && Slot.nBytes == f_size (pFile))
+        {
+            return &s_Slots[i];
+        }
+    }
+    return 0;
+}
+
+// A free slot for a new map: one that keeps none, else the one that keeps the
+// smallest file's, the cheapest to build again
+TSlot *SlotToFill (void)
+{
+    TSlot *pBest = 0;
+    for (unsigned i = 0; i < SLOTS; i++)
+    {
+        TSlot &Slot = s_Slots[i];
+        if (Slot.pFile != 0)
+        {
+            continue;
+        }
+        if (Slot.nMountId == 0)
+        {
+            return &Slot;
+        }
+        if (pBest == 0 || Slot.nBytes < pBest->nBytes)
+        {
+            pBest = &Slot;
+        }
+    }
+    return pBest;
 }
 }
 
@@ -72,7 +127,16 @@ void FastSeekOpened (FIL *pFile, const TCHAR *pPath)
     {
         return;
     }
-    TSlot *pSlot = SlotOf (0);
+    TSlot *pSlot = SlotKeeping (pFile);
+    if (pSlot != 0)
+    {
+        pSlot->pFile = pFile;
+        pFile->cltbl = pSlot->Table;
+        CLogger::Get ()->Write (FROM, LogDebug, "Fast seek: %s, the map kept from the last open",
+                                pPath != 0 ? pPath : "?");
+        return;
+    }
+    pSlot = SlotToFill ();
     if (pSlot == 0)
     {
         CLogger::Get ()->Write (FROM, LogWarning, "Fast seek: no free slot for %s, read the slow way",
@@ -80,6 +144,7 @@ void FastSeekOpened (FIL *pFile, const TCHAR *pPath)
         return;
     }
 
+    pSlot->nMountId = 0;
     pSlot->Table[0] = TABLE_WORDS;
     pFile->cltbl = pSlot->Table;
     const FRESULT Result = f_lseek (pFile, CREATE_LINKMAP);
@@ -93,6 +158,9 @@ void FastSeekOpened (FIL *pFile, const TCHAR *pPath)
         return;
     }
     pSlot->pFile = pFile;
+    pSlot->nMountId = pFile->obj.id;
+    pSlot->nFirstCluster = pFile->obj.sclust;
+    pSlot->nBytes = f_size (pFile);
     // Debug: the card check opens every large file several times per start
     CLogger::Get ()->Write (FROM, LogDebug, "Fast seek: %s, %lu bytes in %u piece(s)",
                             pPath != 0 ? pPath : "?", (unsigned long) f_size (pFile),
@@ -104,7 +172,48 @@ void FastSeekClosing (FIL *pFile)
     TSlot *pSlot = pFile != 0 ? SlotOf (pFile) : 0;
     if (pSlot != 0)
     {
+        // Kept only as FatFs left it: a file that grew dropped its map
+        // (patches/circle-stdlib/0003) and has another size
+        if (pFile->cltbl != pSlot->Table || f_size (pFile) != pSlot->nBytes)
+        {
+            pSlot->nMountId = 0;
+        }
         pFile->cltbl = 0;
         pSlot->pFile = 0;
     }
+}
+
+void FastSeekCreating (const TCHAR *pPath)
+{
+    FILINFO Info;
+    if (pPath != 0 && f_stat (pPath, &Info) == FR_OK && Info.fsize >= MIN_BYTES)
+    {
+        FastSeekForget ();
+    }
+}
+
+void FastSeekForget (void)
+{
+    // Open files keep the map they have: theirs is forgotten at their close
+    for (unsigned i = 0; i < SLOTS; i++)
+    {
+        s_Slots[i].nMountId = 0;
+    }
+}
+
+// Final link (FINAL_WRAPS): calls from the newlib glue's unlink, remove and
+// ftruncate come here too
+extern "C" FRESULT __real_f_unlink (const TCHAR *pPath);
+extern "C" FRESULT __real_f_truncate (FIL *pFile);
+
+extern "C" FRESULT __wrap_f_unlink (const TCHAR *pPath)
+{
+    FastSeekForget ();
+    return __real_f_unlink (pPath);
+}
+
+extern "C" FRESULT __wrap_f_truncate (FIL *pFile)
+{
+    FastSeekForget ();
+    return __real_f_truncate (pFile);
 }

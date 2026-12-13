@@ -295,6 +295,7 @@ bool MacROMLoad (const char *pFileName)
         CLogger::Get ()->Write (FROM, LogError, "ROM not found: %s", pFileName);
         return false;
     }
+    setvbuf (pFile, 0, _IONBF, 0);      // one read, not one per KB (okapia_rom.cpp, RomIdentify)
 
     fseek (pFile, 0, SEEK_END);
     long nSize = ftell (pFile);

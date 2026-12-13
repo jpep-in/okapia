@@ -14,7 +14,11 @@
  * - a write that grows the file, a seek past its end, a truncation all leave
  *   fast seek and do what FatFs always did — unpatched, the write stops at
  *   the last cluster the map knows and says nothing, which is lost data;
- * - a file in more pieces than its table holds is read the slow way.
+ * - a file in more pieces than its table holds is read the slow way;
+ * - a closed file's map serves its next open without a FAT read, and is
+ *   forgotten before f_unlink, f_truncate and FA_CREATE_ALWAYS of a large
+ *   file, which can make the same file again at the same first cluster with
+ *   the same size and another chain — shown happening behind their back.
  *
  *   usage: check_fastseek <volume.img>      (the Makefile's rule; the image is only read)
  *
@@ -107,9 +111,20 @@ extern "C" void ff_mutex_delete (int) {}
 extern "C" int ff_mutex_take (int) { return 1; }
 extern "C" void ff_mutex_give (int) {}
 
+// The board's f_unlink and f_truncate: fastseek_circle.cpp wraps them, and
+// this link has no --wrap, so FatFs's own stand for the real ones
+extern "C" FRESULT __real_f_unlink (const TCHAR *pPath) { return f_unlink (pPath); }
+extern "C" FRESULT __real_f_truncate (FIL *pFile) { return f_truncate (pFile); }
+extern "C" FRESULT __wrap_f_unlink (const TCHAR *pPath);
+extern "C" FRESULT __wrap_f_truncate (FIL *pFile);
+
 // The board's f_open and f_close, as wlan_circle.cpp wraps them
 static FRESULT Open (FIL *pFile, const char *pPath, BYTE nMode, bool bFast)
 {
+    if (bFast && (nMode & FA_CREATE_ALWAYS))
+    {
+        FastSeekCreating (pPath);
+    }
     const FRESULT Result = f_open (pFile, pPath, nMode);
     if (Result == FR_OK && bFast)
     {
@@ -164,6 +179,46 @@ static bool WriteInTurns (const char *pA, unsigned long nA, unsigned nTurns, con
         nDoneB += nPartB;
     }
     return f_close (&A) == FR_OK && f_close (&B) == FR_OK && bOK;
+}
+
+static unsigned Pieces (const FIL &File)
+{
+    return File.cltbl != 0 ? (unsigned) (File.cltbl[0] - 2) / 2 : 0;
+}
+
+// How many pieces a map built now gives the file, from a table of its own
+static unsigned FreshPieces (const char *pPath)
+{
+    FIL File;
+    DWORD Table[256];
+    if (f_open (&File, pPath, FA_READ) != FR_OK)
+    {
+        return 0;
+    }
+    Table[0] = 256;
+    File.cltbl = Table;
+    const unsigned nPieces = f_lseek (&File, CREATE_LINKMAP) == FR_OK ? Pieces (File) : 0;
+    File.cltbl = 0;
+    f_close (&File);
+    return nPieces;
+}
+
+// The whole file read through its map holds the pattern WriteInTurns wrote
+static bool ReadsThePattern (FIL *pFile)
+{
+    std::vector<unsigned char> Data (f_size (pFile));
+    if (!ReadAt (pFile, 0, Data.data (), Data.size ()))
+    {
+        return false;
+    }
+    for (unsigned long i = 0; i < Data.size (); i++)
+    {
+        if (Data[i] != Pattern (i))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 // The whole file read the slow way, as the reference
@@ -351,6 +406,73 @@ int main (int argc, char **argv)
     }
     Check (Open (&File, "SD:/frag.img", FA_READ, true) == FR_OK && File.cltbl != 0, "closed files give their slots back");
     Close (&File);
+
+    // A closed file's map is kept for its next open, and forgotten before
+    // anything that may free clusters: a file made again at the same first
+    // cluster with the same size can have another chain. Each file below is
+    // made on an emptied volume from its first cluster (last_clst 0), which
+    // puts it at the same first cluster every time.
+    const char AGAIN[] = "SD:/again.img";
+    const unsigned long nAgain = 1024 * 1024 + 4321;
+    for (const char *pPath : { BIG, "SD:/filler1.bin", "SD:/frag.img", "SD:/filler2.bin" })
+    {
+        Check (__wrap_f_unlink (pPath) == FR_OK, "the volume emptied");
+    }
+    FileSystem.last_clst = 0;
+    Check (WriteInTurns (AGAIN, nAgain, 4, "SD:/filler3.bin", 40 * 1024), "a file in four pieces");
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && Pieces (File) == 4, "it gets a map of four pieces");
+    const DWORD nFirst = File.obj.sclust;
+    Close (&File);
+    unsigned long nFatBefore = s_nFatReads;
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && Pieces (File) == 4 && ReadsThePattern (&File),
+           "opened again, it reads through its map");
+    Check (s_nFatReads == nFatBefore, "a map kept from the last open reads no FAT sector");
+    Close (&File);
+    Check (Open (&File, "SD:/small.txt", FA_WRITE | FA_CREATE_ALWAYS, true) == FR_OK, "a small file made again");
+    Close (&File);
+    nFatBefore = s_nFatReads;
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && Pieces (File) == 4 && s_nFatReads == nFatBefore,
+           "a small file made again keeps the large file's map");
+    Close (&File);
+    Check (Open (&File, "SD:/small.txt", FA_WRITE, true) == FR_OK && __wrap_f_truncate (&File) == FR_OK,
+           "a truncation of another file");
+    Close (&File);
+    nFatBefore = s_nFatReads;
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && Pieces (File) == 4 && s_nFatReads > nFatBefore,
+           "a truncation of any file forgets the kept maps");
+    Close (&File);
+
+    // f_unlink, then the same file in one piece at the same first cluster
+    Check (__wrap_f_unlink (AGAIN) == FR_OK && __wrap_f_unlink ("SD:/filler3.bin") == FR_OK, "the file removed");
+    FileSystem.last_clst = 0;
+    Check (WriteInTurns (AGAIN, nAgain, 1, "SD:/filler3.bin", 40 * 1024), "made again in one piece");
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && File.obj.sclust == nFirst && f_size (&File) == nAgain,
+           "at the same first cluster, with the same size");
+    Check (Pieces (File) == 1 && FreshPieces (AGAIN) == 1 && ReadsThePattern (&File),
+           "after f_unlink, the new chain's own map");
+    Close (&File);
+
+    // FA_CREATE_ALWAYS, then the same file in four pieces again
+    FastSeekCreating (AGAIN);           // as the board's f_open does before it
+    FileSystem.last_clst = 0;
+    Check (WriteInTurns (AGAIN, nAgain, 4, "SD:/filler4.bin", 40 * 1024), "made again over itself in pieces");
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && File.obj.sclust == nFirst && f_size (&File) == nAgain,
+           "at the same first cluster, with the same size, again");
+    Check (Pieces (File) > 1 && Pieces (File) == FreshPieces (AGAIN) && ReadsThePattern (&File),
+           "after FA_CREATE_ALWAYS, the new chain's own map");
+    const unsigned nStale = Pieces (File);
+    Close (&File);
+
+    // The danger itself, with FatFs's own f_unlink and no forget: the stale
+    // map is taken, which is what the checks above hold the wrappers against
+    Check (f_unlink (AGAIN) == FR_OK && f_unlink ("SD:/filler4.bin") == FR_OK, "removed behind the wrappers' back");
+    FileSystem.last_clst = 0;
+    Check (WriteInTurns (AGAIN, nAgain, 1, "SD:/filler4.bin", 40 * 1024), "made again in one piece, unseen");
+    Check (Open (&File, AGAIN, FA_READ, true) == FR_OK && File.obj.sclust == nFirst && f_size (&File) == nAgain
+           && FreshPieces (AGAIN) == 1 && Pieces (File) == nStale,
+           "unseen, the stale map would be taken: the case is real");
+    Close (&File);
+    FastSeekForget ();
 
     if (s_nFailures == 0)
     {

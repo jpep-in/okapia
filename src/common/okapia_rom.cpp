@@ -200,6 +200,11 @@ bool RomIdentify (const char *pHostPath, TRomFacts *pFacts)
     {
         return false;
     }
+    // Unbuffered, so that fread below is one f_read of the whole file, which
+    // FatFs reads a cluster at a time. Buffered it was one card command per KB:
+    // Circle's newlib is built without HAVE_BLKSIZE, so a FILE's buffer is
+    // BUFSIZ, 1 KB, and a 4 MB ROM took 2 s (docs/topics/storage.md).
+    setvbuf (pFile, 0, _IONBF, 0);
     fseek (pFile, 0, SEEK_END);
     const long nSize = ftell (pFile);
     fseek (pFile, 0, SEEK_SET);

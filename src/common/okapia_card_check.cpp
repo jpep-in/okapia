@@ -159,6 +159,7 @@ static unsigned char *ReadWhole (const char *pRoot, const char *pName, unsigned 
     FILE *pFile = fopen (Path, "rb");
     if (pFile == 0)
         return 0;
+    setvbuf (pFile, 0, _IONBF, 0);      // one read, not one per KB (okapia_rom.cpp, RomIdentify)
     fseek (pFile, 0, SEEK_END);
     const long nSize = ftell (pFile);
     fseek (pFile, 0, SEEK_SET);

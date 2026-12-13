@@ -94,6 +94,10 @@ extern "C" FRESULT __wrap_f_open (FIL *pFile, const TCHAR *pPath, BYTE nMode)
         s_nConfigRead = 0;
         return FR_OK;
     }
+    if (nMode & FA_CREATE_ALWAYS)
+    {
+        FastSeekCreating (pPath);
+    }
     const FRESULT Result = __real_f_open (pFile, pPath, nMode);
     if (Result == FR_OK)
     {

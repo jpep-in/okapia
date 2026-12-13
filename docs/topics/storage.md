@@ -174,8 +174,53 @@ Measured on a Pi 4, Mac OS 9.2.2, the same kernel without and with fast seek (20
 | `f_lseek` over a whole profiled run | 11.8 s, 35,600 FAT sectors at boot | 1.9 s, 3,100 | smaller = faster |
 | Timed tests, best of two | 403.7 s | 400.6 s | smaller = faster |
 
-The map costs one walk of the chain at each open: the card check opens every large file several times and reads
-about 770 FAT sectors more for it, 0.18 s; the check as a whole still went from 8.3 to 7.3 s.
+The map costs one walk of the chain at each open, a FAT sector per 128 clusters read one at a time: 440 sectors and
+0.12 s for a 1.7 GB image. A closed file's slot therefore keeps its map, with the mount, the first cluster and the
+size it belongs to, and the next open of the same file takes it back without reading the FAT. A chain changes under
+an unchanged first cluster and size only when clusters are freed and taken again (a file removed and made again in
+the same place), so every kept map is forgotten before anything that may free one: `f_unlink` and `f_truncate`
+(wrapped in the final link, which catches the newlib glue's `unlink`, `remove` and `ftruncate`), and an `f_open` with
+`FA_CREATE_ALWAYS` of a file of 1 MB or more. A file only shrinks through one of those, so a kept map's file stays
+large enough until its map is forgotten. `check_fastseek` makes a file again at the same first cluster with the same
+size in another number of pieces after each of the three, and also behind their back with FatFs's own `f_unlink`,
+where the stale map is taken: the case is real, and with the forget removed three checks fail.
+
+### The card check, step by step
+
+Read from the Pi's timestamped serial log, Mac OS 9.2.2 as the startup volume, six volumes on the card
+(2026-12-12, kernel `261211-0d20b33`):
+
+| Step | Who | Time | What costs |
+|---|---|---|---|
+| Inventory for the chooser | `GatherVolumes` → `HfsInventory` (firmware) | 1.0 s | 3–4 opens per image, each building its link map |
+| ROM identification | `CardRomOfKind` → `RomIdentify` (firmware) | 5.6 s | every ROM on the card read whole, 1 KB per card command |
+| Versions for the chooser | `HfsSystemVersion` per blessed volume (firmware) | 0.6 s | the opens again |
+| Holding for Option | firmware | 2.0 s | on purpose |
+| Inventory, clock, repair, boot volume | `CardInventory`, `CardPrepareVolumes` (engine) | 1.1 s | the opens again |
+
+The HFS side is cheap: file and folder counts come from the MDB, and the System file is found in the blessed folder
+alone, not by walking the catalog (`OpenSystemFile`); the six inventory lines come out within 0.05 s.
+
+The ROMs were the cost. `RomIdentify` reads the whole file (the 68k checksum covers it) with one `fread`, but
+Circle's newlib is built without `HAVE_BLKSIZE`, so a `FILE`'s buffer is `BUFSIZ`, 1 KB, and a buffered `fread` refills
+it 1 KB at a time: 4,096 card commands for a 4 MB ROM, 2.2 s. A whole-file read now sets the stream unbuffered first
+(`setvbuf (pFile, 0, _IONBF, 0)` in `RomIdentify`, the card check's `ReadWhole` and both engines' `MacROMLoad`), and
+newlib hands the whole request to one `f_read`, which FatFs reads a cluster at a time. The NK2 Trampoline's cached ROM
+(2.5 MB, `trampoline_load` in `open_firmware.cpp`, macemu `0050`) is read the same way since 2026-12-13; buffered it
+cost 1.1 s at each 9.x start.
+
+Measured on a Pi 4 on the same card, Mac OS 9.2.2, four boots of each kernel in turns (2026-12-13, kernels
+`261213-6af05c3` without and with the two changes; median, and the spread over the four boots):
+
+| Step | Without | With | Reading |
+|---|---|---|---|
+| Firmware, first open to the chooser | 7.72 s (7.06–8.49) | 2.07 s (2.06–2.10) | smaller = faster |
+| Engine, switch to the last inventory line | 1.23 s | 0.64 s | smaller = faster |
+| NK2's cached ROM, boot volume to "ROM:" | 1.58 s (1.41–1.78) | 0.44 s | smaller = faster |
+| Boot to "Macintosh idle" | 36.83 s (35.86–38.19) | 29.49 s (29.41–29.54) | smaller = faster |
+
+7.3 s of a 37 s start, a fifth. In the fixed kernel 46 of the 77 opens take their map back; the spread of the old one
+came from the 1 KB reads, which the card serves at an uneven pace.
 
 ### CD images
 
@@ -281,6 +326,9 @@ Card 4's three HFS+ installs (8.5, 9.1, 9.2.2), shut down from Special, read `01
 - [ ] Rescue volume (optional now that repair works): a small System as a second `disk`, read-only
 - [x] FatFs fast seek for files of 1 MB and more, leaving it before a file grows; host test (2026-12-12) —
       [Fast seek](#fast-seek-a-map-of-the-clusters-not-a-cache)
+- [x] The card check profiled step by step; whole-file reads unbuffered (the NK2 cached ROM too), link maps kept
+      between opens of a file; host test, `run-test.sh` OK on QEMU (2026-12-13) —
+      [The card check](#the-card-check-step-by-step); on a Pi 4 the boot to idle 36.8 → 29.5 s
 - [ ] `hfsck`-level checks (MDB and B-trees) before trusting a repair on a damaged volume
 - [x] The `Mac OS ROM` read from HFS+ volumes, bare, partitioned or wrapped; host tests (2026-12-03)
 - [x] HFS wrappers at the startup check: the HFS+ volume's own state, size and free space; no repair of the wrapper
@@ -342,6 +390,8 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
   an explicit size that cannot hold it before touching anything, and stages into `sd.img.new`.
 - **Don't read a boot failure as a code regression before rebuilding the card and looking at the screen** — that
   mistake cost two long investigations.
+- **A buffered `FILE` on the Pi is a card command per KB.** Circle's newlib has no `HAVE_BLKSIZE`, so `st_blksize` is
+  ignored and every buffer is `BUFSIZ`, 1 KB; a large `fread` through it ran at 2 MB/s. Read a whole file unbuffered.
 
 ## Development notes
 
