@@ -17,6 +17,12 @@
 # MACEMU_DEPS, default ~/github-repositories/macemu-deps, laid out as the
 # macemu README's macOS instructions leave them. The binary is
 # build/native/<name>/BasiliskII.
+#
+# UPSTREAM=1 builds the emulator as kanjitalk755 ships it instead, for the
+# comparisons in docs/contributing/benchmarks.md: the source is the pinned
+# commit of external/macemu (git archive, without the patches bootstrap.sh
+# applied to the working tree), nothing is applied or replaced.
+#   UPSTREAM=1 build-native-basilisk.sh upstream
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,20 +34,26 @@ NAME="$1"; shift
 OUT="$REPO_ROOT/build/native/$NAME"
 SRC="$OUT/macemu"
 
-[[ -d "$CLONE/BasiliskII" ]] || { echo "No macemu clone at $CLONE (set MACEMU_CLONE)" >&2; exit 1; }
-
 mkdir -p "$OUT"
-rsync -a --delete --exclude .git --exclude SheepShaver --exclude 'BasiliskII/src/Unix/obj' \
-      "$CLONE/" "$SRC/"
-(
-    cd "$SRC"
-    git init -q 2>/dev/null || true
-    for patch in "$REPO_ROOT"/patches/macemu/001[345]-*.patch; do
-        git apply --whitespace=nowarn "$patch"
-    done
-)
-rsync -a --delete "$REPO_ROOT/external/macemu/BasiliskII/src/uae_cpu_2021/jit_arm64/" \
-      "$SRC/BasiliskII/src/uae_cpu_2021/jit_arm64/"
+if [[ -n "${UPSTREAM:-}" ]]; then
+    [[ ! -e "$SRC" ]] || { echo "$SRC exists: pick a new name" >&2; exit 1; }
+    mkdir -p "$SRC"
+    git -C "$REPO_ROOT/external/macemu" archive HEAD BasiliskII | tar -x -C "$SRC"
+    git -C "$REPO_ROOT/external/macemu" rev-parse HEAD > "$OUT/upstream-commit"
+else
+    [[ -d "$CLONE/BasiliskII" ]] || { echo "No macemu clone at $CLONE (set MACEMU_CLONE)" >&2; exit 1; }
+    rsync -a --delete --exclude .git --exclude SheepShaver --exclude 'BasiliskII/src/Unix/obj' \
+          "$CLONE/" "$SRC/"
+    (
+        cd "$SRC"
+        git init -q 2>/dev/null || true
+        for patch in "$REPO_ROOT"/patches/macemu/001[345]-*.patch; do
+            git apply --whitespace=nowarn "$patch"
+        done
+    )
+    rsync -a --delete "$REPO_ROOT/external/macemu/BasiliskII/src/uae_cpu_2021/jit_arm64/" \
+          "$SRC/BasiliskII/src/uae_cpu_2021/jit_arm64/"
+fi
 
 export PATH="$DEPS/bin:$PATH"
 export CPPFLAGS="-I$DEPS/include -F$DEPS/Frameworks ${CPPFLAGS:-}"
