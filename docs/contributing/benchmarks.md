@@ -698,7 +698,12 @@ between runs 1.1 to 2.9 %.
   (`ATI Radeon 3D Accelerator` 6.3 MB, `ATI Rage 128 3D Accelerator` 6.2 MB, `ATI Resource Manager` 2.8 MB, `QuickDraw™
   3D RAVE` 1.4 MB), for a card the emulated Mac does not have. The Control Strip read its modules (140 reads,
   0.26 MB), and 59 of the ranges were read more than once. The test takes 4.2 s on 9.2.2 and 1.0 s on 8.6 on the
-  same Pi. Compare `tb_events` only between runs of the same volume.
+  same Pi. Compare `tb_events` only between runs of the same volume. This is the bench in `Startup Items`, run
+  as the harness runs it, while the processes started with it are still starting; opened by hand later, it finds
+  them done. The bench does not wait for them: the System announces no end of startup (its Process Manager launches
+  the background applications, then the Finder, and posts `aeStartup` to the Finder alone), and a wait made for
+  the harness would change a run by hand for nothing. Every round is a cold boot and every test runs once in it
+  (`run()`, `bench.c`), so a test's time includes its translation and its first reads.
 - **A hand-made PowerPC transition vector needs a barrier.** `cpu_codegen` calls its generated code through a
   `{ code, toc }` descriptor of its own; GCC did not see that the indirect call reads it and dropped the store of
   the code address, so the call jumped anywhere and SheepShaver logged 79 million illegal instructions (4 GB) before
