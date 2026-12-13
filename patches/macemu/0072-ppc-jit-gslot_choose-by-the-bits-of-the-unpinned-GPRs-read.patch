@@ -1,0 +1,70 @@
+ppc-jit: gslot_choose by the bits of the unpinned GPRs read
+
+gslot_choose picks the unpinned GPR a block keeps in w29 by scanning the
+block's words before translating it, and for each word looked at all 32
+GPRs. It now takes the word's read mask and the unpinned ones'
+(gpr_unpinned, made once from host_of) and walks their set bits: the
+same counts, so the same choice and the same code (PPC_JIT_GSLOT_BITS=0
+gives the old loop), in less time per block translated.
+
+OkapiaBench, median of 5 rounds on a Raspberry Pi 4 and 10 on the M4,
+against the same build with the switch off, checksums equal:
+cpu_codegen, which makes and announces code at every call, x0.86 on the
+Pi (559.7 -> 482.0 ms on 9.2.2) and x0.84 (490.1 -> 409.1 on 8.6),
+x0.89-0.90 on the M4 (x0.87 in a run of cpu_codegen alone). The code
+made is the same, so what else moved is placement and noise: on the
+Pi tb_memory x1.05 on 8.6 only, on the M4 cpu_chase_256k x0.92 and
+tb_events x0.93-0.97, cpu_copy bimodal there whatever the build.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -249,6 +249,7 @@ struct switches_t {
+ 	bool rstack;			// PPC_JIT_RSTACK=0: no return stack, bl a plain branch and blr through the lookup table
+ 	bool tail;				// PPC_JIT_TAIL=0: a b to a short bctr block ends the block (no replicated dispatch)
+ 	bool ubfiz;				// PPC_JIT_UBFIZ=0: rlwinm inserting a field at its shift (mb > 0, me = 31 - sh) as ROR and AND
++	bool gslot_bits;		// PPC_JIT_GSLOT_BITS=0: gslot_choose looks at every GPR of each word rather than the unpinned ones read
+ 	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
+ 	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
+ 	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
+@@ -734,6 +735,7 @@ void rs_reset(int tmp)
+ 
+ // Guest GPR -> host register, or -1 when it lives in the register file
+ int host_of[32];
++uint32 gpr_unpinned;	// the GPRs host_of leaves in the file
+ // Pinned registers by default: the profile's sixteen (jit-ppc.md, Phase 0)
+ const int default_pins[][2] = {
+ 	{ 0, 5 }, { 1, 6 }, { 2, 7 }, { 3, 8 }, { 4, 9 }, { 5, 10 }, { 6, 11 }, { 7, 12 },
+@@ -2090,6 +2092,13 @@ int gslot_choose(uint32 pc)
+ 				break;
+ 			continue;
+ 		}
++		if (sw.gslot_bits) {
++			// The unpinned GPRs the word reads, by their set bits
++			const uint32 m = rd & gpr_unpinned;
++			for (uint32 g = m & live; g; g &= g - 1)
++				gain[__builtin_ctz(g)]++;
++			live |= m;
++		} else
+ 		for (int r = 0; r < 32; r++)
+ 			if ((rd & (1u << r)) && host_of[r] < 0) {
+ 				if (live & (1u << r))
+@@ -5399,6 +5408,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
+ 	sw.tail = env_ulong("PPC_JIT_TAIL", 1) != 0;
+ 	sw.ubfiz = env_ulong("PPC_JIT_UBFIZ", 1) != 0;
++	sw.gslot_bits = env_ulong("PPC_JIT_GSLOT_BITS", 1) != 0;
+ 	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
+ 	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
+ 	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);
+@@ -5474,6 +5484,10 @@ bool ppc_jit_arm64_init(void)
+ 	if (sw.pin)
+ 		for (size_t i = 0; i < sizeof(default_pins) / sizeof(default_pins[0]); i++)
+ 			host_of[default_pins[i][0]] = default_pins[i][1];
++	gpr_unpinned = 0;
++	for (int r = 0; r < 32; r++)
++		if (host_of[r] < 0)
++			gpr_unpinned |= 1u << r;
+ 
+ 	block_table = (block_entry *)calloc(BLOCK_SLOTS, sizeof(block_entry));
+ 	made = (block_entry **)calloc(BLOCK_MAX, sizeof(block_entry *));

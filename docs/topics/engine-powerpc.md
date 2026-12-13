@@ -281,6 +281,17 @@ setting from `SPVolCtl` — see [Input](input.md).
           equal), checksums identical; M4 within its spread. 3 `tail_` vectors,
           the one that rewrites the dispatch failing without the tails' invalidation
           ([reading](../notes/research/jit-ppc.md#cpu_interp-on-the-a72-placement-then-replicated-dispatch-2026-12-12), 2026-12-12)
+    - [x] Four small forms (`0071`-`0074`), each behind a switch that gives the form before at `=0`: `rlwinm`
+          inserting a field at its shift as `UBFIZ` (`PPC_JIT_UBFIZ`); the cached-GPR scan by the set bits of the
+          unpinned GPRs read, same code in less translation time (`PPC_JIT_GSLOT_BITS`); `bcctr`/`bclr` right
+          after `mtctr`/`mtlr` taking rS rather than reloading the file (`PPC_JIT_SPRFWD`); an integer update
+          form's EA made in rA and the access through it (`PPC_JIT_UPDATE_EA`). Each mistake tried in them (a
+          field one bit wide, rA for rS, an EA off by four, a store of rA itself) fails existing vectors. Pi 4,
+          median of 5 rounds against all four off, 9.2.2 then 8.6: the four together, `cpu` tests ×0.97 and
+          ×0.97, all tests ×0.98 and ×0.97; `cpu_codegen` ×0.86 and ×0.84 (gslot), `cpu_crc` ×0.88 (ubfiz),
+          `cpu_interp` ×0.96 and ×0.92 (sprfwd), `cpu_stream` ×0.95 and ×0.96 (update EA); checksums equal. M4,
+          median of 10: `cpu` tests ×0.97 and ×0.98, `cpu_stream` ×0.85 and ×0.82. A sixth tried with them, NanoKernel
+          2's `sc` as a call and its `rfi` as the return, moved nothing on either host and was left out (2026-12-13)
     - [ ] CTR, LR and XER.CA in registers across a loop: no gain on the M3 (a `bdnz` loop runs as fast as one
           counted in a pinned GPR, 0.60 ns an iteration; CA costs only in carry chains, which the workloads do not
           have); to measure on a Pi 4 first ([reading](../notes/research/jit-ppc.md#where-the-time-goes-after-phase-4-2026-11-29)).

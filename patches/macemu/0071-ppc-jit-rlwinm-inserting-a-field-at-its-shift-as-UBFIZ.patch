@@ -1,0 +1,43 @@
+ppc-jit: rlwinm inserting a field at its shift as UBFIZ
+
+rlwinm rA, rS, sh, mb, me with mb > 0 and me = 31 - sh keeps the low
+me - mb + 1 bits of rS and puts them at their shift: the field of a
+packed word, a table index scaled by its entry size. translate_rlwinm
+emitted ROR then AND for it; AArch64 has the one instruction, UBFIZ.
+PPC_JIT_UBFIZ=0 gives the two before. jit-forms.txt's rlwinm vectors
+already reach the form (15 of them, compared with the interpreter).
+
+OkapiaBench, median of 5 rounds on a Raspberry Pi 4 and 10 on the M4,
+against the same build with the switch off, checksums equal:
+cpu_crc x0.88 on the Pi (579.7 -> 509.3 ms on 9.2.2, 572.4 -> 504.4 on
+8.6), x0.91-0.93 on the M4; app_unzip x0.95-0.96 on the Pi, x0.93 on
+the M4.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -248,6 +248,7 @@ struct switches_t {
+ 	bool calive;			// PPC_JIT_CALIVE=0: every form that writes XER[CA] stores it, whatever follows
+ 	bool rstack;			// PPC_JIT_RSTACK=0: no return stack, bl a plain branch and blr through the lookup table
+ 	bool tail;				// PPC_JIT_TAIL=0: a b to a short bctr block ends the block (no replicated dispatch)
++	bool ubfiz;				// PPC_JIT_UBFIZ=0: rlwinm inserting a field at its shift (mb > 0, me = 31 - sh) as ROR and AND
+ 	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
+ 	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
+ 	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
+@@ -2543,6 +2544,8 @@ int translate_rlwinm(uint32 op)
+ 		LSR_wi(a, s, mb);
+ 	else if (me == 31 && sh + mb > 32)
+ 		UBFX_w(a, s, 32 - sh, 32 - mb);
++	else if (sw.ubfiz && mb > 0 && mb <= me && me == 31 - sh)
++		bitfield(false, 2, a, s, 32 - sh, me - mb);	// UBFIZ a, s, #sh, #(me - mb + 1): the field at its shift
+ 	else {
+ 		ROR_wi(a, s, 32 - sh);
+ 		logic_wimm(0, a, a, m);
+@@ -5395,6 +5398,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.calive = env_ulong("PPC_JIT_CALIVE", 1) != 0;
+ 	sw.rstack = env_ulong("PPC_JIT_RSTACK", 1) != 0;
+ 	sw.tail = env_ulong("PPC_JIT_TAIL", 1) != 0;
++	sw.ubfiz = env_ulong("PPC_JIT_UBFIZ", 1) != 0;
+ 	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
+ 	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
+ 	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);

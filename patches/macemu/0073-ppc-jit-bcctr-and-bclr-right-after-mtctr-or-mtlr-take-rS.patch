@@ -1,0 +1,77 @@
+ppc-jit: bcctr and bclr right after mtctr or mtlr take rS
+
+A switch's dispatch ends with mtctr rS then bctr, the 68k emulator's
+with mtlr or mtctr then a branch to it: the target is in rS, and
+translate_branch read it back from the register file, where the mtctr
+had just stored it, a load behind a store. When the word translated
+before in the same block is mtctr or mtlr, the branch now takes rS
+itself (prev_op, kept by compile_block and cleared at a block's start;
+PPC_JIT_SPRFWD=0 reads the file as before). The vectors end with mtlr
+then blr, and tail.txt's dispatches with mtctr then bctr.
+
+OkapiaBench, median of 5 rounds on a Raspberry Pi 4 and 10 on the M4,
+against the same build with the switch off, checksums equal: on the Pi
+cpu_interp x0.96 (9.2.2) and x0.92 (8.6), tb_traps x0.92 (8.6),
+tb_memory x0.92 (9.2.2); on the M4 tb_traps x0.96 (9.2.2), qd_mono
+x0.87 (8.6).
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -250,6 +250,7 @@ struct switches_t {
+ 	bool tail;				// PPC_JIT_TAIL=0: a b to a short bctr block ends the block (no replicated dispatch)
+ 	bool ubfiz;				// PPC_JIT_UBFIZ=0: rlwinm inserting a field at its shift (mb > 0, me = 31 - sh) as ROR and AND
+ 	bool gslot_bits;		// PPC_JIT_GSLOT_BITS=0: gslot_choose looks at every GPR of each word rather than the unpinned ones read
++	bool sprfwd;			// PPC_JIT_SPRFWD=0: bcctr or bclr after mtctr or mtlr reads CTR or LR back from the file
+ 	bool gcache;			// PPC_JIT_GCACHE=0: no unpinned GPR kept in w29 within a block
+ 	bool vec;				// PPC_JIT_VEC=0: every AltiVec arithmetic form through its handler
+ 	unsigned stats_top;		// PPC_JIT_STATS_TOP=n: a second report line with the n most interpreted forms
+@@ -3050,6 +3051,8 @@ bool tail_follows(uint32 target)
+ 	return false;
+ }
+ 
++uint32 prev_op;			// the word translated before the one at hand in this block, or 0
++
+ int translate_branch(uint32 op)
+ {
+ 	fprf_flush();
+@@ -3086,8 +3089,15 @@ int translate_branch(uint32 op)
+ 	const int xo = (op >> 1) & 0x3ff, bo = (op >> 21) & 31;
+ 	if (xo == 528 && !(bo & 4))
+ 		return T_NONE;						// bcctr decrementing CTR: kpx reads CTR after
++	// Right after mtctr or mtlr of rS (a switch's dispatch, the 68k emulator's),
++	// the target from rS itself, not from the file the store just wrote
++	const uint32 mt = xo == 16 ? 0x7c0803a6 : 0x7c0903a6;	// mtlr, mtctr, rS clear
++	if (sw.sprfwd && (prev_op & ~(31u << 21)) == mt)
++		logic_wimm(0, 0, rget((prev_op >> 21) & 31, 1), ~3u);
++	else {
+ 	LDR_wi(0, X_REGS, xo == 16 ? OFF_LR : OFF_CTR);
+ 	logic_wimm(0, 0, 0, ~3u);
++	}
+ 	if (lk) { MOV_wimm(IP0, cx.pc + 4); STR_wi(IP0, X_REGS, OFF_LR); }
+ 	const bool ret = xo == 16 && !lk && !lr_computed(cx.pc);		// blr and its conditional forms: the return stack's
+ 	if (emit_bc_tests(op, ret ? STUB_RETURN : STUB_EXIT_DYNAMIC, 0))
+@@ -4703,6 +4713,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 	cx.pc = pc;
+ 	blk_pc = pc;
+ 	cx.gslot = gslot_choose(pc);
++	prev_op = 0;
+ 	cx.gslot_live = false;
+ 	cx.gslot_wrote = false;
+ 	cx.calls = 0;
+@@ -4749,6 +4760,7 @@ uint32 *compile_block(powerpc_cpu *cpu, uint32 pc)
+ 			}
+ 		}
+ 		gslot_after(opcode, calls_before);
++		prev_op = opcode;
+ 		n++;
+ 		if ((size_t)(code_ptr - before) > INSN_MAX_WORDS) {
+ 			fprintf(stderr, "ppc-jit: %08x at %08x emitted %u words\n", opcode, cx.pc, (unsigned)(code_ptr - before));
+@@ -5409,6 +5421,7 @@ bool ppc_jit_arm64_init(void)
+ 	sw.tail = env_ulong("PPC_JIT_TAIL", 1) != 0;
+ 	sw.ubfiz = env_ulong("PPC_JIT_UBFIZ", 1) != 0;
+ 	sw.gslot_bits = env_ulong("PPC_JIT_GSLOT_BITS", 1) != 0;
++	sw.sprfwd = env_ulong("PPC_JIT_SPRFWD", 1) != 0;
+ 	sw.gcache = env_ulong("PPC_JIT_GCACHE", 1) != 0;
+ 	sw.vec = env_ulong("PPC_JIT_VEC", 1) != 0;
+ 	sw.stats_top = env_ulong("PPC_JIT_STATS_TOP", 0);
