@@ -385,8 +385,30 @@ What the tables say, and what they cannot:
   write to an image ([Desktop](../topics/desktop.md)) and upstream does not. The Performance Rating weighs `Disk` in
   and moves little: 17 to 23 whatever the processor does.
 - **PowerPC, interpreters**: Okapia's interpreter is behind SheepShaver upstream's on 8.6 (`CPU` 21.4 against 36.9,
-  `BenchAve` 159 against 231, FPU 59 against 90), from the same kpx_cpu source. Not explained yet; worth a profile
-  before reading anything else into the interpreted PowerPC numbers. Blue's interpreter: `CPU` 27.5, `BenchAve` 117.
+  `BenchAve` 159 against 231, FPU 59 against 90), from the same kpx_cpu source: **the memory accessor, since
+  fixed**. The build flags are the same (`-O3 -g`, no LTO, the same defines but the port's), and so are the hot
+  handlers; but Okapia's `vm_do_get_real_address`, grown with the port's banks and routes, was no longer inlined.
+  Every guest load and store became a call through about forty instructions of route checks, and each handler
+  making one saved five register pairs for it: under `sample`, a quarter of the engine thread, where upstream's
+  accessor is one `ORR` of a constant. A per-block `usb_shim_hook_at` call took 4 % more. Patch `0075` keeps one
+  window per route inline ([PowerPC engine](../topics/engine-powerpc.md#memory-layout)). Remeasured on the MacBook
+  Air M3 (2026-12-13; 8.6 card, interpreter; median of the runs, bigger is faster; the before runs' first one ran
+  under `sample`):
+
+  | Build | runs | CPU | BenchAve | FPUAve | ColorAve |
+  |---|---:|---:|---:|---:|---:|
+  | Okapia `a485eab` | 4 | 17.06 | 124.57 | 43.31 | 15.16 |
+  | Okapia with `0075` | 8 | 27.77 | 182.64 | 63.16 | 20.45 |
+  | SheepShaver upstream | 1 | 28.66 | 181.22 | 58.50 | 20.35 |
+
+  On 9.2.2, whose interpreted time goes more to the NanoKernel 2 route's own work, `CPU` 21.7 to 22.1 became
+  23.5 to 25.4 and `BenchAve` 149 to 151 became 164 to 177 (3 runs before, 2 after; this card's runs spread more).
+  Of nine runs with `0075` on 8.6, the first, under `sample`, stopped between the end of the tests and the report
+  and is not counted; the eight after it, and five on 9.2.2, finished. Not seen again; the runner now profiles a
+  run that stalls before stopping it.
+  OkapiaBench agrees ([processor tests](#okapiabench-on-the-powerpc-accessor-before-and-after-0075-the-m3-2026-12-13)).
+  The tables above are the build before `0075`; their interpreted PowerPC rows are owed again. Blue's interpreter:
+  `CPU` 27.5, `BenchAve` 117.
 - **SheepShaver upstream does not start 9.2.2** with the Old World ROM of the cards (nothing in 15 minutes), and dies
   at every boot of 8.6 with 256 MB of RAM (128 MB used).
 - **Run-to-run**: 1 to 3 % on `BenchAve` for the interpreters, 10 to 12 % for the translators (floors moving by a
@@ -831,6 +853,72 @@ between runs 1.1 to 2.9 %.
 - The depth sweep skips on the Mac II ROM (`no-setdepth`: no `PaletteDispatch`, although 32-Bit QuickDraw is in the
   System Folder and Gestalt says QuickDraw 2.2), not looked into.
 
+### OkapiaBench on the PowerPC accessor, before and after `0075`, the M3 (2026-12-13)
+
+Speedometer found the interpreter's slow memory accessor ([above](#speedometer-4-against-period-machines-macbook-pro-m4-2026-12-13));
+OkapiaBench had not. Checked with it: the processor tests only (`-DFAMILY=cpu_ -DSHUTDOWN`, sha256 `a9fa7619…`), on
+the 7.6.1 volume of the [2026-11-28 reference](#okapiabench-2-the-powerpc-engine-interpreted-on-the-m3-2026-11-28)
+(`systems/prepared/sys761.img`, the Power Macintosh 9500 ROM), Apple M3 at rest. Desktop Okapia at `a485eab` and
+the same with `0075`, 256 MB; SheepShaver upstream at the submodule's commit (`build-upstream-sheepshaver.sh`), 128 MB,
+through `run.py`'s Basilisk II mode ([Pitfalls](#pitfalls) for its shim). Medians of 3 runs, milliseconds, bigger is
+slower; every check equals the 2026-11-28 reference's, so the work is the same. Files and JSON in
+`build/okapiabench/accessor-m3-2026-12-13/`.
+
+| Test | 2026-11-28 | `a485eab` | with `0075` | upstream | `a485eab` / upstream | `0075` / upstream |
+|---|---:|---:|---:|---:|---:|---:|
+| `cpu_sieve` | 1,558 | 2,151 | 1,649 | 1,542 | 1.39 | 1.07 |
+| `cpu_sort` | 1,254 | 1,683 | 1,282 | 1,216 | 1.38 | 1.05 |
+| `cpu_copy` | 1,243 | 2,503 | 1,361 | 1,253 | 2.00 | 1.09 |
+| `cpu_crc` | 965 | 1,492 | 925 | 811 | 1.84 | 1.14 |
+| `cpu_unpack` | 1,889 | 2,991 | 1,942 | 1,741 | 1.72 | 1.12 |
+| `cpu_calls` | 3,748 | 6,128 | 3,976 | 3,472 | 1.76 | 1.15 |
+| `cpu_muldiv` | 756 | 783 | 762 | 754 | 1.04 | 1.01 |
+| `cpu_recurse` | 3,153 | 4,661 | 3,199 | 2,993 | 1.56 | 1.07 |
+| `cpu_interp` | 5,050 | 7,564 | 4,785 | 4,766 | 1.59 | 1.00 |
+| `cpu_chase_16k` | 244 | 364 | 220 | 263 | 1.39 | 0.84 |
+| `cpu_chase_256k` | 318 | 370 | 323 | 305 | 1.21 | 1.06 |
+| `cpu_chase_4m` | 496 | 510 | 492 | 473 | 1.08 | 1.04 |
+| `cpu_stream` | 3,163 | 6,317 | 3,128 | 3,149 | 2.01 | 0.99 |
+| `cpu_codegen` | 63 | 108 | 88 | 50 | 2.16 | 1.77 |
+| `cpu_coremark` | 21,940 | 29,042 | 22,094 | 21,182 | 1.37 | 1.04 |
+| **All, s** | 45.8 | 66.7 | 46.2 | 44.0 | **1.53** | **1.08** |
+| CoreMark, iterations/s | — | 1,067 | 1,409 | 1,461 | | |
+
+The last row's ratios are geometric means over the 15 tests. With the translator (`jitppc true`, same builds, 3 runs
+each) `0075` changes nothing that counts: 22.64 s against 22.55 s, CoreMark 20,321 against 20,204, geometric mean
+1.036. Only `cpu_codegen` (×1.15: rewritten code runs in the interpreter until it is translated again) and the two
+big chases (×1.10 to 1.15, within their spread) move. Translated loads and stores are inline behind the translator's
+own windows; `mem_cold_offset` and the forms left to the interpreter's handlers are the only ones that reach
+`vm_do_get_real_address`.
+
+**Readings.**
+- **OkapiaBench sees it as clearly as Speedometer**: ×1.41 on the processor tests between the two builds (Speedometer's
+  `CPU`, ×1.63 on 8.6). It goes where the guest loads and stores: `cpu_copy` and `cpu_stream` ×2.0, the calls and
+  recursion ×1.5 to 1.8, and `cpu_muldiv`, which works in registers, ×1.04. `cpu_chase_4m`, whose time is the host's
+  cache misses, moves little.
+- **`0075` brings the interpreter back to 2026-11-28**: 46.2 s against 45.8 s, each test within 10 % but `cpu_codegen`
+  (a 60 to 110 ms test). It went out of line with `0049` (2026-12-07, the NanoKernel 2 route): compiled at `0048`, the
+  handlers' object makes no call to `vm_do_get_real_address`; at `0049`, 82.
+- **Why it was not seen.** No interpreted PowerPC run of OkapiaBench is kept between `0049` and this one. That week's
+  many runs, the translator experiments on the M4 and the Pi (2026-12-11 to 13), were translated, each against a
+  base of the same week; the accessor does not touch the translator (×1.04 above), and a base carries the same
+  slowdown as its experiment. And no OkapiaBench table had an upstream SheepShaver row: the PowerPC ones compare
+  Okapia with Okapia (engines, Systems, interpreter against translator). The tests were not the gap; the runs were.
+- **Left against upstream**: 8 % in the geometric mean, most in `cpu_calls`, `cpu_crc` and `cpu_unpack` (×1.12 to 1.15)
+  and `cpu_codegen`. Not profiled.
+
+What would have caught it, each costing about a minute and a half on the M3:
+
+- **An interpreted `cpu_` run against the kept reference** after any change to `vm.hpp` or the PowerPC core:
+  `run.py okapia --compare` the JSON above, the translator off.
+- **An upstream SheepShaver row** in the same run, on the same volume and binary: the one comparison whose answer
+  does not move with Okapia.
+- **The count of calls**: `objdump -dr` of `cpu_ppc-execute.o`, no `BRANCH26` to `vm_do_get_real_address` (the
+  `_routed` cold path is expected), as the [PowerPC engine](../topics/engine-powerpc.md#pitfalls) asks.
+
+The 68k engine had the same accident and OkapiaBench found it there (`0043`, [the 68k Systems](#okapiabench-2-on-the-68k-systems-608-to-81-the-m3-2026-12-07)):
+a run on the slowed engine sat beside one that was not.
+
 ## Status
 
 - [x] First QEMU baseline (2026-08-27)
@@ -858,7 +946,12 @@ between runs 1.1 to 2.9 %.
 - [x] The same on a Pi 4 for the 68k engine (2026-12-13)
 - [ ] The PowerPC engine on a Pi 4: `a485eab`'s kernel reads ROMs over 1 MB as 0 bytes on the rig's card; find the
   commit since 2026-12-11 (the rig kernel reads them), then rerun `pi-bench.sh run 3 s86 s922`
-- [ ] Okapia's PowerPC interpreter behind SheepShaver upstream's on 8.6 (`CPU` 21.4 against 36.9): profile it
+- [x] Okapia's PowerPC interpreter behind SheepShaver upstream's on 8.6 (`CPU` 21.4 against 36.9): the accessor out
+      of line since `0049`, `0075` (2026-12-13), checked with Speedometer and OkapiaBench
+- [ ] An interpreted `cpu_` run and an upstream SheepShaver row after every change to `vm.hpp` or the PowerPC core
+      ([why](#okapiabench-on-the-powerpc-accessor-before-and-after-0075-the-m3-2026-12-13))
+- [ ] The 8 % left between Okapia's interpreter and upstream's on OkapiaBench's `cpu_` (`cpu_calls`, `cpu_crc`,
+      `cpu_unpack`)
 - [ ] Period references also worth recording: Norton System Info, Ziff-Davis MacBench
 - [x] OkapiaBench 2: renamed, PowerPC and fat application, CoreMark, Embench-IoT, real work, Color QuickDraw and the
       depth sweep, result files dated and written test by test, recap on screen, `run.py report` and scores (2026-11-27)
@@ -884,6 +977,9 @@ between runs 1.1 to 2.9 %.
   device exists, and SDL's dummy driver (the only one an ssh session has) refuses it: the emulator stops after
   "Reading ROM file..." with exit code 0 and no message. `tools/speedorun/nometal.c`, loaded with
   `DYLD_INSERT_LIBRARIES`, hides the Metal device; `sdlrender software` in the prefs does the rest.
+  `run.py` cannot pass it: `/usr/bin/python3` is protected (SIP), so macOS drops `DYLD_*` from it and from what it
+  starts, and the run ends the same silent way. Give `run.py` a script as the binary that sets
+  `DYLD_INSERT_LIBRARIES` itself and `exec`s the emulator.
 - **OkapiaBench 1 and 2 do not compare**: other tests, other work, ticks against microseconds. `run.py` refuses a
   version 1 file.
 - **QuickDraw checks compare only with the same System and ROM**: the Quadra ROM's QuickDraw and a Power Mac's

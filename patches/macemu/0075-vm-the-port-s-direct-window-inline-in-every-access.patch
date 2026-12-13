@@ -1,0 +1,127 @@
+vm: the port's direct window, inline in every access
+
+With the routing a port that places the guest needs (the zero page, the
+Kernel Data bank, the NanoKernel 2 route's RAM, devices and windows),
+vm_do_get_real_address grew past what a compiler inlines: every guest
+load, store and decode-cache fill became a call, and each handler that
+made one saved five register pairs for it. On Mac OS 8.6 with the guest
+space off, the default, that call was a quarter of the interpreter's
+time and the interpreter ran at 0.6 of upstream SheepShaver's speed on
+the same kpx source.
+
+The port now states one window per route, [low, low + size) at diff + a,
+which the routing would give for every address in it, and the inline
+test is that window alone: one address formed, two compares, one add.
+Everything outside it goes to the routing, kept as it was, out of line
+and, with clang, preserve_most, so that its callers keep no frame for
+it. An empty window, the state before the port sets it, routes
+everything.
+
+The interpreter's loop also called usb_shim_hook_at at every block to
+return at once unless the block starts in the ROM's USB shim: 4 % of its
+time on 8.6, 7 % on 9.2.2. Both tests are made at the call.
+
+Speedometer 4.02, interpreter, MacBook Air M3, medians of 4 runs before
+and 8 after, against upstream SheepShaver (kanjitalk755 474ea0ab, Xcode,
+arm64) on the same Mac OS 8.6 card: CPU 17.1 -> 27.8 (upstream 28.7),
+Benchmark Average 125 -> 183 (181), FPU Average 43 -> 63 (58.5).
+Mac OS 9.2.2: CPU 21.7-22.1 -> 23.5-25.4, Benchmark Average 149-151 ->
+164-177.
+
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/vm.hpp
+@@ -265,7 +265,24 @@ static inline bool vm_guest_hole(uint32 a)
+ 	return false;
+ }
+ #endif
++#ifdef VM_PORT_PLACES_GUEST
++// Out of line: with the routing below it outgrew what a compiler inlines, and
++// every guest load and store paid a call and two stack frames for it. What
++// is inlined is the port's direct window (vm_do_get_real_address, after this),
++// and only an address outside it comes here.
++#if defined(__GNUC__)
++__attribute__((noinline))
++#endif
++#if defined(__has_attribute)
++#if __has_attribute(preserve_most)
++// and saves what it uses, so that the inlined callers keep no frame for it
++__attribute__((preserve_most))
++#endif
++#endif
++static inline uint8 * vm_do_get_real_address_routed(vm_addr_t addr)
++#else
+ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
++#endif
+ {
+ 	uintptr a = vm_wrap_address(addr);
+ #ifdef VM_PORT_PLACES_GUEST
+@@ -325,6 +342,24 @@ static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
+ #endif
+ 	return (uint8 *)(VMBaseDiff + a);
+ }
++#ifdef VM_PORT_PLACES_GUEST
++// The port's direct window, inlined in every access as upstream's one add is:
++// an address in [low, low + size) has its byte at diff + addr, where the
++// routing above would find it too. The port sets it once the route is known,
++// and an empty one sends everything there. One object, one address to form.
++struct vm_direct_window { uint32 low, size; uintptr diff; };
++extern vm_direct_window vm_direct;
++#if defined(__GNUC__)
++__attribute__((always_inline))
++#endif
++static inline uint8 * vm_do_get_real_address(vm_addr_t addr)
++{
++	const uint32 a = (uint32)vm_wrap_address(addr);
++	if ((uint32)(a - vm_direct.low) < vm_direct.size)
++		return (uint8 *)(vm_direct.diff + a);
++	return vm_do_get_real_address_routed(addr);
++}
++#endif
+ static inline vm_addr_t vm_do_get_virtual_address(uint8 *addr)
+ {
+ 	return vm_wrap_address((uintptr)addr - VMBaseDiff);
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
+@@ -858,6 +858,11 @@ static void usb_shim_hook_at(uint32 xpc)
+ 	}
+ }
+ 
++// Its tests at the call, inline: the interpreter's loop runs the hook at every
++// block, and a call that returned at once was 4 % of its time on Mac OS 8.6
++// and 7 % on 9.2.2 (docs/topics/engine-powerpc.md)
++#define usb_shim_hook_at(xpc) (nk2_version && in_usb_shim(xpc) ? usb_shim_hook_at(xpc) : (void)0)
++
+ // NanoKernel 2 + JIT: the block starts where the interpreter's loop runs a hook
+ // that changes what the Macintosh does (the USB shims'). The translator never
+ // translates these PCs: it asks here, and runs the block through
+diff --git a/SheepShaver/jit-test/nk2_stubs.cpp b/SheepShaver/jit-test/nk2_stubs.cpp
+--- a/SheepShaver/jit-test/nk2_stubs.cpp
++++ b/SheepShaver/jit-test/nk2_stubs.cpp
+@@ -27,6 +27,7 @@ uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
+ uint32 heathrow_base = 0xf3000000;
+ bool vm_guest_space;		// the port's guest space (vm.hpp): never here, the test places its own memory
+ bool vm_guest_faults;		// its NanoKernel 2 route (vm.hpp): never here either
++vm_direct_window vm_direct;	// the port's direct window (vm.hpp): set by testppc's main as a port sets it
+ uint32 trampoline_stage, trampoline_nk = 0x00f10000;
+ bool trampoline_here, trampoline_done, trampoline_quit;
+ uint32 usb_shim_lo[2] = {0x22d5c0, 0x22eff0}, usb_shim_len[2] = {0x1a00, 0x1450}, usb_shim_rts0 = 0x3ac8;
+diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
+--- a/SheepShaver/jit-test/testppc.cpp
++++ b/SheepShaver/jit-test/testppc.cpp
+@@ -603,6 +603,14 @@ int main(int argc, char **argv)
+ 	VMBaseDiff = (uintptr)RAMBaseHost - RAM_GUEST;
+ 	gGuestLow = RAM_GUEST;
+ 	gGuestSize = RAM_SIZE;
++	// The direct window a port sets on SheepShaver's route (main_okapia.cpp,
++	// VmDirectWindow): the block, at VMBaseDiff. PPC_TEST_ROUTED=1 leaves it
++	// empty, and every access takes the routing
++	if (!getenv("PPC_TEST_ROUTED")) {
++		vm_direct.low = RAM_GUEST;
++		vm_direct.size = RAM_SIZE;
++		vm_direct.diff = VMBaseDiff;
++	}
+ 	signal(SIGSEGV, on_crash);
+ 	signal(SIGBUS, on_crash);
+ 	signal(SIGALRM, on_alarm);

@@ -103,6 +103,10 @@ bool vm_guest_space;
 // fault path for them (vm_guest_faults)
 bool vm_guest_faults;
 uint32 nk2_version, nk2_ram_size, nk2_ram_base, nk2_rom_base;
+// vm.hpp's direct window: the addresses whose byte is at vm_direct.diff + a on
+// the route this start took, tested inline in every access before the routing
+// (VmDirectWindow). Empty until the route is known: everything is routed.
+vm_direct_window vm_direct;
 // The machine Mac OS is told it runs on. Upstream tells every ROM it is a Power Macintosh 9500. A New World "Mac OS
 // ROM" file on SheepShaver's route (NanoKernel 1: 8.5 to 9.0.4) is told what it was made for, an iMac (Gestalt 406,
 // device tree iMac,1): an installer then lays the ROM file down, and the Sound Manager opens the iMac's singer. The
@@ -212,6 +216,7 @@ bool MacMemoryAllocate (uint32 nRAMSize)
     // bank's page that the InfoRecord pages 0x5fffe000 and 0x5ffff000 name on this
     // route, each at its guest address; the zero page is G's own first page. The
     // block's alias runs to the end of its last page, inside the claim's arena.
+    vm_direct.size = 0;
     vm_guest_space = false;
     s_bGuestSpace = false;
     if (unsigned char *pSpace = MacGuestSpaceReserve ())
@@ -315,6 +320,54 @@ static uintptr_t GuestSpaceFault (uintptr_t nPC)
 }
 #endif
 
+// vm.hpp's direct window for the route this start took: the largest run of
+// addresses that vm_do_get_real_address_routed maps by one offset, so that the
+// inline test gives the same byte the routing would. Each case is that
+// function's first rule that applies, read in its order:
+//  - the guest space: every address at VMBaseDiff + a;
+//  - NanoKernel 2 in the guest space: VMBaseDiff + a below its holes, the
+//    lowest of which is the InfoRecord pages at 0x5fff0000;
+//  - NanoKernel 2 with its windows: Mac RAM, logical 0 to nk2_ram_size;
+//  - SheepShaver's route with its windows: the block, from the first address
+//    no bank precedes (above the zero page and nk2_ram_size, both below it on
+//    this route) to the InfoRecord pages, which the graft at 0x64000000 and
+//    the kernel bank at 0x68fb0000 follow.
+// The routing out of line on every load and store, as it was, held the
+// interpreter at 0.6 of upstream's speed on 8.6 (docs/topics/engine-powerpc.md).
+static void VmDirectWindow (void)
+{
+    vm_direct.size = 0;
+    vm_direct.diff = VMBaseDiff;
+    if (vm_guest_space)
+    {
+        vm_direct.low  = 0;
+        vm_direct.size = 0xffffffff;
+    }
+    else if (vm_guest_faults)
+    {
+        vm_direct.low  = 0;
+        vm_direct.size = 0x5fff0000;
+    }
+    else if (nk2_version != 0)
+    {
+        vm_direct.low  = 0;
+        vm_direct.size = nk2_ram_size;
+        vm_direct.diff = VMBaseDiff + nk2_ram_base;
+    }
+    else
+    {
+        uint32 nLow = gGuestLow, nEnd = gGuestLow + gGuestSize;
+        if (nLow < 0x3000) nLow = 0x3000;
+        if (nLow < nk2_ram_size) nLow = nk2_ram_size;
+        if (nEnd > 0x5fff0000 || nEnd < gGuestLow) nEnd = 0x5fff0000;
+        if (nEnd > nLow)
+        {
+            vm_direct.low  = nLow;
+            vm_direct.size = nEnd - nLow;
+        }
+    }
+}
+
 // The NanoKernel 2 route in the guest space, once the ROM chose it: the RAM at
 // logical 0 and the ROM at its two BAT addresses, aliased from the block, and the
 // holes vm.hpp lists, where a load or store faults to the translator's stub. The
@@ -411,6 +464,7 @@ bool MacROMLoad (const char *pFileName)
     // written where it is read.
     vm_guest_faults = s_bGuestSpace && nk2_version != 0 && GuestSpaceForNanoKernel2 ();
     vm_guest_space = s_bGuestSpace && nk2_version == 0;
+    VmDirectWindow ();
     if (vm_guest_space)
     {
         memset ((void *) VMBaseDiff, 0, 0x10000);

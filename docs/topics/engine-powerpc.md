@@ -93,6 +93,16 @@ logs them when they move. On a complete 7.6 boot both stay at zero. Absorbing is
 trapping host (`ignoresegv` defaults to true). `patches/macemu/0002` lets a port that does not trap at all
 compile the glue, which otherwise stops on `#error "you don't have the capability to skip instruction"`.
 
+The interpreter reaches it through `vm_do_get_real_address`, which `0001`, `0049`, `0068` and `0069` grew into a
+chain of route checks and banks (zero page, Kernel Data, the NanoKernel 2 route's RAM, devices, graft and
+InfoRecord pages). Since `0075` only a **direct window** is inline: `vm_direct` = {low, size, diff}, set by
+`VmDirectWindow()` (`main_okapia.cpp`) once the start knows its route, the largest run of addresses that the
+routing maps by one offset (the whole space with the guest space; below the holes on the NanoKernel 2 route by
+fault; Mac RAM from 0 on that route with its windows; the block, above the zero page and below `0x5fff0000`, on
+SheepShaver's). Every other address takes the routing, unchanged and out of line (`preserve_most` under clang,
+so callers keep no frame for it). Empty, the state at each start until the route is known, the window routes
+everything. The translator's windows (`build_windows()`, below) are the same idea for generated code.
+
 The translator reaches that memory four ways, one per route and guest space. Each is a form of its own, chosen
 once per access by `emit_mem_check()` and once per start by `build_windows()` (`ppc-jit-arm64.cpp`), the patch
 that brought a way adding its form at their head, so that every way stays readable and testable:
@@ -115,8 +125,12 @@ that brought a way adding its form at their head, so that every way stays readab
   and 682 M with memory access, against 486 and 457 M for the 68k core — the decode cache, flattered by a short
   loop. Memory costs the PowerPC 24% against 6% for the 68k. It is not byte reads: `vm.hpp:27` does not declare
   `VM_CAN_ACCESS_UNALIGNED` for AArch64, but GCC 15 and clang already compile the byte-wise accessor
-  (`vm.hpp:109-123`) to `LDR`+`REV` and `REV`+`STR` (2026-11-28). The bank checks (`vm.hpp:207-232`) are the
-  candidate, to be measured ([PowerPC JIT](../notes/research/jit-ppc.md#phase-0--the-reference-and-the-instruments)).
+  (`vm.hpp:109-123`) to `LDR`+`REV` and `REV`+`STR` (2026-11-28). The bank checks were the cost, measured on
+  2026-12-13: grown past what clang inlines, `vm_do_get_real_address` had become a call on every load and store, a
+  quarter of the engine thread on 8.6 under `sample`, and each handler making it saved five register pairs; the
+  interpreter ran at 0.6 of upstream SheepShaver's on the same kpx source (Speedometer `CPU` 21.4 against 36.9 on
+  the M4). `0075`'s direct window (above) made it upstream's speed again
+  ([Benchmarks](../contributing/benchmarks.md#mac-os-86-powerpc-engine)).
 - **How much 68k Mac OS 8.6 really runs**: its System file carries 5.1 MB of data fork in 70 PEF containers —
   native — against about 1.5 MB of 68k code in the resource fork (`gpch` 627 KB the largest). The ROM also has a
   68k dynamic recompiler, which SheepShaver exposes as `jit68k` — **disabled outright**: the preference is read as
@@ -348,6 +362,21 @@ setting from `SPVolCtl` — see [Input](input.md).
 
 ## Pitfalls
 
+- **`vm_do_get_real_address` stays one window, inline.** A bank, device or route added to the routing goes into
+  `vm_do_get_real_address_routed` (`vm.hpp`, `0075`), never into the inline function, and `VmDirectWindow()`
+  (`main_okapia.cpp`) must leave it outside the window: an address the window covers never reaches the routing, so a
+  bank placed inside it is silently bypassed. Check the inlining after such a change (`lldb` → `disassemble` of a
+  `lwz` handler, `execute_loadstore<…, true, 4, true, false>`: no `bl`, one `stp` of FP and LR): the routing out of
+  line on every access cost the interpreter 40 % of its speed on 8.6 before anyone looked (2026-12-13).
+  Or count, without running anything: `objdump -dr` of `cpu_ppc-execute.o` has no `BRANCH26` to
+  `vm_do_get_real_address` (`0048`: none; `0049`: 82; calls to `_routed` are the cold path). The translator does not
+  show it (its loads and stores have their own windows): measure with `jitppc false`, OkapiaBench's `cpu_` tests
+  against a kept run and SheepShaver upstream ([Benchmarks](../contributing/benchmarks.md#okapiabench-on-the-powerpc-accessor-before-and-after-0075-the-m3-2026-12-13)).
+  `jit-test`'s `testppc` sets the window as a port does; `PPC_TEST_ROUTED=1 make -C tests/host check-ppc` runs the
+  vectors through the routing instead.
+- **The interpreter's loop runs its per-block hooks at every block**: `usb_shim_hook_at` as a call that returned at
+  once was 4 % of 8.6's interpreted time and 7 % of 9.2.2's; `0075` makes its route and range tests at the call.
+  Anything added beside it (`ppc-cpu.cpp`, the `pdi_execute` loop) wants its tests inline too.
 - **NanoKernel 2's interrupt check runs a million times a second** in 9.2.2's system code: every `rfi` and `mtmsr`
   that leaves EE on calls `nk2_check_decrementer`. Anything added to it costs at that rate; three clock reads were
   a tenth of the run. Its gate (`0060`) must open at the decrementer's deadline, not only every 20 us: a gate that
@@ -581,6 +610,14 @@ setting from `SPVolCtl` — see [Input](input.md).
   NanoKernel 2 route on the Pi. The volume's own ROM comes first on the Pi too. The state the Mac's first instruction
   meets is the same after a stage and from the cache, checked by hash on the desktop and under QEMU
   ([on the Pi](../notes/research/nk2-on-pi.md)).
+- **2026-12-13** — Why the interpreter trailed upstream SheepShaver's on 8.6 (Speedometer `CPU` 21.4 against 36.9 on
+  the M4): `sample` of both on the same card put a quarter of Okapia's engine thread in an out-of-line
+  `vm_do_get_real_address` that upstream inlines as one add, and the disassembly of `lwz` showed the call and its
+  frames. Not the flags, the CPU model or the FPU patches. `0075`'s direct window: `CPU` 17.1 → 27.8 on the M3,
+  upstream 28.7 ([Benchmarks](../contributing/benchmarks.md#mac-os-86-powerpc-engine)). OkapiaBench's `cpu_` agrees:
+  66.7 s → 46.2 s, upstream 44.0 s, 45.8 s on 2026-11-28 before `0049` took the accessor out of line; the
+  translator, 22.6 s either way. Missed for a week because every OkapiaBench PowerPC run since `0049` was translated
+  and none had an upstream row.
 
 ## References
 
