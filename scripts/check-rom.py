@@ -1,26 +1,12 @@
 #!/usr/bin/env python3
 """Check a Macintosh ROM before Okapia ever tries to boot it.
 
-Two families, two sets of rules, and nothing in common between them.
+68K: verify size, version and checksum, including the two 24-bit ROMs selected
+by RomIdentifyBytes in src/common/okapia_rom.cpp.
 
-68k, for Basilisk II: the ROM is accepted only if the 16-bit big-endian word at
-offset 8 is 0x067C, meaning 32-bit clean — mandatory in DIRECT_ADDRESSING
-(BasiliskII/src/rom_patches.cpp:838). The stored checksum is the big-endian
-longword at offset 0, and it must equal the sum of every 16-bit word from offset
-4 onwards, truncated to 32 bits.
-
-PowerPC, for SheepShaver: neither of those is even looked at — the version word
-and the checksum are printed and never tested
-(SheepShaver/src/rom_patches.cpp:674-678). What decides is the nanokernel's name
-at offset 0x30d064, which must be one of six (:682-694); anything else makes
-PatchROM() fail and the Mac never starts. The image is 4 MB exactly, or a
-<CHRP-BOOT> file this script decompresses the way DecodeROM() does (:148-199) —
-which is why a "Mac OS ROM" file taken from a System Folder can be checked, and
-used, as it stands.
-
-And one consequence worth knowing before hunting for a boot failure: a NewWorld
-ROM refuses every System older than 8.1, in so many words
-(SheepShaver/src/emul_op.cpp:426-434).
+PowerPC: decode the image, then check for NanoKernel 2 before testing the
+legacy SheepShaver signatures. Only the matching startup volume can supply
+the ROM for Okapia's Trampoline path. A file check cannot verify that pairing.
 
 Copyright (C) 2026  Jonathan Pepin
 SPDX-License-Identifier: GPL-3.0-or-later
@@ -37,8 +23,14 @@ ROM_VERSIONS = {
     0x067C: ("32-bit clean", "Mac II class and later, Quadra included"),
 }
 
+EARLY_ROMS = {
+    0x0276: (0xB2E362A8, "Macintosh SE", "1.0 to 4.0", "romse"),
+    0x0178: (0x9779D2C4, "Macintosh II", "4.1 to 6.0.8", "romii"),
+}
+
 PPC_ROM_SIZE = 4 * 1024 * 1024
-NANOKERNEL_ID = 0x30D064
+CONFIG_INFO = 0x30D000
+NANOKERNEL_ID = CONFIG_INFO + 0x64
 
 # The six names SheepShaver knows, and the oldest System each one allows. The
 # 8.1 floor is NewWorld's alone and it is enforced by the emulator, not by taste.
@@ -57,7 +49,7 @@ def decode_lzss(src: bytes, size: int) -> bytearray:
     dest = bytearray()
     dictionary = bytearray(0x1000)
     run_mask, dict_idx, pos = 0, 0xFEE, 0
-    while True:
+    while len(dest) < PPC_ROM_SIZE:
         if run_mask < 0x100:
             size -= 1
             if size < 0 or pos >= len(src):
@@ -103,17 +95,19 @@ def decode_parcels(src: bytes) -> bytearray:
     Mac OS 9.x ROMs are a chain of parcels; only the one typed 'rom ' carries
     the image, and it is LZSS inside.
     """
-    dest = bytearray()
     offset = 0x14
     while offset != 0 and offset + 28 <= len(src):
         words = [int.from_bytes(src[offset + 4 * i:offset + 4 * i + 4], "big")
                  for i in range(3)]
         next_offset, parcel_type, lzss_offset = words
+        if next_offset and not offset < next_offset <= len(src):
+            break
         if parcel_type == 0x726F6D20:            # 'rom '
             start = offset + lzss_offset
-            dest = decode_lzss(src[start:], next_offset - start)
+            end = next_offset or len(src)
+            return decode_lzss(src[start:end], end - start)
         offset = next_offset
-    return dest
+    return bytearray()
 
 
 def decode_ppc_rom(data: bytes):
@@ -135,9 +129,23 @@ def decode_ppc_rom(data: bytes):
         if lzss_off is None:
             return None, "<CHRP-BOOT> without lzss or parcels constants"
 
+    if not lzss_size or lzss_off + lzss_size > len(data):
+        return None, "missing or truncated compressed image"
     if data[lzss_off:lzss_off + 4] == b"prcl":
         return decode_parcels(data[lzss_off:lzss_off + lzss_size]), "parcels"
     return decode_lzss(data[lzss_off:], lzss_size), "LZSS"
+
+
+def nanokernel2_version(image: bytes) -> int:
+    """Match RomNanoKernel2 in src/common/okapia_rom.cpp."""
+    if len(image) < CONFIG_INFO + 0x50:
+        return 0
+    code = int.from_bytes(image[CONFIG_INFO + 0x4C:CONFIG_INFO + 0x50], "big")
+    entry = CONFIG_INFO + code
+    if entry + 6 > len(image) or image[entry] >> 2 != 18:
+        return 0
+    version = int.from_bytes(image[entry + 4:entry + 6], "big")
+    return version if version >> 8 == 2 else 0
 
 
 def check_powerpc(data: bytes) -> bool:
@@ -147,9 +155,22 @@ def check_powerpc(data: bytes) -> bool:
         return False
 
     print(f"  decoded         {how}, {len(image)} bytes")
-    if len(image) < NANOKERNEL_ID + 16:
-        print("  VERDICT         decoded image too short to hold a nanokernel name")
+    if len(image) != PPC_ROM_SIZE:
+        print("  VERDICT         expected a decoded 4 MB image")
         return False
+
+    version = nanokernel2_version(image)
+    if version:
+        print(f"  nanokernel      NanoKernel 2.{version & 0xFF:02X}")
+        print("  ROM type        New World (Apple Trampoline)")
+        if version == 0x0205:
+            print("  VERDICT         NOT usable on any tested volume with NanoKernel 2.05")
+            return False
+        print("  Mac OS          tested combinations include 9.0, 9.1 and 9.2.2")
+        print("  VERDICT         recognised by Okapia only as the startup volume's own Mac OS ROM")
+        print("                  keep the matching file in the System Folder, not as romppc")
+        print("                  compatibility with this disk cannot be checked from the ROM alone")
+        return True
 
     name = bytes(image[NANOKERNEL_ID:NANOKERNEL_ID + 16])
     # The name is not terminated: it runs straight into the next field, so it is
@@ -189,6 +210,10 @@ def check(path: Path) -> bool:
         return check_powerpc(data)
     print("  family          68k (Basilisk II)")
 
+    if size not in (256 * 1024, 512 * 1024, 1024 * 1024):
+        print("  VERDICT         expected a 256 KB, 512 KB or 1 MB 68K ROM")
+        return False
+
     stored = int.from_bytes(data[0:4], "big")
     computed = sum(int.from_bytes(data[i:i + 2], "big")
                    for i in range(4, size, 2)) & 0xFFFFFFFF
@@ -200,14 +225,21 @@ def check(path: Path) -> bool:
     name, note = ROM_VERSIONS.get(version, ("unknown", "not recognised by Basilisk II"))
     print(f"  version word    0x{version:04X}  {name} ({note})")
 
-    usable = version == 0x067C
-    if usable and size not in (512 * 1024, 1024 * 1024):
-        print(f"  note            unusual size for a 32-bit clean ROM")
-
-    print(f"  VERDICT         {'usable by Okapia' if usable else 'NOT usable: DIRECT_ADDRESSING needs a 32-bit clean ROM'}")
-    if usable and not ok_sum:
-        print("                  checksum mismatch: image may be altered or byte-swapped")
-    return usable and ok_sum
+    if not ok_sum:
+        print("  VERDICT         checksum mismatch: image may be altered or byte-swapped")
+        return False
+    if version in EARLY_ROMS:
+        expected, model, systems, pref = EARLY_ROMS[version]
+        if size != 256 * 1024 or stored != expected:
+            print(f"  VERDICT         expected the 256 KB {model} ROM with checksum 0x{expected:08X}")
+            return False
+        print(f"  ROM type        {model} (24-bit, {pref})")
+        print(f"  System          {systems}")
+    elif version != 0x067C:
+        print("  VERDICT         unsupported 68K ROM version")
+        return False
+    print("  VERDICT         usable by Okapia")
+    return True
 
 
 def main(argv):

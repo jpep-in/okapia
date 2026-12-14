@@ -41,6 +41,7 @@ measurements are part of the build.
 | `check_platform` | unknown preference lines kept, System flavour, the PowerPC memory layout, the resolution lists, the ROM chime (fabricated ROMs, plus the local ROMs when present), compositor output writes at odd origins and pitches |
 | `check_blit` | upstream's pixel expanders at every depth |
 | `check_encoding` | MacRoman ↔ UTF-8 file names |
+| `check_rom_cli.py` | Synthetic data for `scripts/check-rom.py`. Checks 24-bit ROM identities, 68K checksums, legacy PowerPC, NanoKernel 2 and malformed files |
 | `check_rom`, `check_card` | ROM identification/compatibility and Pi card diagnosis, without installing onto a real card |
 | `check_install` | release JSON, SHA-256, archive checks and installation across releases into temporary folders; a real removable-card test remains separate |
 | `check_fpu_core` | `fpu_softfloat.cpp` itself, built for the host with the few symbols of the 68k core it reaches: a million random FPU instructions (every operation and operand format, packed decimal, `FMOVECR`, every FPCR mode and precision, zeros, infinities, NaNs, denormals, unnormals), the FPU state hashed after each and the hash pinned; each instruction under a five-second watchdog; the `FSIN` of an unnormal that once never returned |

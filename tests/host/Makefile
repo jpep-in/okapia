@@ -323,6 +323,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_prefs_file
 	./check_inventory
 	./check_rom
+	python3 -I check_rom_cli.py
 	./check_card
 	./check_install
 	./check_blit

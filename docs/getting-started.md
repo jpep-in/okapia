@@ -15,23 +15,30 @@ in [Building](contributing/build.md).
 
 | | |
 |---|---|
-| Board | a Raspberry Pi 4 (the reference). A Pi 3 works through the same code; a Pi 5 is a compatibility target |
+| Board | Raspberry Pi 4. Pi 3 is the emulated development target and Pi 5 remains a compatibility target |
 | Power | the official 5.1 V / 3 A supply. A small yellow lightning bolt on screen is the Pi firmware reporting under-voltage |
 | Display | HDMI. The firmware reads the monitor's EDID; see [Display](topics/display.md) for monitors it drives at the wrong mode |
 | Input | a USB keyboard and a USB mouse |
 | Card | a microSD card, FAT32, **32 KB clusters** (see below) |
-| 68k ROM | a 1 MB 32-bit-clean ROM — the 1993 Quadra/Centris 610/650/800 ROM, checksum `F1ACAD13` |
-| PowerPC ROM | optional: a 4 MB Old World ROM (such as a Power Macintosh 9600's) or a New World `Mac OS ROM` file; not needed for a Mac OS 8.5 to 9.0.4 volume installed on a New World Mac, which brings its own |
-| A System | a disk image holding System 7.x to Mac OS 9.0.4 |
+| 68K ROM | SE (`B2E362A8`) for System 1–4.0, Mac II (`9779D2C4`) for 4.1–6.x, Quadra/Centris 610, 650 or 800 (`F1ACAD13`) for System 7 through Mac OS 8.1 |
+| PowerPC ROM | For the legacy path, a 4 MB Old World ROM such as Power Macintosh 9600 v1 (`960E4BE9`). For New World startup, keep the matching `Mac OS ROM` in the disk’s System Folder |
+| System | A bootable image with a [matching System and ROM](using/help.md#which-systems). Mac OS 9.1 and 9.2.2 need the startup volume’s own compatible ROM file |
 
-`scripts/check-rom.py <file>` checks a ROM before you boot it: size, checksum, the 32-bit-clean word for a
-68k ROM, the nanokernel type and the Mac OS versions it allows for a PowerPC ROM.
+A physical Pi 4 completed [Speedometer](contributing/benchmarks.md#results) on System 7.5.5 and Mac OS 8.1,
+8.6 and 9.2.2. Early SE and Mac II configurations still need physical board testing.
+For MFS disks, [set the startup image manually](notes/research/macii-rom.md#not-done).
+
+`scripts/check-rom.py <file>` verifies the 68K size, version and checksum, including the SE and Mac II.
+For PowerPC it distinguishes legacy ROMs from NanoKernel 2. A NanoKernel 2 result requires the matching
+`Mac OS ROM` in the startup disk’s System Folder. A standalone file cannot verify that pairing.
+See the [compatibility table](using/help.md#which-systems).
 
 ## The card
 
-Format it FAT32 with **32 KB clusters**. FatFs keeps no map of a file's clusters, so every seek inside a disk
-image walks the FAT one cluster at a time: 4 KB clusters make a 500 MB image a chain of 128,000 links, 32 KB
-make it 16,000. The kernel logs the size it found (`Card: FAT32, 32768-byte clusters`).
+Format the card as FAT32 with **32 KB clusters**. The kernel reports the detected size in the log
+(`Card: FAT32, 32768-byte clusters`). Larger clusters shorten the file chains that FatFs walks when
+building [fast seek maps](topics/storage.md#fast-seek-a-map-of-the-clusters-not-a-cache) for files of
+1 MB or more. If a map cannot fit, FatFs walks the chain on demand. The maps contain only locations.
 
 Files at the root:
 
@@ -40,8 +47,8 @@ Files at the root:
 | `start4.elf`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`, `armstub8-rpi4.bin` | the Raspberry Pi 4 firmware and ARM stub |
 | `config.txt` | the Pi firmware's configuration (below) |
 | `kernel8-rpi4.img` | Okapia, built for the Pi 4 |
-| `okapia.rom` | the 68k ROM (any name, set by `rom`) |
-| `powermac9600v1.rom` | a PowerPC ROM, if you want the PowerPC Macintosh (set by `romppc`) |
+| `okapia.rom` | the default 68K ROM (set by `rom`). Use `romse` and `romii` to select early ROMs explicitly |
+| `powermac9600v1.rom` | an external PowerPC ROM (`romppc`) for disks without their own ROM file |
 | `*.image`, `*.img` | disk images; any name works |
 | `Okapia_Prefs` | [preferences](preferences.md), written with commented examples on the first boot if absent |
 | `BasiliskII_XPRAM`, `SheepShaver_XPRAM` | each Macintosh's parameter RAM, written by Okapia |
@@ -121,7 +128,7 @@ no RTC, and accepts video modes a real Pi refuses: validate on hardware.
 | Question-mark floppy | no bootable volume — see [Storage](topics/storage.md) |
 | A blank "Welcome to Macintosh" box on System 7.1 | the wrong `modelid` for that System; leave `modelidauto true` — see [68k engine](topics/engine-68k.md#model-id) |
 | "System 6.0.8 does not work with 32-bit addressing" after forgetting the PRAM | the startup disk fell back to the first `disk` line; pick the volume again in the boot menu |
-| No shared volume on the desktop under System 7.0 or 7.1 | install the File System Manager 1.2 extension — see [Shared folder](topics/shared-folder.md) |
+| No shared volume under System 7.0 through 7.5.x | install the File System Manager 1.2 extension — see [Shared folder](topics/shared-folder.md) |
 | No sound under System 7.0 or 7.1: no volume slider, the menu bar flashes for an alert | install the Sound Manager 3.1 extension, and QuickTime first on 7.0 — see [Sound](topics/sound.md#using-it) |
 | The picture uses only part of the screen | the Mac's resolution is smaller than the output; pick another in Monitors or set `screen` |
 | Wrong fonts in menus and icon labels | a damaged System — restage the volume before suspecting video |

@@ -12,7 +12,8 @@
 
 - **ROM and Systems**: Macintosh SE (`B2E362A8`, `romse`) for System 1 to 4.0, Macintosh II
   (`9779D2C4`, `romii`) for System 4.1 to 6.x, and Quadra/Centris 610, 650 or 800 (`F1ACAD13`, `rom`) for
-  System 7.0 to Mac OS 8.1. The early ROMs use 24-bit addressing. Check a ROM with `scripts/check-rom.py`.
+  System 7.0 to Mac OS 8.1. The early ROMs use 24-bit addressing. Use `scripts/check-rom.py`
+  to check size, version and checksum. The two early models require their exact 256 KB ROMs.
   See [the ROM selection rules](../notes/research/macii-rom.md#which-rom-for-which-system).
 - **Model**: leave `modelidauto true` — Okapia reads the System on the startup volume and picks the model.
 - **CPU and FPU**: `cpu 4` (68040) and `fpu true`. The Mac II ROM, for Systems 4.1 to 6.x, sets `CPUType` to 2
@@ -20,7 +21,8 @@
   table in `uae_cpu_2021`. The ROM takes a later processor for a 68020 and Gestalt reads a 68040 `FSAVE` frame
   as no FPU at all.
 - **Translator** (experimental): a kernel built with `OKAPIA_JIT_ARM64=1` and `jit true`, or the boot menu's *JIT*
-  box. On a Pi 4 it gives 5.4× the interpreter's Speedometer CPU score ([below](#the-translator-okapia_jit_arm641-experimental)).
+  box. On a Pi 4 with System 7.5.5 the [December CPU test](../contributing/benchmarks.md#results)
+  scored 36.95 with translation and 6.24 without (5.9×). Translation stays off in 24-bit mode.
 
 ## How it works
 
@@ -289,10 +291,11 @@ clock, so it counts visits times a quantum (about 500 k/s whatever the Macintosh
 - [x] System 6 chosen from the volume (2026-11-29): `zsys|ZSYS` + `boot` + `vers`, `addressing24` and the
       memory layout set at every start; the boot menu says "24-bit"; 6.0.8 with no setting to the Finder on the
       desktop and under QEMU, and 6 → 7 → 6 by restarts on the desktop
-- [ ] Host page aliases to make the mask free, a third engine for the 68000 compacts — see the
-      [study](../notes/research/system6-24bit.md#plan)
+- [ ] Evaluate host page aliases to reduce masking costs ([study](../notes/research/system6-24bit.md#plan)).
 - [x] The SE and Mac II ROMs for Systems 1.0 to 6.x, chosen from the volume as `modelid` is, with their sound,
-      Restart and Shut Down (2026-11-30); on the desktop only so far
+      Restart and Shut Down on desktop (2026-11-30). The [Mac II tests](../notes/research/macii-rom.md#where-it-stands)
+      also reached the Finder on 3.3 and 6.0.8 under QEMU.
+- [ ] Validate the early ROMs on a physical Pi 4
 - [ ] 68k JIT of `macemu-jit` — experimental behind `OKAPIA_JIT=1`; boots System 7.1 under QEMU, at best parity
       with the interpreter on a Pi 4. Superseded by the translator below, kept for reference
       ([study](../notes/research/jit-68k.md#first-boot-2026-11-14))

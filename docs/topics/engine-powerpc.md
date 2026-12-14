@@ -1,7 +1,7 @@
 # PowerPC engine
 
-> SheepShaver on Circle: what it emulates, how its memory is placed on a Pi, its interpreter, its ROMs, and
-> how it lives beside the 68k engine. Main files: `src/kernel/kernel_ppc.cpp`, `src/common/sheepshaver/`
+> SheepShaver on Circle and desktop. The engine includes a G4 interpreter, AltiVec, an optional AArch64
+> translator and two startup paths. Main files: `src/kernel/kernel_ppc.cpp`, `src/common/sheepshaver/`
 > (`main_okapia.cpp`, `mac_layout.{h,cpp}`, `platform_bits_okapia.cpp`, `video_okapia.cpp`,
 > `cpu_ticks_okapia.cpp`, `config.h`), `patches/macemu/0001`, `0002`, `0004`, `0011`,
 > `scripts/gen-ppc-exec.sh`, `scripts/check-engine.sh`.
@@ -33,15 +33,17 @@
   NewWorld), checks that its reserved patch areas are free and requires the ROM patches to apply. The
   stored checksum and version are logged for identification. The Power Macintosh 9500 v1 (`96CD923D`), 9500
   v2 (`9630C68B`), 9600 v1 (`960E4BE9`) and 9600 v2 (`960FC647`) images inspected all have the `Boot TNT 0.1p`
-  signature and passed the patch-area check. `scripts/check-rom.py` recognises the image format and signature;
-  the startup itself checks the patches. ROMs with NanoKernel 2 require the startup volume’s own compatible
+  signature and passed the patch-area check. After decoding, `scripts/check-rom.py` checks the branch and
+  version at ConfigInfo’s KernelCodeOffset, as `RomNanoKernel2` does, before trying legacy signatures.
+  It flags 2.05 as unsuccessful on all tested volumes. Startup itself checks the patches. ROMs with NanoKernel 2 require the startup volume’s own compatible
   file for the Trampoline stage. See [the implementation and tests](../notes/research/nk2-on-pi.md).
 - **Systems**: the legacy route follows the versions upstream patches, 7.5.2 through 9.0.4
   (`SheepShaver/src/rsrc_patches.cpp`, `NEWS`). Okapia’s NanoKernel 2 route reached the Finder on 9.0, 9.1
   and 9.2.2 with matching New World ROM files on desktop and the Pi kernel under QEMU.
+  A physical Pi 4 also ran [9.2.2 benchmarks](../notes/research/nk2-on-pi.md#physical-pi-4).
 - **Which engine starts a System**: 8.5 and later only SheepShaver; before 7.5.2 only Basilisk; a universal
   System in between, what its `engine` line says — see [Boot menu](boot-menu.md#engines).
-- **Restart** is instant when the startup does not change — see [Startup and shutdown](startup-and-shutdown.md).
+- **Restart** can continue in place on the legacy route when the startup is unchanged. NanoKernel 2 restarts through the board reset path — see [Startup and shutdown](startup-and-shutdown.md).
 
 ## How it works
 
@@ -129,7 +131,7 @@ that brought a way adding its form at their head, so that every way stays readab
   2026-12-13: grown past what clang inlines, `vm_do_get_real_address` had become a call on every load and store, a
   quarter of the engine thread on 8.6 under `sample`, and each handler making it saved five register pairs; the
   interpreter ran at 0.6 of upstream SheepShaver's on the same kpx source (Speedometer `CPU` 21.4 against 36.9 on
-  the M4). `0075`'s direct window (above) made it upstream's speed again
+  the M4). With `0075` the M4 scored 32.80 against 36.90 on the same CPU test
   ([Benchmarks](../contributing/benchmarks.md#mac-os-86-powerpc-engine)).
 - **How much 68k Mac OS 8.6 really runs**: its System file carries 5.1 MB of data fork in 70 PEF containers —
   native — against about 1.5 MB of 68k code in the resource fork (`gpch` 627 KB the largest). The ROM also has a
@@ -358,7 +360,9 @@ setting from `SPVolCtl` — see [Input](input.md).
       Open Firmware ([study](../notes/research/macos9-nanokernel2.md)); the stage in the engine's own process, one
       path on both hosts, to the Finder on the desktop and under QEMU `raspi3b` (2026-12-07,
       [on the Pi](../notes/research/nk2-on-pi.md))
-- [ ] The same on a Pi 4 and a Pi 5: speed, sound, Restart, input
+- [x] Mac OS 8.6 and 9.2.2 completed [Speedometer on Pi 4](../contributing/benchmarks.md#results) with
+      interpreter and JIT (2026-12-14).
+- [ ] Check NanoKernel 2 sound, Restart and input on Pi 4, test 9.0 and 9.1 on that board and validate Pi 5.
 
 ## Pitfalls
 
@@ -463,10 +467,10 @@ setting from `SPVolCtl` — see [Input](input.md).
 - **The Basilisk ROM check does not apply**: the `0x067C` word and the leading checksum are 68k properties;
   PowerPC ROMs are identified by the nanokernel string (`rom_patches.cpp:682-694`), six accepted.
 - **A New World file is called usable before the engine sees it.** `src/common/okapia_rom.cpp:60-72` and
-  `scripts/check-rom.py` accept every `<CHRP-BOOT>` file as "Mac OS 8.1 to 9.0.4", but `PatchROM()` refuses every
-  file with a NanoKernel 2 (1.7.1 and later), checked on the desktop host with 1.7.1, 3.7, 6.1 and 10.2.1. The
-  NanoKernel's version, at the ConfigInfo's `KernelCodeOffset`, tells them apart
-  ([study](../notes/research/macos9-nanokernel2.md#pitfalls)).
+  `scripts/check-rom.py` identify New World files without verifying the ROM and System pair. The legacy
+  `PatchROM()` path rejects NanoKernel 2. Okapia can instead run Apple’s Trampoline when the matching file
+  is on the startup volume. The [installer matrix](../notes/research/macos9-nanokernel2.md#the-rom-and-system-matrix-the-retail-installers-probe-2026-12-05-to-06)
+  documents the tested pairs and failures.
 - **`set -o pipefail` with `strings f | grep -q pattern`** answers "no" when the pattern is there: `grep -q` exits
   early, `strings` dies of SIGPIPE, and that is the pipeline's status. Use `grep -qa` on the file.
 - **A process whose every slice ends inside a tick is charged no time** (Mac OS 8.5 to 9.2.2). The Process Manager
