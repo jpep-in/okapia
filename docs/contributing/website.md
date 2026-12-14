@@ -2,9 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Website
 
-The public-facing Okapia website lives in `site/`. It is an English-first static Astro site for GitHub Pages at
-`https://jpep-in.github.io/okapia/`. Its source is prepared here; publication requires the workflow on `main` and
-GitHub Pages configured to use **GitHub Actions**. No Apple ROM, disk image or Mac OS binary is included.
+The [Okapia website](https://jpep-in.github.io/okapia/) is an English-first static Astro site in `site/`.
+GitHub Actions deploys it to GitHub Pages from `main`. No Apple ROM, disk image or Mac OS binary is included.
 
 ## Work locally
 
@@ -172,7 +171,7 @@ The site links to the matching chart using the host query parameter.
 - [x] Guides sourced from `docs/using/`, technical documentation linked as the secondary path (2026-11-24)
 - [x] Build-time release downloads, manifest tests and internal link checks (2026-11-24)
 - [x] GitHub Pages build/deploy workflow prepared; no emulator build or ROM needed (2026-11-24)
-- [ ] Commit/integrate the website and enable GitHub Pages; no public site is claimed yet
+- [x] Live on GitHub Pages. Deployment verified for `17e49d2` (2026-12-14).
 - [ ] French pages, after the English launch
 - [ ] Real downloadable release assets, once the first application/Pi release is published
 
@@ -218,7 +217,9 @@ table is available below the chart. The marker names the chart’s units, scale 
 
 `Speedometer.astro` reads the four December comparisons in [Benchmarks](benchmarks.md#results) at build time.
 `speedometer.mjs` uses published ratios and matches raw rows by name to preserve clock and disk coverage warnings.
-The local chart selector changes only the comparison. The article uses two `<!-- benchmark-archive -->`
+The local chart selector changes only the comparison.
+The push and pull request filters include `docs/contributing/benchmarks.md` because the chart reads it
+directly. A change to that file alone rebuilds the site and deploys it on `main`. The article uses two `<!-- benchmark-archive -->`
 markers to group older charts. Run the website tests when the technical tables change. Review the homepage,
 Pi guide and README alongside any new measurements. Physical Pi 4 runs cover 7.5.5, 8.1, 8.6 and 9.2.2.
 Keep the development changelog entry separate from the published release feed and retire it at release.

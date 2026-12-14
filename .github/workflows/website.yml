@@ -4,9 +4,9 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'docs/using/**', 'assets/logo/**', 'assets/fonts/**', 'assets/icons/**', 'assets/strings.tsv', 'src/firmware/**', 'src/common/video_sizes_okapia.*', 'tests/host/**', 'scripts/gen-*.py', '.gitmodules', 'external/stb', '.github/workflows/website.yml']
+    paths: ['site/**', 'docs/using/**', 'docs/contributing/benchmarks.md', 'assets/logo/**', 'assets/fonts/**', 'assets/icons/**', 'assets/strings.tsv', 'src/firmware/**', 'src/common/video_sizes_okapia.*', 'tests/host/**', 'scripts/gen-*.py', '.gitmodules', 'external/stb', '.github/workflows/website.yml']
   pull_request:
-    paths: ['site/**', 'docs/using/**', 'assets/logo/**', 'assets/fonts/**', 'assets/icons/**', 'assets/strings.tsv', 'src/firmware/**', 'src/common/video_sizes_okapia.*', 'tests/host/**', 'scripts/gen-*.py', '.gitmodules', 'external/stb', '.github/workflows/website.yml']
+    paths: ['site/**', 'docs/using/**', 'docs/contributing/benchmarks.md', 'assets/logo/**', 'assets/fonts/**', 'assets/icons/**', 'assets/strings.tsv', 'src/firmware/**', 'src/common/video_sizes_okapia.*', 'tests/host/**', 'scripts/gen-*.py', '.gitmodules', 'external/stb', '.github/workflows/website.yml']
   release:
     types: [published]
   workflow_dispatch:
