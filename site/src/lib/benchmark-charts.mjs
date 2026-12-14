@@ -1,6 +1,16 @@
 // Copyright (C) 2026 Jonathan Pepin
 // SPDX-License-Identifier: GPL-3.0-or-later
 const chartOptions = {
+  'pi-jit': {
+    title: 'PI 4 / CPU SPEED-UP', units: 'Relative to each System’s interpreter · longer is faster', step: 3, suffix: '×',
+  },
+  'pi-display': {
+    title: 'PI 4 / QUICKDRAW', units: 'Speed-up over single-core rendering · longer is faster', step: 0.4, suffix: '×',
+  },
+  'pi-boot': {
+    title: 'PI 4 / MAC OS 9.2.2', units: 'Seconds · shorter is faster', step: 10,
+    comparison: 'time', summaryLabel: 'BOOT TO IDLE', summaryUnit: ' s',
+  },
   'm4-68k': {
     title: 'APPLE M4 / 68K TRANSLATOR', units: 'Seconds · shorter is faster', step: 10,
     comparison: 'time', summaryLabel: 'TOTAL MEASURED TIME', summaryUnit: ' s',

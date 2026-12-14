@@ -15,6 +15,15 @@ Testing has been a substantial part of the project, and remains so.
 The [architecture](architecture.md) explains the layers. [About Okapia](about.md) tells the personal story behind
 them.
 
+## Testing on the board
+
+A serial cable lets a Mac select a startup disk on the Pi, change settings, reboot and collect results.
+Inside classic Mac OS, [speedorun](../contributing/benchmarks.md#speedometer-unattended) follows Speedometer’s
+dialogs and saves each report. OkapiaBench checks the results of individual workloads as well as their timings.
+Comparing an 8.6 run with SheepShaver exposed a slowdown in PowerPC memory access. After the fix, the same
+15 processor tests on an M3 took 46.2 seconds instead of 66.7 under System 7.6.1.
+[See the investigation](../contributing/benchmarks.md#okapiabench-on-the-powerpc-accessor-before-and-after-0075-the-m3-2026-12-13).
+
 ## Built with AI assistance
 
 All of Okapia’s own implementation has been developed with the help of **ChatGPT and Claude**. They have been

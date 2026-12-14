@@ -322,3 +322,10 @@ html[data-has-picker="true"] { scroll-padding-top:calc(var(--header-height,93px)
 .volume-example { margin:-18px 0 24px; }
 .volume-example summary { width:fit-content; cursor:pointer; font-weight:650; }
 .volume-example img { display:block; width:100%; height:auto; margin-top:14px; border:1px solid var(--line); border-radius:8px; }
+
+.pi-cores {display:grid; grid-template-columns:repeat(2,1fr); gap:5px; background:#142e23; padding:10px; border-radius:14px; margin:0 0 24px; font-size:clamp(.8rem,2vw,1rem); line-height:1.45}
+.pi-cores div {padding:clamp(10px,2vw,20px);background:#254b36;color:white;border-radius:6px}
+.pi-cores strong {display:block;color:#b6f38d;font-family:ui-monospace,monospace;margin-bottom:6px}
+.pi-cores div:nth-child(n+3),.pi-cores div:nth-child(n+3) strong {background:#22372d;color:#b7c8be}
+.archive {border-block:1px solid var(--line);margin-block:36px;padding:18px 0}
+.archive summary {cursor:pointer;font-weight:bold}

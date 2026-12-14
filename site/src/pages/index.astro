@@ -21,7 +21,8 @@ const mac = release.downloads.find(item => item.platform === 'macos-arm64');
       <p class="hero-description" data-for-target="mac">Your old favourites. A familiar Finder. Crisp classic pixels and sharp Okapia menus on your Retina display.</p>
       <p class="bare-metal-promise" data-for-target="pi" hidden>No Linux. No host OS.</p>
       <p class="hero-description pi-description" data-for-target="pi" hidden>Switch on the power, hear the chime, and land in the Finder. Okapia boots directly on Pi 4 hardware, like a standalone classic Macintosh.</p>
-      <p class="performance-proof" data-for-target="pi" hidden><strong>Over 5× a Quadra 650.</strong><span>68K CPU · Speedometer · Pi 4 interpreter baseline</span><a href={link('advanced/benchmarks/#the-quadra-baseline')}>See the benchmark and method</a></p>
+      <p class="performance-proof" data-for-target="mac"><strong>250×+ a Quadra 650 · 20×+ an iMac G3</strong><span>Speedometer CPU · M4 with JIT · Lower bounds at the timer’s limit</span><a href={link('advanced/benchmarks/?host=mac#speedometer')}>Compare scores and see the method</a></p>
+      <p class="performance-proof" data-for-target="pi" hidden><strong>28× a Quadra 650 · 3× an iMac G3</strong><span>Speedometer CPU · Pi 4 with experimental JIT</span><a href={link('advanced/benchmarks/?host=pi#speedometer')}>Compare scores and see the method</a></p>
       <div class="hero-actions" data-for-target="mac"><a class="button primary" href={mac?.url || link('start/mac/')}>{mac ? 'Download for macOS' : 'Get started on Mac'}</a><a class="text-link" href={link('start/mac/')}>See how it works</a></div>
       <div class="hero-actions" data-for-target="pi" hidden><a class="button primary" href={link('start/pi/')}>Prepare your SD card</a><a class="text-link" href={link('downloads/')}>Downloads</a></div>
       <p class="bring-note">Bring your own classic Mac OS disk image and matching ROM.</p>

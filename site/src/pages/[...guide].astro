@@ -15,6 +15,7 @@ import { Content as Extensions } from '../../../docs/using/extensions.md';
 import ArchitectureStack from '../components/ArchitectureStack.astro';
 import OkapiaMark from '../components/OkapiaMark.astro';
 import BootMenuPreview from '../components/BootMenuPreview.astro';
+import Speedometer from '../components/Speedometer.astro';
 import BenchmarkChart from '../components/BenchmarkChart.astro';
 import { benchmarkCharts } from '../lib/benchmark-charts.mjs';
 import { readRelease } from '../lib/releases.mjs';
@@ -27,16 +28,18 @@ export function getStaticPaths() {
     { params:{guide:'advanced/architecture'}, props:{title:'How Okapia fits together.', eyebrow:'Architecture', lead:'Two Macintosh engines. One shared foundation. Circle for Raspberry Pi, Desktop for macOS — with Linux and Windows to come.', Content:Architecture} },
     { params:{guide:'about'}, props:{title:'Why I imagined Okapia.', eyebrow:'A note from Jonathan Pepin', lead:'The Macs in my collection, a Raspberry Pi, and the wish to make classic Mac OS easier to come back to.', Content:About} },
     { params:{guide:'advanced/making'}, props:{title:'Making Of.', eyebrow:'People, process & open source', lead:'Months of research, design and testing. Built with AI assistance, on the work of a remarkable emulation community.', Content:Making} },
-    { params:{guide:'advanced/benchmarks'}, props:{title:'Benchmarks', eyebrow:'Recorded development measurements', lead:'Interpreter and JIT results, performance by System, and application workloads on Mac and Raspberry Pi.', Content:Benchmarks} },
+    { params:{guide:'advanced/benchmarks'}, props:{title:'Benchmarks', eyebrow:'Recorded development measurements', lead:'How fast is a classic Mac on today’s hardware? Compare Okapia on a MacBook Pro M4 or Raspberry Pi 4 with a Quadra 650 and an iMac G3.', Content:Benchmarks} },
   ];
 }
 const {title, eyebrow, lead, Content} = Astro.props;
 const path = Astro.params.guide;
-const benchmarkBlocks = path === 'advanced/benchmarks'
-  ? (await benchmarksHtml()).split(/<!-- benchmark-chart:([\w-]+) -->\s*(<table[\s\S]*?<\/table>)/g)
+const benchmarkSections = path === 'advanced/benchmarks'
+  ? (await benchmarksHtml()).split(/<!-- benchmark-archive -->/)
   : null;
+if (benchmarkSections && benchmarkSections.length !== 3) throw Error('Missing benchmark archive boundaries');
+const benchmarkBlocks = benchmarkSections?.map(section => section.split(/<!-- benchmark-chart:([\w-]+) -->\s*(<table[\s\S]*?<\/table>)/g));
 const charts = benchmarkBlocks ? benchmarkCharts(benchmarksSource()) : null;
-if (benchmarkBlocks && (benchmarkBlocks.length - 1) / 3 !== charts.size) {
+if (benchmarkBlocks && benchmarkBlocks.reduce((count, section) => count + (section.length - 1) / 3, 0) !== charts.size) {
   throw new Error('Benchmark chart markers must precede their rendered tables');
 }
 const hostFreeClaim = 'without Linux or any host operating system';
@@ -84,10 +87,16 @@ const macDownload = release.downloads.find(item => item.platform === 'macos-arm6
         <Fragment set:html={guideParts[0]} />
         <section class="extensions-note"><Extensions /></section>
         <Fragment set:html={guideParts[1]} />
-      </> : benchmarkBlocks ? benchmarkBlocks.map((block, index) => {
-        if (index % 3 === 0) return <Fragment set:html={block} />;
-        if (index % 3 === 1) return <BenchmarkChart data={charts.get(block)} tableHtml={benchmarkBlocks[index + 1]} />;
-      }) : <Content />}
+      </> : benchmarkBlocks ? <>
+        <Speedometer />
+        {benchmarkBlocks.map((section, i) => {
+          const content = section.map((block, index) => {
+            if (index % 3 === 0) return <Fragment set:html={block} />;
+            if (index % 3 === 1) return <BenchmarkChart data={charts.get(block)} tableHtml={section[index + 1]} />;
+          });
+          return i === 1 ? <details class="archive"><summary>Earlier development results</summary>{content}</details> : content;
+        })}
+      </> : <Content />}
       <p class="guide-tip">These guides are maintained with the <a href="https://github.com/jpep-in/okapia/tree/main/docs">project documentation</a>.</p>
     </article>
   </div>

@@ -881,7 +881,7 @@ between runs 1.1 to 2.9 %.
 
 ### OkapiaBench on the PowerPC accessor, before and after `0075`, the M3 (2026-12-13)
 
-Speedometer found the interpreter's slow memory accessor ([above](#speedometer-4-against-period-machines-macbook-pro-m4-2026-12-13));
+Speedometer found the interpreter's slow memory accessor ([above](#speedometer-4-against-period-machines-macbook-pro-m4-and-pi-4-2026-12-13-and-14));
 OkapiaBench had not. Checked with it: the processor tests only (`-DFAMILY=cpu_ -DSHUTDOWN`, sha256 `a9fa7619…`), on
 the 7.6.1 volume of the [2026-11-28 reference](#okapiabench-2-the-powerpc-engine-interpreted-on-the-m3-2026-11-28)
 (`systems/prepared/sys761.img`, the Power Macintosh 9500 ROM), Apple M3 at rest. Desktop Okapia at `a485eab` and

@@ -1,10 +1,77 @@
 <!-- Copyright (C) 2026 Jonathan Pepin -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-[Interpreter vs JIT](#interpreter-vs-jit) · [Performance by System](#performance-by-system) ·
-[Real workloads](#real-workloads) · [Pi 4 and Quadra baseline](#the-quadra-baseline)
+[Full Speedometer results and raw scores](../contributing/benchmarks.md#speedometer-4-against-period-machines-macbook-pro-m4-and-pi-4-2026-12-13-and-14) ·
+[Application tests](#real-workloads) · [Run it yourself](#run-it-yourself)
 
-Each chart identifies the machine, System and measurement. Expand **Raw numbers** to see its table.
+## What changes with JIT?
+
+The interpreter runs one Macintosh instruction at a time. The just-in-time compiler (JIT) translates blocks
+of instructions into Arm code that the host can reuse. On a physical **Pi 4**, the biggest CPU gain came
+with Mac OS 9.2.2. These development builds include both optional translators.
+
+<!-- benchmark-chart:pi-jit -->
+
+| System | Interpreter | JIT |
+| --- | ---: | ---: |
+| 7.5.5 · 68K | 1 | 5.9 |
+| 8.1 · 68K | 1 | 5.9 |
+| 8.6 · PowerPC | 1 | 10.2 |
+| 9.2.2 · PowerPC | 1 | 11.6 |
+
+Each row compares Speedometer CPU ratings **on the same Pi and System**. On Mac OS 8.6 the translated Pi
+even matched the interpreted M4 in Benchmark Mix, Speedometer’s combined test suite (210.15 vs 210.40).
+
+### Compared with other emulators
+
+Select the M4 and enable **Include other emulators** above. Under System 7.5.5, Okapia’s 68K interpreter
+scored **3.4×** Basilisk II’s floating-point average. Basilisk II led on disk speed. Okapia asks macOS
+to preserve write order after each disk image write, which costs time.
+
+On Mac OS 8.6, SheepShaver’s interpreter still leads on CPU (36.90 vs 32.80). With the test card’s Old World
+ROM it did not boot 9.2.2. Blue and Okapia both reached the timer limit with JIT, so their order is inconclusive.
+
+### How to read the scores
+
+Speedometer 4.02 supplies historical records for a **Quadra 650 running System 7.1** and an **iMac G3 running
+Mac OS 8.5.1**. The charts compare the same test across machines. Colour covers the colour tests, since the
+iMac record lacks a general Graphics score. A CPU multiplier applies to that test alone.
+
+[Speedorun](../contributing/benchmarks.md#speedometer-unattended) automated three rounds per configuration
+at 800×600 on a MacBook Pro M4 and a 4 GB Pi 4 at 1.5 GHz. Each used 256 MB of guest RAM except SheepShaver
+(128 MB). The M4 started each round on a fresh copy. The Pi rebooted the same image. We report medians,
+flag incomplete disk results and mark runs with any test under 5 ms as lower bounds.
+
+## Faster starts on Raspberry Pi
+
+With Mac OS 9.2.2 on the same SD card, reusing file maps and reading large files directly saved **7.3 seconds**
+on the way to an idle Macintosh. These are medians from four alternating boots per build.
+
+<!-- benchmark-chart:pi-boot -->
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| Startup chooser | 7.72 | 2.07 |
+| Volume inventory | 1.23 | 0.64 |
+| Cached ROM load | 1.58 | 0.44 |
+| Boot to idle | 36.83 | 29.49 |
+
+[Storage measurements](../topics/storage.md#fast-seek-a-map-of-the-clusters-not-a-cache) · [How the display uses a second core](architecture.md#two-cores-at-work)
+
+## A second core for the screen
+
+On a Pi 4 running Mac OS 9.2.2 at 1280×800 with PowerPC JIT, the display compositor moved off the
+emulation core. OkapiaBench’s timed tests fell from **652.5 to 595.1 seconds**, with matching checksums.
+
+<!-- benchmark-chart:pi-display -->
+
+| Workload | Same core | Second core |
+| --- | ---: | ---: |
+| Draw rectangles | 1 | 1.52 |
+| Copy pixels at 16 bits | 1 | 1.50 |
+| RGB colour | 1 | 1.25 |
+
+[Full display comparison](../topics/display.md#the-compositor). On the M4 the difference was within run-to-run variation.
 
 ## Interpreter vs JIT
 
@@ -81,10 +148,12 @@ figures from alternating builds on fresh clones of one disk.
 [PowerPC workload measurements](../notes/research/jit-ppc.md#phase-4--the-fpu) ·
 [AltiVec text drawing test](../notes/research/jit-ppc.md#its-three-leads-measured-on-ours-2026-12-08).
 
+<!-- benchmark-archive -->
+
 ## The Quadra baseline
 
-In the Speedometer CPU test, the **Pi 4 with the 68K interpreter** scored **5.22×** the Quadra 650 reference.
-This is the Pi result featured on the homepage. Each score is relative to the Quadra 650 for that test.
+An earlier Pi 4 interpreter build scored **5.22×** the Quadra 650 in Speedometer’s CPU test.
+The December comparison above uses a different test setup and recorded **4.7×**.
 
 <!-- benchmark-chart:pi-quadra -->
 
@@ -170,14 +239,13 @@ tests were added to catch gaps they missed.
 
 [Full Mac FPU comparison](../contributing/benchmarks.md#okapiabenchs-fpu-tests-on-the-macbook-pro-m4-2026-11-16).
 
+<!-- benchmark-archive -->
+
 ## What is still being checked?
 
 The Pi translator remains opt-in. The outstanding safety checks include System 7.1, repeated restarts and
 hardware durability testing. QuickDraw acceleration has been moved to **wip-quickdraw**; it is not part of the
 current implementation and the figures above do not advertise it as a feature.
-
-The homepage’s **over 5× a Quadra 650** claim remains the older, explicitly labelled **interpreter CPU baseline**.
-It is a different comparison from the translator’s 5.4× over its recorded interpreter run.
 
 For reproducible comparisons, record the revision, clock speed, temperature, guest System, display mode and
 preferences; repeat the same configuration and compare result checks as well as timings. Use physical Pi hardware for Pi performance measurements.

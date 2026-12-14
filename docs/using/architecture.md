@@ -18,8 +18,19 @@ is an experimental build option. The PowerPC engine emulates a G4 7400 with Alti
 AArch64 translator on both hosts. Its New World startup path runs Apple’s Trampoline and NanoKernel 2.
 See [how Mac OS 9 starts](advanced.md#how-mac-os-9-starts).
 
-The Pi engines run on core 0. Moving display work to another core remains a goal; the former QuickDraw worker
-has been set aside with the QuickDraw experiment. See [Advanced](advanced.md#the-68k-translator-and-fpu).
+## Two cores at work
+
+<div class="pi-cores" aria-label="Raspberry Pi 4 processor layout">
+  <div><strong>Core 0</strong>68K or PowerPC<br/>Input, timers and I/O</div>
+  <div><strong>Core 1</strong>Display compositor<br/>Conversion and scaling</div>
+  <div><strong>Core 2</strong>Idle</div>
+  <div><strong>Core 3</strong>Idle</div>
+</div>
+
+While the Macintosh keeps running, a second core prepares the picture for the screen. On a Mac, a separate
+thread does the same job. On Pi 4 under Mac OS 9.2.2 with PowerPC JIT, OkapiaBench finished its timed work
+in **595.1 seconds instead of 652.5**. Drawing rectangles ran 1.52× as fast and copying 16-bit pixels ran
+1.50× as fast. [Display measurements and method](../topics/display.md#the-compositor).
 
 ## Circle and Desktop
 

@@ -1,0 +1,107 @@
+---
+// Copyright (C) 2026  Jonathan Pepin
+// SPDX-License-Identifier: GPL-3.0-or-later
+import record from '../../../docs/contributing/benchmarks.md?raw';
+import { metrics, speedometer } from '../lib/speedometer.mjs';
+const systems = speedometer(record);
+---
+<section id="speedometer" aria-label="Speedometer comparisons" data-runs={JSON.stringify(systems)}>
+  <header><span>Speedometer 4.02</span><small>13–14 DEC 2026</small></header>
+  <div class="controls">
+    <fieldset><legend>Host</legend>
+      <label><input type="radio" name="machine" value="mac" checked /><span>MacBook Pro M4</span></label>
+      <label><input type="radio" name="machine" value="pi" /><span>Raspberry Pi 4</span></label>
+    </fieldset>
+    <label>System<select id="system">
+      {systems.map(({version,engine},i) => <option value={i}>{i ? 'Mac OS' : 'System'} {version} · {engine}</option>)}
+    </select></label>
+    <label>Test<select id="metric">{metrics.map((name,i) => <option value={i}>{name}</option>)}</select></label>
+  </div>
+  <div class="screen" aria-live="polite" aria-atomic="true">
+    <div id="reading"></div>
+    <div id="bars"></div>
+    <small id="precision"></small>
+  </div>
+  <label class="compare"><input type="checkbox" id="peers" /> Include other emulators on M4</label>
+  <noscript>Choose a System in the full measurement record linked below to see all scores.</noscript>
+</section>
+<script>
+  import { getTarget } from '../scripts/site.js';
+  import { metrics } from '../lib/speedometer.mjs';
+  const panel = document.querySelector<HTMLElement>('#speedometer')!;
+  const systems: ReturnType<typeof import('../lib/speedometer.mjs').speedometer> = JSON.parse(panel.dataset.runs!);
+  const hosts = panel.querySelectorAll<HTMLInputElement>('[name=machine]');
+  const peers = panel.querySelector<HTMLInputElement>('#peers')!;
+  const system = panel.querySelector<HTMLSelectElement>('#system')!;
+  const metric = panel.querySelector<HTMLSelectElement>('#metric')!;
+  const bars = panel.querySelector<HTMLElement>('#bars')!;
+  const initialHost = new URLSearchParams(location.search).get('host') ?? getTarget();
+  hosts[initialHost === 'pi' ? 1 : 0].checked = true;
+  function draw() {
+    const host = hosts[1].checked ? 'pi' : 'mac';
+    peers.closest('label')!.hidden = host === 'pi';
+    const { reference, rows } = systems[system.selectedIndex];
+    const test = metric.selectedIndex;
+    const visible = rows.filter(row => row.host === host && (!row.peer || peers.checked));
+    const max = Math.max(1,...visible.map(row => row.scores[test]));
+    panel.querySelector('#reading')!.textContent = metrics[test] + ' / ' + reference + ' = 1× · Higher is faster';
+    bars.replaceChildren();
+    function bar(label:string, score:number, limited=false, kind='original') {
+      const row = document.createElement('div');
+      row.className = kind;
+      const name = document.createElement('span');
+      name.textContent = label;
+      const value = document.createElement('b');
+      value.textContent = (limited ? '≥ ' : '') + score + '×';
+      const track = document.createElement('div');
+      const fill = document.createElement('i');
+      fill.style.width = (100 * score / max) + '%';
+      track.append(fill);
+      row.append(name,value,track);
+      bars.append(row);
+    }
+    bar(reference,1);
+    for (const row of visible) {
+      const coverage = test === 1 && row.disk ? ' (' + row.disk + ' runs)' : '';
+      bar(row.label + coverage,row.scores[test],row.limited,row.peer ? 'peer' : row.jit ? 'jit' : 'interp');
+    }
+    panel.querySelector('#precision')!.textContent = visible.some(r => r.limited)
+      ? '≥ Lower bound. Some tests took less than 5 ms, too short for precise timing. Avoid ranking these results.'
+      : 'Median of three runs on a physical Pi 4 at 1.5 GHz. Both JITs are optional.';
+  }
+  panel.addEventListener('change',draw);
+  draw();
+</script>
+<style>
+  #speedometer {scroll-margin-top:24px; border:1px solid #96a99b; border-radius:14px; padding:clamp(14px,3vw,26px); background:#e9efe8; box-shadow:0 4px 0 #ced9ce; margin-bottom:28px; font-size:.94rem}
+  header,.controls,fieldset {display:flex; align-items:center; flex-wrap:wrap}
+  header {justify-content:space-between; gap:5px; font:bold 1rem ui-monospace,monospace}
+  header span {display:flex;align-items:center;gap:12px}
+  header span:before {content:''; width:12px; height:12px; border-radius:50%;background:#79b465;box-shadow:inset 0 0 0 2px #427649}
+  header small {font-size:.75rem}
+  .controls {gap:12px;margin:18px 0;align-items:end;font-weight:600;font-size:.81rem}
+  .controls>label {flex:auto}
+  fieldset {border:0; margin:0; padding:0; min-width:0;gap:4px;flex:auto}
+  legend {padding:0}
+  fieldset label {flex:auto; position:relative}
+  fieldset input {position:absolute;opacity:0}
+  select,fieldset span {display:block;width:100%;margin-top:5px; background:white;border:1px solid #aebfb2;border-radius:6px; padding:0 8px; height:40px;line-height:38px; color:inherit; font-size:.82rem;cursor:pointer}
+  fieldset span {text-align:center}
+  input:checked+span {background:var(--green);color:white;border-color:var(--green)}
+  input:focus-visible+span {outline:3px solid #3263ce}
+  .screen {background:#142e23; border-radius:7px; color:#e7f5e9;padding:clamp(12px,3vw,22px);font: .92rem/1.45 ui-monospace,monospace}
+  #reading, #precision {font-size:.8rem;color:#bed3c4}
+  #precision {display:block;margin-top:18px}
+  #bars :global(div) {display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:18px}
+  #bars :global(div>div) {display:block;grid-column:1/-1;margin:0;height:18px;background:repeating-linear-gradient(90deg,#ffffff22 0 1px,transparent 1px 10%),#203f32}
+  #bars :global(i) {display:block;height:100%; background:#acc8b6;transform-origin:left}
+  #bars :global(.jit i) {background:#b6f38d}
+  #bars :global(.interp i) {background:#72d3c7}
+  #bars :global(.peer i) {background:#eac383}
+  @media(prefers-reduced-motion:no-preference){#bars :global(i){animation:grow .48s ease-out}}
+  @keyframes grow {from {transform:scaleX(0)}}
+  .compare {display:block;margin-top:14px;cursor:pointer}
+  .compare[hidden]{display:none}
+  @media(max-width:480px){.screen{font-size:.82rem} #bars :global(div){margin-top:13px}}
+  .compare input {accent-color:var(--green)}
+</style>

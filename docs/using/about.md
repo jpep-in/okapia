@@ -52,8 +52,10 @@ long investigations and attempts I put aside before returning to them months lat
 home-built benchmark tool eventually made the difficult failures visible. Claude helped me work through a
 breakthrough in that process.
 
-The gains deserve a proper explanation, with the machines, tests and limits recorded alongside them. The
-[benchmarks page](benchmarks.md) now records the available CPU and FPU measurements with their configurations and limits.
+I started with a simple question. How fast could I make a Quadra on this little board? With the translator
+running, the Pi 4 scored **28 times a Quadra 650** in Speedometer’s CPU test. On the M4, the same test ran
+so quickly that Speedometer ran out of precision. I’ve put the [numbers and their limits](benchmarks.md) together
+for anyone who wants to dig in.
 
 The technical challenge is enjoyable in itself, but I also like what it might enable: writing new applications
 for old systems, and perhaps giving them a few small everyday jobs again.
@@ -85,9 +87,9 @@ At the other end of the timeline, I wanted to take the PowerPC engine further. I
 translator, and I got to see Mac OS 9.2.2 reach the Finder using Apple’s NanoKernel 2 from the startup disk.
 The [boot paths diagram](advanced.md#how-mac-os-9-starts) shows the pieces that made that possible.
 
-The display path also has room to improve. Moving more display work onto a separate CPU core is a direction I
-want to explore, to improve smoothness and leave more time for emulation. These are goals, rather than features
-I can promise today.
+I’ve since run Speedometer inside Mac OS 9.2.2 on the Pi itself. With the PowerPC translator it scored
+nearly three times an iMac G3 in the CPU test. And I finally put a second core to work on the display.
+While one core runs the Mac, the other gets the next picture ready.
 
 If you try Okapia, I would love to hear what you enjoy, what gets in the way, and what you would like it to do.
 Please share ideas and reproducible bugs through [GitHub Issues](https://github.com/jpep-in/okapia/issues).

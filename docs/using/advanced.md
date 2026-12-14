@@ -54,6 +54,10 @@ The PowerPC engine has its own optional **AArch64 JIT**. On both hosts, build wi
 stores. Other instructions use the engine’s handlers. The [PowerPC engine notes](../topics/engine-powerpc.md#cpu-kpx_cpu-interpreted)
 and [benchmark results](benchmarks.md) cover both execution paths.
 
+The translator now remembers where translated subroutines should return and handles more common PowerPC
+instructions directly. On a Pi 4 with Mac OS 9.2.2, enabling the translator raised Speedometer’s CPU score
+from 3.77 to 43.88. That **11.6×** gain compares the whole JIT with the interpreter.
+
 ## How Mac OS 9 starts
 
 Mac OS 9.1 and later expect services from **NanoKernel 2**, Apple’s low-level PowerPC kernel. The classic
@@ -137,9 +141,16 @@ without emulating a guest hardware MMU.
 </figure>
 
 New World Mac OS 8.5 and 8.6 disks with NanoKernel 1 still follow the classic SheepShaver route. The NanoKernel 2
-tests reached the Finder on Apple silicon. The Pi kernel also passed startup tests without a board. Validation on
-a physical Pi 4 is pending. See the [full layer-by-layer diagram](../notes/research/macos9-boot-paths.md#side-by-side-layer-by-layer)
+tests reached the Finder on Apple silicon. On a physical Pi 4, Mac OS 9.2.2 completed all three
+Speedometer rounds with the interpreter and again with the PowerPC JIT. See the [full layer-by-layer diagram](../notes/research/macos9-boot-paths.md#side-by-side-layer-by-layer)
 and the [shared startup implementation and tests](../notes/research/nk2-on-pi.md).
+
+## Faster access to the SD card
+
+Okapia maps the clusters of large disk images so that a seek can jump straight to the right part of the card.
+It reuses the map when it can and reads whole files such as the cached Mac OS ROM directly. On the test Pi 4,
+Mac OS 9.2.2 went from **36.83 to 29.49 seconds** to idle. The map holds locations only. Guest writes still go
+to the card. [See the startup measurements](benchmarks.md#faster-starts-on-raspberry-pi).
 
 ## One foundation, two hosts
 

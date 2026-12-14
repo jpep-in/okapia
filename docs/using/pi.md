@@ -7,10 +7,8 @@
 Mac OS. Okapia runs directly on the Pi’s hardware, without Linux or any other host operating system. The desktop
 application prepares the card; it is not an operating system running on the Pi.
 
-The Pi 4 interpreter baseline measured over **five times a Quadra 650’s CPU performance** in Speedometer. This is
-the 68K CPU test, not a claim that every application or disk operation runs five times faster. See the
-[benchmark and method](benchmarks.md#the-quadra-baseline). Experimental translator results are documented separately there;
-translation is not the default Pi configuration.
+On System 7.5.5 the Pi 4 scored **4.7× a Quadra 650** in Speedometer’s CPU test with the default interpreter.
+With the experimental JIT, it scored **28×**. [Compare the measured configurations](benchmarks.md).
 
 - A **Raspberry Pi 4**, a suitable power supply, an HDMI screen, a USB keyboard and a USB mouse.
 - A microSD card and a reader connected to a computer.

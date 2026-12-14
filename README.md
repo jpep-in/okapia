@@ -34,8 +34,9 @@ before switching off the power.
 ## Current status
 
 Both engines have reached the Finder on Apple silicon and Raspberry Pi 4. The Pi supports Wi-Fi and Ethernet.
-The early 24-bit ROMs and the NanoKernel 2 route have been tested on Apple silicon and with the Pi kernel
-without a physical board. Pi 4 hardware validation of those routes is pending.
+System 7.5.5 and Mac OS 8.1, 8.6 and 9.2.2 completed Speedometer on a physical Pi 4 with and without JIT.
+Under System 7.5.5, the Pi scored 4.7× a Quadra 650 in the CPU test with the interpreter and 28.1× with JIT.
+The Pi now uses a second core for display composition. Early 24-bit ROMs still await physical Pi validation.
 
 Apple silicon builds include the 68k-to-AArch64 translator, controlled by `jit`. Pi builds can opt in with
 `OKAPIA_JIT_ARM64=1`. The PowerPC translator is optional on both hosts through `OKAPIA_JIT_PPC=1` and `jitppc`.

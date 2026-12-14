@@ -48,8 +48,9 @@ PowerPC. Mac OS X is outside this range.
 
 **Apple silicon Mac** development tests reached the Finder on the early SE and Mac II systems, and on Mac OS
 9.0, 9.1 and 9.2.2 with the New World route. **Pi kernel tests without a physical board** reached the Finder on System 3.3 and
-6.0.8 with the Mac II ROM and on those three Mac OS 9 versions. **Physical Pi 4** records include classic Quadra
-setups; hardware validation of the early ROM and NanoKernel 2 routes is still pending. See the [early 68K test record](../notes/research/macii-rom.md#where-it-stands)
+6.0.8 with the Mac II ROM and on those three Mac OS 9 versions. On a **physical Pi 4**, System 7.5.5 and Mac OS 8.1,
+8.6 and 9.2.2 completed [Speedometer](benchmarks.md) with and without JIT. The early 24-bit ROMs and the
+9.0 and 9.1 NanoKernel 2 paths still await hardware confirmation. See the [early 68K test record](../notes/research/macii-rom.md#where-it-stands)
 and the [NanoKernel 2 test record](../notes/research/nk2-on-pi.md#tests).
 
 Some of the earliest images use MFS. They need a configured `disk` entry because the boot menu does not list MFS

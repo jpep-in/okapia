@@ -103,8 +103,7 @@ same position across these shared pages; none has a Mac/Pi picker. Keep historic
 
 Making Of documents the work, AI assistance and upstream credits/licences in `docs/using/making.md`.
 About (`/about/`, linked at the right end of the primary menu and from the footer) is Jonathan Pepin's first-person account, sourced from
-`docs/using/about.md`. New speed claims await reproducible benchmark details; the author has asked to withhold
-the preliminary Pi/Mac multipliers. These shared pages have no host picker.
+`docs/using/about.md`. Only cite reproducible measurements with their configuration and timing limits.
 
 Both startup guides carry one `<!-- system-extensions -->` marker. The shared `docs/using/extensions.md` is
 inserted there, and in Help where its direct anchor remains available. This keeps the short Sound / Shared Folder lists and installation advice in one place. System 7.0’s QuickTime
@@ -163,9 +162,9 @@ The visitor chooses one host. Mac shows the application path; Pi leads with a st
 directly on hardware, without Linux or another host OS. The Pi headline, description, primary action and first steps
 change together. The host-free boot benefit also appears in the shared introduction band.
 
-The Pi performance claim uses the measured interpreter baseline: over five times the Quadra 650 CPU reference in
-Speedometer ([Benchmarks](benchmarks.md#raspberry-pi-4-rev2)). Keep that measurement attached to the CPU test and
-configuration. Preliminary translator results do not describe every public build or every application's speed.
+The homepage quotes the December Speedometer CPU comparisons for System 7.5.5 and Mac OS 8.6
+with JIT enabled. Keep the experimental Pi build and the M4 timing floor visible alongside the numbers.
+The site links to the matching chart using the host query parameter.
 
 ## Status
 
@@ -199,8 +198,8 @@ This content update reflects those technical records without merging emulator co
 now distinguish the in-tree translator, the reference macemu-jit backend and the interpreted PowerPC engine.
 Benchmarks replaces its placeholder with the dated Pi CPU comparison (6.53 → 35.01), the Pi FPU comparison
 (3.81 → 6.26) and M4 softfloat FPU timings (188 → 106 ticks). Each has its own configuration and sample count.
-The public homepage retains the interpreter’s >5× Quadra CPU baseline. The author’s preliminary ×20/×200 and GHz
-extrapolations stay withheld. QuickDraw and its worker are described as set aside on `wip-quickdraw`.
+The QuickDraw acceleration experiment remains on `wip-quickdraw`. The current compositor runs
+on a separate core or thread independently of that experiment.
 
 ## Compatibility and OkapiaBench 2 (2026-12-08)
 
@@ -213,3 +212,13 @@ The benchmark page keeps the earlier three measurements and adds OkapiaBench 2 c
 performance by System and application workloads. `benchmark-charts.mjs` reads each marked table directly from
 `docs/using/benchmarks.md`. Its values feed the zero-based paired bars in `BenchmarkChart.astro`; the rendered
 table is available below the chart. The marker names the chart’s units, scale and optional summary.
+
+
+## Speedometer and board validation (2026-12-14)
+
+`Speedometer.astro` reads the four December comparisons in [Benchmarks](benchmarks.md#results) at build time.
+`speedometer.mjs` uses published ratios and matches raw rows by name to preserve clock and disk coverage warnings.
+The local chart selector changes only the comparison. The article uses two `<!-- benchmark-archive -->`
+markers to group older charts. Run the website tests when the technical tables change. Review the homepage,
+Pi guide and README alongside any new measurements. Physical Pi 4 runs cover 7.5.5, 8.1, 8.6 and 9.2.2.
+Keep the development changelog entry separate from the published release feed and retire it at release.
