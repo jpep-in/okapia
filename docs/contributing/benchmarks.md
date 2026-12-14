@@ -215,19 +215,27 @@ Speedometer's own *Machine Records*.
   beside `Speedometer 4.02` at the root of the startup volume. It first removes the last run's `Speedometer Report`
   from the root: on a card booted more than once (a Pi's) saving over it asks "Replace existing…?", whose default
   button is Cancel, and the run stops in the save dialog. It launches Speedometer and posts the keys a person
-  would press: Escape for the splash screen and the shareware notice, ⌘A (Run All Tests), Return to confirm, Return
-  for the drive to test (only on Systems that ask: 7.5.5 does, 8.6 does not), Return for "The tests are done!", ⌘T
-  (Save Text Report), Return for the comment, Return to save. Then it copies the report and its log,
+  would press: Escape for the About box (DLOG 136 or 139) and the shareware notice (302), ⌘A (Run All Tests),
+  Return for "Are you sure?" (131, asked on 7.5.5 and 8.1, not on 8.6 and 9.2.2), Return for the drive to test
+  (500), Return for "All Done!" (140), ⌘T (Save Text Report), Return for the comment (129), the name and Return in
+  Standard File's save dialog (-6043). Then it copies the report and its log,
   `speedorun.log`, to every other volume (the host's shared folder) and shuts the Macintosh down with Speedometer
   still open: quitting it asks whether to save the Machine Record, and Yes leads to a file dialog with no default
   button. Blue honours that Shut Down as a real Macintosh would, stops at the question and writes its shared
   folder back only at a completed Shut Down, so `bench.sh` ends a Blue run when the driver's last log line shows
   in the disk image and reads both files from it.
-- **No fixed delays.** A background process gets the processor back only when the front one yields, so a
-  `WaitNextEvent` of ours that returns late means Speedometer kept it: that is how the driver knows the tests run
-  (8 s kept within 30 s; opening a dialog under an interpreter keeps it 2 s), that a dialog waits (4 s without
-  being kept), and that Run All is over (30 s idle after the tests). A slow interpreter and a fast translator run
-  the same sequence.
+- **`speedorun hook`**, an INIT in `System Folder:Extensions` (`tools/speedorun/hook.s`, 68k, built beside it),
+  tells the driver which dialog Speedometer waits on. At startup it patches `GetNewDialog`, `ModalDialog`,
+  `DisposeDialog`, `CloseDialog` and the four alerts, writes each call into a ring in the system heap (the DLOG
+  number and pointer at creation, the front window at `ModalDialog`, the pointer at closing) and answers Gestalt
+  `'SpHk'` with its address. The driver posts each key once `ModalDialog` waits on the dialog that takes it, and
+  logs every dialog. No fixed delay, no guess: a 7.5.5 run under the translator takes 55 s instead of 195, and
+  9.2.2 with Software Update's check running finishes as it does without.
+- **Without the INIT, the processor's use.** A background process gets the processor back only when the front one
+  yields, so a `WaitNextEvent` of ours that returns late means Speedometer kept it: that is how the driver knows
+  the tests run (8 s kept within 30 s; opening a dialog under an interpreter keeps it 2 s), that a dialog waits (4 s
+  without being kept), and that Run All is over (30 s idle after the tests). A background task that takes the
+  processor whenever Speedometer yields defeats it ([pitfalls](#pitfalls)).
 - **`bench.sh <card> <rounds> <env>...`** (on the M4: `~/okapia-bench/speedo/`) runs each environment on a fresh
   APFS clone of a card, alternated ABAB then BABA, once the rest of the machine is calm, and keeps
   `results/<stamp>-<card>/<env>-<round>.{txt,log,out}`. Environments: `okapia-jit0`, `okapia-jit1` (the card's engine,
@@ -239,18 +247,21 @@ Speedometer's own *Machine Records*.
   (`table`): the median of the rounds, their spread, and each environment against a period machine.
 
 A card is a folder: `hd.dsk` (an installed System, Speedometer and Machine Records at its root, `speedorun` in
-Startup Items), the ROM (`okapia.rom` or `ppc.rom`), an empty `shared/`, `Okapia_Prefs`. HFS volumes are prepared
+Startup Items, `speedorun hook` in Extensions), the ROM (`okapia.rom` or `ppc.rom`), an empty `shared/`, `Okapia_Prefs`. HFS volumes are prepared
 with Retro68's hfsutils (`build-speedorun.sh <image>`), HFS+ ones by attaching them with
 `hdiutil attach -imagekey diskimage-class=CRawDiskImage` and unpacking the MacBinaries into them with
-`tools/speedorun/unmacbin.py`.
+`tools/speedorun/unmacbin.py`. On 8.5 and later, `FBC Indexing Scheduler` and `Software Update Scheduler` go to
+`Extensions (Disabled)` ([why](#pitfalls)).
 
 ## Results
 
-### Speedometer 4 against period machines, MacBook Pro M4 and Pi 4 (2026-12-13)
+### Speedometer 4 against period machines, MacBook Pro M4 and Pi 4 (2026-12-13 and 14)
 
 Speedometer 4.02 run by [speedorun](#speedometer-unattended) on the MacBook Pro M4 (macOS 27.2.1), three rounds per
 environment alternated, each on a fresh clone of the card; 256 MB of Mac RAM (SheepShaver 128 MB), 800×600.
-Okapia: `main` at `a485eab`, desktop build with `OKAPIA_JIT_PPC=1`, `jit`/`jitppc` off then on. Basilisk II and
+Okapia: desktop build with `OKAPIA_JIT_PPC=1`, `jit`/`jitppc` off then on; `main` at `a485eab` for the 68k
+rows, at `3e459e9` (with `0075`) for the PowerPC ones (2026-12-14), whose cards have their schedulers disabled and
+whose clock starts on a Wednesday noon ([why](#speedometer-unattended)). Basilisk II and
 SheepShaver upstream: kanjitalk755 `474ea0ab` as published, interpreted. Blue 2026.12.2, JIT and `--interp`. The
 Systems are the ones installed in the workspaces' volumes, Speedometer and the driver added; there is no installed
 7.6.1 there, so 7.5.5 stands in for it. The reference rows are Speedometer's own *Machine Records*, decoded by
@@ -260,13 +271,15 @@ recomputed from them match the ones it stores.
 
 The Pi 4 rows (4 GB, 1.5 GHz, the bench rig: [Testing](testing-and-debugging.md)) ran the same four cards copied to
 its card, through `tools/speedorun/pi-bench.sh` and the rig's console: `prefs` picks the card and the translator, the
-board reboots, the report comes back over the UART. A kernel built from the same `a485eab` with both translators
-(`OKAPIA_JIT_ARM64=1 OKAPIA_JIT_PPC=1`). Every round boots the same image on a Pi, where the M4 clones a fresh one:
-speedorun removes the last round's report first. **No PowerPC row for the Pi**: on that kernel the PowerPC engine
-read every ROM of more than 1 MB as 0 bytes (the volume's cached "Mac OS ROM" and a 4 MB `romppc` file alike, a file
-copied whole the same evening included, and the rig's `cat` too), so 8.6 and 9.2.2 stopped at "No ROM"; the rig kernel
-of 2026-12-11 started 8.6 from the same card that day. Not the unbuffered reads of `6922625`: without that commit the
-read is still empty.
+board reboots, the report comes back over the UART. The kernel: `main` at `3e459e9` with both translators
+(`OKAPIA_JIT_ARM64=1 OKAPIA_JIT_PPC=1`) and the libraries' stamp check (banner `261213-3e459e9+4898`), 2026-12-14.
+Every round boots the same image on a Pi, where the M4 clones a fresh one: speedorun removes the last round's report
+first. A first kernel, built the evening before in a copy of the tree, had linked a FatFs without fast seek: every
+file of 1 MB or more read as 0 bytes, so the PowerPC engine stopped at "No ROM", and its 68k rows ran with every seek
+following the FAT chain ([Storage](../topics/storage.md)). They were run again; their `Disk` was 3.78 to 3.91, it is
+3.45 to 3.52 with fast seek in effect, the other ratings within 1 %. Not explained yet: a map lookup should not cost
+more than a chain walk on these one-piece images. The PowerPC rows ran with `speedorun hook` (2026-12-14): a run
+takes 102 to 227 s; without it one took 52 minutes for the same ratings, waiting for 30 quiet seconds.
 
 **Reading key.** Ratings, the median of the rounds; **bigger is faster**. Benchmark Mix (`BenchAve`), `CPU`,
 `Graf`, `Disk`, `Math`, the Performance Rating and the colour tests: Quadra 605 = 1; FPU tests: Quadra 650 = 1.
@@ -282,8 +295,8 @@ twenty times that machine's rating. Every run's figures: `report.py csv`.
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Okapia, interpreter | 3 | 43.70 | 33.25 | 4.96 | 790.68 | 17.05 | 55.86 | 34.66 | 48.65 | 3 % | 13.4 |
 | Okapia, translator | 3 | 330.60 | 435.07 | 4.94 | 3079.34 | 23.59 | 566.53 | 62.13 | 457.83 | 1 % | 0.6 ‡ |
-| Okapia on a Pi 4, interpreter | 3 | 6.23 | 4.45 | 3.78 | 97.32 | 5.39 | 7.52 | 4.29 | 6.57 | 0 % | 99.4 |
-| Okapia on a Pi 4, translator | 3 | 36.92 | 48.34 | 3.81 | 366.81 | 14.34 | 65.36 | 7.50 | 44.84 | 0 % | 6.7 |
+| Okapia on a Pi 4, interpreter | 3 | 6.24 | 4.46 | 3.45 | 97.33 | 5.25 | 7.52 | 4.27 | 6.56 | 0 % | 97.7 |
+| Okapia on a Pi 4, translator | 3 | 36.95 | 48.16 | 3.47 | 375.62 | 13.33 | 65.09 | 7.48 | 44.66 | 1 % | 6.7 |
 | Basilisk II upstream (interpreter) | 3 | 36.16 | 32.70 | 8.31 | 478.57 | 22.51 | 45.21 | 10.24 | 47.45 | 3 % | 14.4 |
 | *Mac Quadra 650* (System 7.1.0) | — | 1.32 | 1.31 | 1.93 | 19.17 | 1.56 | 1.89 | 1.01 | 1.08 | — | 289.5 |
 | *Mac Quadra 840AV* (System 7.1.0) | — | 1.58 | 0.40 | 3.38 | 24.03 | 1.76 | 2.26 | 1.18 | 1.47 | — | 237.6 |
@@ -295,8 +308,8 @@ Against the Mac Quadra 650 (System 7.1.0): environment ÷ machine, bigger is fas
 |---|---:|---:|---:|---:|---:|
 | Okapia, interpreter | ×33.2 | ×2.6 | ×29.5 | ×34.2 | ×44.9 |
 | Okapia, translator | ×251.2 | ×2.6 | ×299.1 | ×61.4 | ×422.0 |
-| Okapia on a Pi 4, interpreter | ×4.7 | ×2.0 | ×4.0 | ×4.2 | ×6.1 |
-| Okapia on a Pi 4, translator | ×28.1 | ×2.0 | ×34.5 | ×7.4 | ×41.3 |
+| Okapia on a Pi 4, interpreter | ×4.7 | ×1.8 | ×4.0 | ×4.2 | ×6.0 |
+| Okapia on a Pi 4, translator | ×28.1 | ×1.8 | ×34.4 | ×7.4 | ×41.2 |
 | Basilisk II upstream (interpreter) | ×27.5 | ×4.3 | ×23.9 | ×10.1 | ×43.7 |
 
 #### Mac OS 8.1, 68k engine
@@ -305,8 +318,8 @@ Against the Mac Quadra 650 (System 7.1.0): environment ÷ machine, bigger is fas
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Okapia, interpreter | 3 | 42.66 | 32.96 | 4.95 | 791.15 | 16.93 | 55.93 | 34.76 | 48.28 | 1 % | 13.8 |
 | Okapia, translator | 3 | 317.17 | 423.98 | 4.92 | 3032.66 | 23.45 | 560.86 | 62.12 | 454.76 | 1 % | 0.7 ‡ |
-| Okapia on a Pi 4, interpreter | 3 | 6.23 | 4.53 | 3.91 | 97.19 | 5.47 | 7.51 | 4.29 | 6.56 | 0 % | 99.3 |
-| Okapia on a Pi 4, translator | 3 | 36.99 | 49.92 | 3.93 | 376.38 | 14.72 | 64.96 | 7.48 | 44.11 | 1 % | 6.8 |
+| Okapia on a Pi 4, interpreter | 3 | 6.24 | 4.52 | 3.47 | 97.16 | 5.29 | 7.51 | 4.25 | 6.55 | 0 % | 98.1 |
+| Okapia on a Pi 4, translator | 3 | 36.92 | 50.16 | 3.52 | 358.75 | 13.54 | 64.98 | 7.50 | 44.64 | 0 % | 6.7 |
 | Basilisk II upstream (interpreter) | 3 | 35.66 | 32.67 | 7.24 | 473.67 | 20.76 | 44.27 | 9.68 | 47.29 | 1 % | 14.0 |
 | *Mac Quadra 650* (System 7.1.0) | — | 1.32 | 1.31 | 1.93 | 19.17 | 1.56 | 1.89 | 1.01 | 1.08 | — | 289.5 |
 | *Mac Quadra 840AV* (System 7.1.0) | — | 1.58 | 0.40 | 3.38 | 24.03 | 1.76 | 2.26 | 1.18 | 1.47 | — | 237.6 |
@@ -318,16 +331,18 @@ Against the Mac Quadra 650 (System 7.1.0): environment ÷ machine, bigger is fas
 |---|---:|---:|---:|---:|---:|
 | Okapia, interpreter | ×32.4 | ×2.6 | ×29.5 | ×34.3 | ×44.5 |
 | Okapia, translator | ×241.0 | ×2.6 | ×296.1 | ×61.4 | ×419.2 |
-| Okapia on a Pi 4, interpreter | ×4.7 | ×2.0 | ×4.0 | ×4.2 | ×6.0 |
-| Okapia on a Pi 4, translator | ×28.1 | ×2.0 | ×34.3 | ×7.4 | ×40.7 |
+| Okapia on a Pi 4, interpreter | ×4.7 | ×1.8 | ×4.0 | ×4.2 | ×6.0 |
+| Okapia on a Pi 4, translator | ×28.1 | ×1.8 | ×34.3 | ×7.4 | ×41.2 |
 | Basilisk II upstream (interpreter) | ×27.1 | ×3.8 | ×23.4 | ×9.6 | ×43.6 |
 
 #### Mac OS 8.6, PowerPC engine
 
 | Environment | runs | CPU | Graf | Disk | Math | PR | BenchAve | FPUAve | ColorAve | spread | shortest |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Okapia, interpreter | 3 | 21.39 | 14.49 | 4.55 | 6435.38 | 12.02 | 159.05 | 59.11 | 18.53 | 1 % | 6.2 |
-| Okapia, translator | 3 | 313.67 | 250.65 | 4.91 | 15528.26 | 23.15 | 1538.46 | 354.35 | 280.69 | 10 % | 0.6 ‡ |
+| Okapia, interpreter | 3 | 32.80 | 19.12 | 4.73 | 7251.21 | 14.25 | 210.40 | 82.69 | 23.05 | 8 % | 4.6 ‡ |
+| Okapia, translator | 3 | 312.75 | 252.43 | 4.92 | 15303.97 | 23.17 | 1485.82 | 431.37 | 287.24 | 5 % | 0.6 ‡ |
+| Okapia on a Pi 4, interpreter | 3 | 4.29 | 2.90 | 4.11 | 766.60 | 4.07 | 25.85 | 9.60 | 3.52 | 1 % | 42.5 |
+| Okapia on a Pi 4, translator | 3 | 43.81 | 33.99 | 3.65 | 2997.26 | 13.78 | 210.15 | 53.85 | 32.39 | 1 % | 5.1 |
 | SheepShaver upstream (interpreter) | 3 | 36.90 | 21.25 | 4.78 | 7690.50 | 14.89 | 230.95 | 89.50 | 24.91 | 2 % | 4.4 ‡ |
 | Blue, interpreter | 3 | 27.53 | 15.97 | 4.52 (2/3) | 2936.92 | 12.82 (2/3) | 116.84 | 37.58 | 21.14 | 2 % | 12.5 |
 | Blue, JIT | 3 | 304.84 | 206.47 | 4.59 (1/3) | 19237.89 | 21.57 (1/3) | 1080.03 | 337.58 | 281.88 | 11 % | 0.8 ‡ |
@@ -339,8 +354,10 @@ Against the iMac 8.5.1 3:2 (System 8.5.1): environment ÷ machine, bigger is fas
 
 | Environment | CPU | Disk | BenchAve | FPUAve | ColorAve |
 |---|---:|---:|---:|---:|---:|
-| Okapia, interpreter | ×1.4 | ×0.9 | ×2.1 | ×2.2 | ×2.0 |
-| Okapia, translator | ×20.5 | ×1.0 | ×20.1 | ×13.0 | ×30.6 |
+| Okapia, interpreter | ×2.1 | ×1.0 | ×2.8 | ×3.0 | ×2.5 |
+| Okapia, translator | ×20.4 | ×1.0 | ×19.5 | ×15.8 | ×31.4 |
+| Okapia on a Pi 4, interpreter | ×0.3 | ×0.8 | ×0.3 | ×0.4 | ×0.4 |
+| Okapia on a Pi 4, translator | ×2.9 | ×0.7 | ×2.8 | ×2.0 | ×3.5 |
 | SheepShaver upstream (interpreter) | ×2.4 | ×1.0 | ×3.0 | ×3.3 | ×2.7 |
 | Blue, interpreter | ×1.8 | ×0.9 | ×1.5 | ×1.4 | ×2.3 |
 | Blue, JIT | ×19.9 | ×0.9 | ×14.1 | ×12.4 | ×30.8 |
@@ -349,8 +366,10 @@ Against the iMac 8.5.1 3:2 (System 8.5.1): environment ÷ machine, bigger is fas
 
 | Environment | runs | CPU | Graf | Disk | Math | PR | BenchAve | FPUAve | ColorAve | spread | shortest |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Okapia, interpreter | 3 | 26.50 | 16.67 | 4.39 | 6849.27 | 12.72 | 192.92 | 72.61 | 20.77 | 1 % | 5.2 |
-| Okapia, translator | 3 | 356.16 | 243.59 | 4.91 | 15662.79 | 23.12 | 1514.94 | 380.04 | 274.10 | 3 % | 0.6 ‡ |
+| Okapia, interpreter | 3 | 31.99 | 17.46 | 4.59 | 7062.14 | 13.64 | 194.72 | 82.04 | 21.59 | 7 % | 4.8 ‡ |
+| Okapia, translator | 3 | 313.36 | 244.28 | 4.91 | 15080.06 | 23.14 | 1461.39 | 416.82 | 273.34 | 11 % | 0.6 ‡ |
+| Okapia on a Pi 4, interpreter | 3 | 3.77 | 2.55 | 3.35 | 713.14 | 3.53 | 23.12 | 8.57 | 3.11 | 5 % | 44.6 |
+| Okapia on a Pi 4, translator | 3 | 43.88 | 31.26 | 3.32 | 3330.57 | 12.69 | 189.33 | 46.78 | 31.30 | 2 % | 5.3 |
 | Blue, interpreter | 3 | 26.76 | 15.95 | 3.81 (2/3) | 2884.62 | 11.60 (2/3) | 115.05 | 36.82 | 20.96 | 43 % | 12.6 |
 | Blue, JIT | 3 | 299.15 | 177.72 | 4.40 (1/3) | 20010.67 | 20.64 (1/3) | 546.40 | 278.75 | 202.05 | 12 % | 0.9 ‡ |
 | *Mac Quadra 650* (System 7.1.0) | — | 1.32 | 1.31 | 1.93 | 19.17 | 1.56 | 1.89 | 1.01 | 1.08 | — | 289.5 |
@@ -361,18 +380,24 @@ Against the iMac 8.5.1 3:2 (System 8.5.1): environment ÷ machine, bigger is fas
 
 | Environment | CPU | Disk | BenchAve | FPUAve | ColorAve |
 |---|---:|---:|---:|---:|---:|
-| Okapia, interpreter | ×1.7 | ×0.9 | ×2.5 | ×2.7 | ×2.3 |
-| Okapia, translator | ×23.3 | ×1.0 | ×19.8 | ×13.9 | ×29.9 |
+| Okapia, interpreter | ×2.1 | ×0.9 | ×2.5 | ×3.0 | ×2.4 |
+| Okapia, translator | ×20.5 | ×1.0 | ×19.1 | ×15.3 | ×29.8 |
+| Okapia on a Pi 4, interpreter | ×0.2 | ×0.7 | ×0.3 | ×0.3 | ×0.3 |
+| Okapia on a Pi 4, translator | ×2.9 | ×0.7 | ×2.5 | ×1.7 | ×3.4 |
 | Blue, interpreter | ×1.7 | ×0.8 | ×1.5 | ×1.3 | ×2.3 |
 | Blue, JIT | ×19.6 | ×0.9 | ×7.2 | ×10.2 | ×22.1 |
-
 
 What the tables say, and what they cannot:
 
 - **The Pi 4 is a fast Quadra, not a fast iMac**: interpreted, ×4.7 a Quadra 650 in `CPU` and ×4 in `BenchAve`; with
   the 68k translator ×28 and ×34. Its translated tests last 6.7 ms at the shortest, above the clock's floor: these are
-  measurements, the M4's are not. Its `Disk` (3.8 to 3.9) is ×2 a Quadra 650 through the card and the same barrier
-  policy; its FPU average (×4.3 interpreted, ×7.5 translated) gains least, the softfloat 68881 in both.
+  measurements, the M4's are not. Its `Disk` (3.45 to 3.52) is ×1.8 a Quadra 650 through the card and the same
+  barrier policy; its FPU average (×4.2 interpreted, ×7.4 translated) gains least, the softfloat 68881 in both.
+- **On PowerPC the Pi 4 is a third of an iMac G3 interpreted and three iMacs translated**: on 8.6, `CPU` ×0.3 and
+  ×2.9 the iMac 8.5.1, `BenchAve` ×0.3 and ×2.8 (25.9 and 210: the translated Pi equals the interpreted M4, 210.4).
+  The translator multiplies `CPU` by 10.2 on 8.6 and 11.6 on 9.2.2, the FPU average by 5.6 and 5.5. Its shortest
+  test lasts 5.1 to 5.3 ms, just above the clock's floor. 9.2.2 interpreted is 12 % under 8.6 (`CPU` 3.77 against
+  4.29), where the M4 shows 2 %.
 
 - **The translators are beyond what Speedometer can time.** Under Okapia's and Blue's translators most tests last
   0.6 to 3 ms. "×250 a Quadra 650" and "×20 an iMac" are floors; their order between Okapia and Blue is not a
@@ -404,15 +429,16 @@ What the tables say, and what they cannot:
   On 9.2.2, whose interpreted time goes more to the NanoKernel 2 route's own work, `CPU` 21.7 to 22.1 became
   23.5 to 25.4 and `BenchAve` 149 to 151 became 164 to 177 (3 runs before, 2 after; this card's runs spread more).
   Of nine runs with `0075` on 8.6, the first, under `sample`, stopped between the end of the tests and the report
-  and is not counted; the eight after it, and five on 9.2.2, finished. Not seen again; the runner now profiles a
-  run that stalls before stopping it.
+  and is not counted; the eight after it, and five on 9.2.2, finished. Later stops on 9.2.2 were Software Update's
+  weekly check, not `0075` ([pitfalls](#pitfalls)).
   OkapiaBench agrees ([processor tests](#okapiabench-on-the-powerpc-accessor-before-and-after-0075-the-m3-2026-12-13)).
-  The tables above are the build before `0075`; their interpreted PowerPC rows are owed again. Blue's interpreter:
-  `CPU` 27.5, `BenchAve` 117.
+  In the tables, with `0075` on the M4: `CPU` 32.8 against SheepShaver's 36.9 on 8.6 (it was 21.4), `BenchAve`
+  210 against 231, FPU 83 against 90; 32.0 and 195 on 9.2.2. Blue's interpreter: `CPU` 27.5, `BenchAve` 117.
 - **SheepShaver upstream does not start 9.2.2** with the Old World ROM of the cards (nothing in 15 minutes), and dies
   at every boot of 8.6 with 256 MB of RAM (128 MB used).
-- **Run-to-run**: 1 to 3 % on `BenchAve` for the interpreters, 10 to 12 % for the translators (floors moving by a
-  millisecond), 43 % once for Blue's interpreter on 9.2.2 (one round apart).
+- **Run-to-run**: 1 to 3 % on `BenchAve` for the interpreters (7 and 8 % for Okapia's PowerPC one on the M4), 5 to
+  11 % for the translators (floors moving by a millisecond), 0 to 5 % on the Pi, 43 % once for Blue's interpreter on
+  9.2.2 (one round apart).
 
 ### Summary
 
@@ -944,8 +970,11 @@ a run on the slowed engine sat beside one that was not.
 - [x] Speedometer 4 unattended (`tools/speedorun`) on four Systems, Okapia against Basilisk II, SheepShaver and Blue
   and the period machines, on the M4 (2026-12-13)
 - [x] The same on a Pi 4 for the 68k engine (2026-12-13)
-- [ ] The PowerPC engine on a Pi 4: `a485eab`'s kernel reads ROMs over 1 MB as 0 bytes on the rig's card; find the
-  commit since 2026-12-11 (the rig kernel reads them), then rerun `pi-bench.sh run 3 s86 s922`
+- [x] The PowerPC engine on a Pi 4, after a kernel linked against stale libraries read ROMs over 1 MB as 0 bytes
+  (2026-12-14)
+- [ ] The Pi 4's `Disk` lower with fast seek in effect (3.45 against 3.78 on 7.5.5)
+- [x] What 9.2.2 runs between Speedometer's tests: the driver's own wait for 30 quiet seconds; `speedorun hook`
+  ends each step on Speedometer's dialogs instead (2026-12-14)
 - [x] Okapia's PowerPC interpreter behind SheepShaver upstream's on 8.6 (`CPU` 21.4 against 36.9): the accessor out
       of line since `0049`, `0075` (2026-12-13), checked with Speedometer and OkapiaBench
 - [ ] An interpreted `cpu_` run and an upstream SheepShaver row after every change to `vm.hpp` or the PowerPC core
@@ -970,6 +999,24 @@ a run on the slowed engine sat beside one that was not.
   `Disk` reads 4.9 under Okapia's interpreter and translator alike, so it does not follow the processor, and the
   Performance Rating, which weighs it in, barely moves: 17 interpreted, 23 translated, for ×7.6 in `CPU` (7.5.5, M4). Compare
   interpreters with interpreters, and keep OkapiaBench for anything finer.
+- **A card's System runs its own scheduled tasks.** From Mac OS 8.5, Find by Content indexes at set times
+  (`FBC Indexing Scheduler`) and, on 9.x, Software Update checks weekly (`Software Update Scheduler`; the 9.2.2
+  card's preferences hold a Sunday 23:17 date, and runs started at Sunday 23:00 never met the check, at 23:30 always). One that starts with the run takes the processor whenever Speedometer yields: at the
+  dialog after the tests the driver never saw its 30 idle seconds and waited there for good (9.2.2 at Sunday 23:30
+  guest time, on the M4 as on the Pi, with and without `0075`), and on the Pi's interpreter an 8.6 run spent 33
+  minutes between and after the tests while FBC indexed. The ratings were not touched: the timed loops do not yield.
+  `speedorun hook` takes the guess away (the same 9.2.2 card at Sunday 23:30 finishes with it); the cards have both schedulers in `Extensions (Disabled)` (Extensions Manager leaves them there), `bench.sh` starts
+  Okapia's clock at `DATETIME`, a Wednesday noon, and the Pi's clock, which starts from the kernel's build time or
+  the card's latest date, needs the first. The tests phase the driver logged without the hook (74 to 216 s for
+  9.2.2 interpreted on the M4, 575 s on the Pi, once 49 minutes for 8.6 on the Pi) was mostly its own wait for 30
+  quiet seconds, which any background activity postpones: with the hook the same phase lasts 45 and 46 s (9.2.2
+  interpreted, M4, two runs).
+- **A trap patched by an application acts only in that application.** The Process Manager swaps the patches an
+  application installs with the rest of its context: `speedorun` patching the Dialog Manager itself saw none of
+  Speedometer's dialogs, not one event in a whole run. A patch every application goes through is installed before
+  the Process Manager starts, by an INIT; the INIT publishes its block with `NewGestalt`. And `ModalDialog` under
+  Standard File is called hundreds of times a second (a filter that returns at every null event): the hook writes it
+  once per window, or the ring of 32 overflows between two of the driver's `WaitNextEvent`.
 - **`_PPostEvent` (A12F) takes the event code in A0 and the message in D0**, the other way round from what its
   Pascal parameters suggest. With them swapped the call succeeds and queues an event of type `0x351B` that no
   application reads: speedorun's keys were ignored for hours while the queue looked healthy.

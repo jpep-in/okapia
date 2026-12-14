@@ -25,12 +25,19 @@
 # The upstream emulators run with SDL's dummy video driver, nothing on screen: bin/nometal.dylib
 # (tools/speedorun/nometal.c, built by scripts/build-speedorun.sh) makes them skip Metal,
 # which that driver refuses.
+# Okapia's guest clock starts at DATETIME (default a Wednesday noon), never at
+# the host's: Mac OS 8.5 and later run scheduled tasks (Find by Content's
+# indexing, Software Update's check) at set times, and one that starts during
+# the tests takes the processor from them; the cards have those schedulers in
+# Extensions (Disabled) as well. The upstream emulators and Blue take the host's
+# clock.
 set -u
 card="$1"; rounds="$2"; shift 2; envs=("$@")
 B="${BENCH:-$HOME/okapia-bench/speedo}"; BIN="${BIN:-$B/bin}"
 ref="$B/cards/$card"
 stamp=$(date +%Y%m%d-%H%M%S); out="${RESULTS:-$B/results}/$stamp-$card"; mkdir -p "$out" "$B/runs"
 CPUMAX=${CPUMAX:-50}; WAITMAX=${WAITMAX:-1800}; MAXRUN=${MAXRUN:-3600}
+DATETIME=${DATETIME:-2026-12-16 12:00:00}
 export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib SDL_AUDIODRIVER=dummy
 ppc=0; grep -q '^romppc ' "$ref/Okapia_Prefs" && ppc=1
 ( while :; do caffeinate -u -i -t 60; done ) & keeper=$!
@@ -51,7 +58,7 @@ start() {
 		local v=false; [ "$e" = okapia-jit1 ] && v=true
 		local k=jit; [ $ppc = 1 ] && k=jitppc
 		sed -i '' "/^$k /d" "$run/Okapia_Prefs"; echo "$k $v" >> "$run/Okapia_Prefs"
-		"$BIN/okapia" --headless --quiet --seconds "$MAXRUN" "$run" > "$run.out" 2>&1 & pid=$! ;;
+		"$BIN/okapia" --headless --quiet --seconds "$MAXRUN" --datetime "$DATETIME" "$run" > "$run.out" 2>&1 & pid=$! ;;
 	blue|blue-interp)
 		local o=(); [ "$e" = blue-interp ] && o=(--interp)
 		(cd "$run" && exec "$BIN/blue" boot --headless --realtime --no-fast-start --ram 256 --disk hd.dsk \
@@ -72,7 +79,7 @@ start() {
 	esac
 }
 
-log "card $card (PowerPC $ppc), rounds $rounds, environments ${envs[*]}, CPUMAX $CPUMAX %, MAXRUN $MAXRUN s"
+log "card $card (PowerPC $ppc), rounds $rounds, environments ${envs[*]}, CPUMAX $CPUMAX %, MAXRUN $MAXRUN s, Okapia's clock $DATETIME"
 for ((r = 1; r <= rounds; r++)); do
 	order=("${envs[@]}"); (( r % 2 == 0 )) && order=($(printf '%s\n' "${envs[@]}" | tail -r))
 	for e in "${order[@]}"; do
