@@ -131,8 +131,8 @@ constructor runs before the serial port and fails silently.
 6. **Firmware window**: two seconds of plain grey; Option, the `bootmenu` preference, or nothing bootable
    opens the boot menu ([Boot menu](../topics/boot-menu.md)).
 7. **Engine**: the startup volume's System decides 68k or PowerPC; the other engine is entered by a call.
-8. **Macintosh**: `InitAll()`, input, tick, then the interpreter (or, with `jit true` in a translator build, the
-   68k translator) until the Mac stops.
+8. **Macintosh**: `InitAll()`, input, tick, then the selected engine runs until the Mac stops.
+   Translator builds can use `jit true` for 32-bit 68K or `jitppc true` for PowerPC. The 24-bit path always interprets.
 9. **Restart, switch or shut down** — see [Startup and shutdown](../topics/startup-and-shutdown.md).
 
 ## Memory
@@ -144,7 +144,9 @@ constructor runs before the serial port and fails silently.
   even though the memory is there. Only the card mount and the preferences (which give `ramsize`) come
   before it.
 - **`HEAP_ANY`**: on a 4 GB Pi 4 the block lands above 1 GB (logged `Mac memory: 256 MB RAM at 0x40000040`).
-- **68k layout** (`DIRECT_ADDRESSING`): Mac RAM at Mac address 0, ROM at `0x10000000`, host = Mac address +
+- **Early 68K**: the SE and Mac II use the same interpreter with a 24-bit mask. They see at most 4 and 8 MB
+  respectively. The host still reserves the configured block. See [68K engine](../topics/engine-68k.md#rom).
+- **32-bit 68k layout** (`DIRECT_ADDRESSING`): Mac RAM at Mac address 0, ROM at `0x10000000`, host = Mac address +
   `MEMBaseDiff`. The Mac's frame buffer is allocated separately on the heap (16 MB).
 - **PowerPC layout**: RAM at guest `0x10000000`, ROM right after it, then the interrupt stack, SheepMem and a
   16 MB frame buffer — see [PowerPC engine](../topics/engine-powerpc.md#memory-layout).

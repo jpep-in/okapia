@@ -26,7 +26,8 @@ A workspace is an ordinary folder that holds the Macintosh’s ROMs, disks and s
 
 Choose the ROM for your System. For System 1 to 4.0 use an **SE** ROM, for System 4.1 to 6.x a **Mac II** ROM,
 and for System 7 to Mac OS 8.1 on 68K a **Quadra/Centris 610, 650 or 800** ROM. PowerPC uses a compatible
-**Old World** ROM or the startup disk’s own **New World Mac OS ROM**. The [compatibility table](help.md#which-systems)
+**Old World** ROM or the startup disk’s own **New World Mac OS ROM**. Mac OS 9.1 and 9.2.2 require
+the latter in the System Folder. The [compatibility table](help.md#which-systems)
 has the full ranges and tested combinations.
 
 Use **Macintosh ROM** to add and identify a separate ROM file. If your New World disk already carries its

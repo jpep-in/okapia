@@ -19,8 +19,8 @@
   returns and a reset of a dozen statics replace it.
 - **Memory is not the obstacle**: the route's addresses are routed in software by `vm.hpp`; Circle's MMU never sees
   them.
-- **Speed is the open question**, on hardware: QEMU says nothing about it. The PowerPC translator starts 8.6, 9.0,
-  9.1 and 9.2.2 on the Pi kernel under QEMU ([below](#the-translator-on-the-pi-kernel)); on a board, not yet tried.
+- **Physical Pi 4**: Mac OS 9.2.2 completed [both benchmark configurations](#physical-pi-4).
+  The earlier [Pi kernel tests](#the-translator-on-the-pi-kernel) also cover 9.0 and 9.1 under QEMU.
 
 ## The start, as it runs now
 
@@ -218,11 +218,21 @@ self-test (`JIT_PPC_SELFTEST`) is what proves it, on a board.
 - **A Restart from 9.x** is a board reset: the next start finds the products cached and does not stage.
 - **The Startup Disk control panel choosing another volume**: the next start has another key, stages once, caches.
 
+## Physical Pi 4
+
+On 2026-12-14 a 4 GB Pi 4 at 1.5 GHz ran Mac OS 9.2.2 through three Speedometer rounds in each mode.
+The median CPU rating rose from 3.77 interpreted to 43.88 translated, **11.6×**. Relative to the
+iMac G3 record the translated score was **2.9×**. These figures compare different baselines.
+See [Speedometer results](../../contributing/benchmarks.md#results).
+
+On the same System, the [storage tests](../../topics/storage.md#fast-seek-a-map-of-the-clusters-not-a-cache)
+measured boot to `Macintosh idle` at 36.83 s before the file map reuse and whole-file read changes,
+29.49 s after. This is a separate four-boot comparison of two kernels.
+
 ## Open questions
 
-- Speed on a Pi 4 and a Pi 5, interpreted: time to the Finder, `perfreport`.
-- The PowerPC translator on a board: the self-test (cache maintenance), then time to the Finder against the
-  interpreter.
+- Test 9.0 and 9.1 on a physical Pi 4 and the full route on Pi 5.
+- Compare time to the Finder with and without translation and record the board cache self-test separately.
 - Sound on hardware (the user listens).
 - Five Restarts on hardware, Shut Down, keyboard and mouse, the shared folder.
 - The translator arena after a hand-over from the 68k engine.

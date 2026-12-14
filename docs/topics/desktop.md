@@ -401,7 +401,9 @@ the host and the menu stay undefined and meet the shared objects at the final li
       with `Sys_write` and `Sys_close` renamed, a barrier (`F_BARRIERFSYNC`) after every write to a writable image
       and `F_FULLFSYNC` at its close; a write the host does not confirm is a failed write for the guest. A volume
       repaired at startup is synced before the Mac writes on it
-- [ ] The cost of that policy measured (Speedometer's Disk, a Finder copy), and a power-cut test on a FAT card
+- [x] [Speedometer Disk](../contributing/benchmarks.md#results) measured with the policy in place on M4
+      (2026-12-13). Comparison with upstream does not isolate the cost of the barrier.
+- [ ] Measure the cost in a controlled Finder copy and test a power cut on a FAT card
 - [ ] The zone override; Linux build
 - [ ] ThreadSanitizer over the tick, input and picture threads
 

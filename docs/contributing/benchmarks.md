@@ -1,16 +1,18 @@
 # Benchmarks
 
-> How Okapia's speed is measured, and the results so far. Speedometer 4.0.2 inside the guest; screenshots in
-> [`benchmark/`](../../benchmark/). Higher is better. See also the
-> [bottleneck study](../notes/research/bottlenecks.md).
+> [December Speedometer results](#results) · [Interactive comparison](https://jpep-in.github.io/okapia/advanced/benchmarks/) ·
+> [OkapiaBench protocol](#okapiabench) · [Earlier screenshots](../../benchmark/)
+>
+> Speedometer ratings increase with speed. For elapsed times, smaller is faster. Compare each JIT run with
+> the same host and System in interpreter mode, or use the designated period machine for a historical ratio.
 
 ## Using it
 
 **Method.** Run Speedometer 4.0.2 in the guest and record the **This Machine** column (the `0:30`, `0:60` scale
 setting only sizes the charts). With each run, record: the git revision, the effective ARM frequency, the
 temperature and throttling state (the log's clock watch), the guest System, the video mode and the preferences.
-Repeat a configuration at least five times and keep median, minimum and maximum: one run per configuration gives
-neither spread nor thermal stability. Disk tests keep synchronous writes and run on a controlled copy of the image.
+For a full stability study, target at least five runs and keep the median, minimum and maximum.
+The December comparison reports three rounds per configuration and flags short or missing tests. Disk tests keep synchronous writes and run on a controlled copy of the image.
 
 **QEMU is a functional bench, not a predictor.** It detects regressions at constant configuration; the Pi 4 now beats
 the QEMU capture on CPU (6.84 against 5.14), so the QEMU/Pi ratio says nothing about the quality of the port.
@@ -255,6 +257,11 @@ with Retro68's hfsutils (`build-speedorun.sh <image>`), HFS+ ones by attaching t
 
 ## Results
 
+The December tables use different baselines for the raw ratings, the period comparisons and the JIT gains.
+For example, System 7.5.5 on Pi 4 scores 36.95 with JIT, **5.9×** the Pi interpreter and **28.1×** the Quadra
+650 on the CPU test. On M4, runs containing tests under 5 ms give lower bounds. The [summary](#summary)
+below the December results preserves the earlier development measurements.
+
 ### Speedometer 4 against period machines, MacBook Pro M4 and Pi 4 (2026-12-13 and 14)
 
 Speedometer 4.02 run by [speedorun](#speedometer-unattended) on the MacBook Pro M4 (macOS 27.2.1), three rounds per
@@ -389,7 +396,7 @@ Against the iMac 8.5.1 3:2 (System 8.5.1): environment ÷ machine, bigger is fas
 
 What the tables say, and what they cannot:
 
-- **The Pi 4 is a fast Quadra, not a fast iMac**: interpreted, ×4.7 a Quadra 650 in `CPU` and ×4 in `BenchAve`; with
+- **Pi 4 against a Quadra 650**: interpreted, ×4.7 a Quadra 650 in `CPU` and ×4 in `BenchAve`; with
   the 68k translator ×28 and ×34. Its translated tests last 6.7 ms at the shortest, above the clock's floor: these are
   measurements, the M4's are not. Its `Disk` (3.45 to 3.52) is ×1.8 a Quadra 650 through the card and the same
   barrier policy; its FPU average (×4.2 interpreted, ×7.4 translated) gains least, the softfloat 68881 in both.
@@ -401,7 +408,8 @@ What the tables say, and what they cannot:
 
 - **The translators are beyond what Speedometer can time.** Under Okapia's and Blue's translators most tests last
   0.6 to 3 ms. "×250 a Quadra 650" and "×20 an iMac" are floors; their order between Okapia and Blue is not a
-  result. Interpreters stay above the floor (5 to 14 ms) except SheepShaver's shortest test.
+  result. The M4’s 68k interpreter stays above the floor. The shortest tests for the
+  PowerPC interpreters in Okapia and SheepShaver also fall below 5 ms on the M4.
 - **68k, interpreters**: Okapia's interpreter is ahead of Basilisk II upstream on every processor figure (`CPU` 43.7
   against 36.2 on 7.5.5, `BenchAve` 55.9 against 45.2), and its FPU average is 3.4 times upstream's (34.7 against
   10.2): the 68881 in softfloat against upstream's MPFR. `Graf` and the colour tests are even.
@@ -409,7 +417,7 @@ What the tables say, and what they cannot:
   8.3 and 7.2 for Basilisk II upstream, because Okapia's desktop host puts a barrier (`F_BARRIERFSYNC`) after every
   write to an image ([Desktop](../topics/desktop.md)) and upstream does not. The Performance Rating weighs `Disk` in
   and moves little: 17 to 23 whatever the processor does.
-- **PowerPC, interpreters**: Okapia's interpreter is behind SheepShaver upstream's on 8.6 (`CPU` 21.4 against 36.9,
+- **PowerPC, interpreters before `0075`**: Okapia’s interpreter trailed SheepShaver upstream on 8.6 (`CPU` 21.4 against 36.9,
   `BenchAve` 159 against 231, FPU 59 against 90), from the same kpx_cpu source: **the memory accessor, since
   fixed**. The build flags are the same (`-O3 -g`, no LTO, the same defines but the port's), and so are the hot
   handlers; but Okapia's `vm_do_get_real_address`, grown with the port's banks and routes, was no longer inlined.
@@ -441,6 +449,9 @@ What the tables say, and what they cannot:
   9.2.2 (one round apart).
 
 ### Summary
+
+**Historical runs.** These screenshots cover earlier builds and test configurations. Use the
+[December results](#results) for the matched M4 and Pi 4 comparison.
 
 | Environment | Engine | CPU | Graf | Disk | Math | PR | Bench. Ave. | FPU Ave. | Color Ave. | Reference shown |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|

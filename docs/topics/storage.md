@@ -16,8 +16,8 @@ installer is implemented, while the online guest-software catalogue under [Provi
 a proposal. See [Desktop](desktop.md#using-it) for atomic copies, workspace locking and card update rules.
 
 The sector-write and abrupt-power-loss measurements below describe the **Circle/FatFs host**. Desktop uses the
-host OS's POSIX file layer, which has its own caching; its measured flush policy remains open
-([Desktop status](desktop.md#status)). Repair after a killed process does not prove survival of a host power cut.
+host OS’s POSIX file layer. On macOS, Okapia issues a write barrier after each image write and a full sync
+at close ([Desktop status](desktop.md#status)). Repair after a killed process does not prove survival of a host power cut.
 
 - **Disk images** are plain files at the card's root, listed by `disk` lines ([Preferences](../preferences.md));
   **the order is the setting** and the [boot menu](boot-menu.md) writes it. A `*` prefix mounts read-only, and the

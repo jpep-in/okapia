@@ -167,8 +167,8 @@ see [Website](website.md#downloads).
 
 The [website](website.md) reads the same release manifest at build time. Only declared, uploaded archives become
 download links. Before the first public release, Downloads says that no package is available and points to the
-guides and source. The GitHub Pages workflow is prepared, not yet published; it is separate from R7, the planned
-emulator test/build CI. A release created using a workflow token may need an explicit Website workflow dispatch.
+guides and source. The [live site](https://jpep-in.github.io/okapia/) deploys through GitHub Actions.
+R7 covers the separate emulator test and build workflow. A release created using a workflow token may need an explicit Website workflow dispatch.
 
 ## Order of work
 

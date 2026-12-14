@@ -106,7 +106,7 @@ hosts ([PowerPC engine](../topics/engine-powerpc.md#status), [plan](../notes/res
 
 - **Why not by default**: the translator has paid on the Pi (below), but what makes it safe to leave on is not all
   proved yet: System 7.1, restarts in a row, the durability test on hardware. The interpreter already outruns a
-  Quadra (5.22× a Quadra 650 on CPU, [Benchmarks](../contributing/benchmarks.md)). The original reason, that Circle
+  Quadra (4.7× a Quadra 650 on the System 7.5.5 CPU test, [December results](../contributing/benchmarks.md#results)). The original reason, that Circle
   sets `PXN=1` past `_etext`, does not hold: Okapia clears it for one arena (`execmem_circle.cpp`, proved under QEMU
   and on a Pi 4).
 - **What exists** (2026-11-14): `OKAPIA_JIT=1` builds the 68k core of `rcarmo/macemu-jit` (`external/macemu-jit`,
@@ -121,24 +121,26 @@ hosts ([PowerPC engine](../topics/engine-powerpc.md#status), [plan](../notes/res
   from inside the block, and no FPU instruction reaches the interpreter after the boot. See
   [68k engine](../topics/engine-68k.md#the-translator-okapia_jit_arm641-experimental).
 - **Would become the default**: a Speedometer gain on the Pi 4 at least 2× the interpreter's CPU score (**met**,
-  5.4×), the [durability tests](../contributing/testing-and-debugging.md) green with it on, and a clean Shut Down
+  5.9× on System 7.5.5 in December), the [durability tests](../contributing/testing-and-debugging.md) green with it on, and a clean Shut Down
   and restart (open: System 7.1, five restarts, `run-test.sh` on the Pi's card).
 
 ### ROM: the 1993 Quadra/Centris ROM for the 68k engine
 
 - **Decision**: `F1ACAD13`, the 1 MB 32-bit-clean ROM of the Quadra and Centris 610, 650 and 800 — the one
   the Basilisk II community recommends.
-- **Evidence**: Basilisk accepts a ROM only if the big-endian word at offset 8 is `0x067C`
-  (`rom_patches.cpp:838`). The file also carries model name strings for other Quadras (such as
-  "Quadra950"); that is a universal ROM's table, not its identity.
-- **The ROM supplies code, not identity**: see `modelid` in [68k engine](../topics/engine-68k.md).
+- **Scope**: this is the reference ROM for System 7 through Mac OS 8.1. The 32-bit path checks for
+  `0x067C` at offset 8. The 24-bit path also accepts SE and Mac II ROMs. Okapia chooses by startup volume
+  and runs both in the existing interpreter ([68K ROM checks](../topics/engine-68k.md#rom)).
+- The ROM supplies code. The chosen System determines the [model ID](../topics/engine-68k.md#model-id).
 
 ### PowerPC ROMs: Old World TNT or New World
 
-- **Decision**: a 4 MB Old World ROM (such as `powermac9600v1.rom`, TNT) for Mac OS 7.5.2 → 9.0.4, or a
-  New World `<CHRP-BOOT>` file for 8.1 → 9.0.4. Checked by `scripts/check-rom.py`. Only New World files 1.1 to 1.6
-  (NanoKernel 1) start; later ones carry a NanoKernel 2 that the engine refuses
-  ([Mac OS 9.1 to 9.2.2](../notes/research/macos9-nanokernel2.md)).
+- **Legacy path**: a 4 MB Old World ROM such as the Power Macintosh 9600 v1 supports System 7.5.2
+  through Mac OS 9.0.4. New World ROMs with NanoKernel 1 also use SheepShaver’s legacy path.
+- **NanoKernel 2**: Okapia loads the startup volume’s matching ROM file and runs Apple’s Trampoline
+  in the engine process on both hosts. Mac OS 9.0, 9.1 and 9.2.2 reached the Finder on desktop.
+  Mac OS 9.2.2 also completed benchmarks on a physical Pi 4. See [ROM selection](../topics/engine-powerpc.md#using-it)
+  and [board tests](../notes/research/nk2-on-pi.md#physical-pi-4).
 
 ## Display
 

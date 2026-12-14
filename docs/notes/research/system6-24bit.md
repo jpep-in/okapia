@@ -1,9 +1,8 @@
 # System 6 in 24-bit addressing
 
-> Technical study, first written 2026-09-11, rewritten 2026-11-29 after a probe on the desktop. **Phases B and D
-> are implemented** ([Plan](#plan)): a System 6 volume starts in 24-bit mode with no setting. The compacts are
-> not. Goal: start System 6 with no new setting (choosing the volume is enough), and, as a
-> bonus that costs little, the compact Macintoshes' systems (System 2.0 to 7.5.5 on an SE ROM).
+> Historical study, 2026-09-11 to 2026-11-29. Phases B and D brought automatic 24-bit startup to System 6.
+> On 2026-11-30 the [SE and Mac II work](macii-rom.md#where-it-stands) brought System 1 through 6.x to
+> the same engine. The separate compact engine considered below was unnecessary.
 
 ## Where it stands
 

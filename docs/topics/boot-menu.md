@@ -34,7 +34,7 @@ without looking away from it (`okapia_chooser.cpp`, columns `ColMounted` … `Co
 |---|---|
 | Mount | tick box before the icon: whether the volume is mounted at all |
 | icon and name | the era icon (System 6, 7, Mac OS 8, 9; System 5 has System 6's, whose Finder marked the System Folder the same way, and 1.x to 4.x a plain folder, as their Finder drew it, derived from System 6's by `scripts/gen-icons.py`) and the volume's name, nothing else |
-| System | the version and the processor it is built for, "8.5, PowerPC", "7.6, universal", and "24-bit" for a System before 7.0 (the Mac it starts sees 8 MB at most: "6.0.8, 68K, 24-bit"); "—" without a System. Words only: the keyboard passes over it, a click there selects the row |
+| System | the version and the processor it is built for, "8.5, PowerPC", "7.6, universal", and "24-bit" for a System before 7.0 (up to 4 MB on the SE or 8 MB on the Mac II: "6.0.8, 68K, 24-bit"); "—" without a System. Words only: the keyboard passes over it, a click there selects the row |
 | Mount as | a pop-up in each row: Hard disk, Read-only (the `*` prefix), or CD-ROM (a `cdrom` line; a disc can be the startup volume, through the boot driver). A volume no line names yet is offered as a CD-ROM when its file is a CD image (`.iso`, `.toast`, `.cdr`, `IsCdImage()` in `okapia_menu.cpp`), as a hard disk otherwise; a `disk` line keeps the choice of a hard disk |
 | Startup | the one volume the Mac starts from; its `disk` line goes first (the order **is** the setting) |
 | line under the list | about the selected volume: its file, free space (a CD's size) and state, ready or in use |

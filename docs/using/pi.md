@@ -45,8 +45,9 @@ Formatting erases a card, so save anything you need before formatting it. The [m
 ### Bring your ROM and disks
 
 Add a bootable disk image and its matching ROM. Use **SE** for System 1 to 4.0, **Mac II** for System 4.1 to 6.x,
-or **Quadra/Centris** for System 7 to Mac OS 8.1 on 68K. For PowerPC, add a compatible **Old World** ROM if the
-startup disk has no matching **New World Mac OS ROM** in its System Folder.
+or **Quadra/Centris** for System 7 to Mac OS 8.1 on 68K. For PowerPC, keep the matching **Mac OS ROM**
+in the startup disk’s System Folder. A compatible **Old World** ROM can start systems from 7.5.2 through
+9.0.4. Mac OS 9.1 and 9.2.2 require the disk’s own ROM file.
 
 Okapia copies the files onto the card and checks the setup. See the [compatibility table](help.md#which-systems)
 for tested combinations and the current Pi hardware validation.
@@ -95,7 +96,7 @@ bootmenu true
 ```
 
 You can keep other filenames by changing these paths. For a PowerPC setup, point `disk` at the startup image.
-If that image has no compatible **Mac OS ROM** in its System Folder, add `romppc /your-rom-file`. See the
+For an Old World setup, add `romppc /your-rom-file`. See the
 [preferences reference](../preferences.md) for additional disks and settings. Keep each file below FAT32’s 4 GB limit.
 
 Eject the card safely when the copies have finished. Continue with **Connect and start** below; both preparation

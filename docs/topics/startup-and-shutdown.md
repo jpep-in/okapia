@@ -74,7 +74,11 @@ the rest. With no soft power, their Shut Down ends in `_PowerOff`, in `_SysError
 off"), or, System 3.x's Finder, in a warm start with every volume unmounted: `ShutDownTrap()` and the warm start
 quit there, after the unmount, and a quit is not counted as a restart.
 
-**PowerPC.** SheepShaver has no restart path upstream: a Restart resets the nanokernel *inside* the emulator
+**PowerPC with NanoKernel 2.** On the Pi, a Restart resets the board. The next boot can reuse the cached
+Trampoline products for the same volume. Desktop restarts start a new process.
+See [NanoKernel 2 restart tests](../notes/research/nk2-on-pi.md#going-round-more-than-once).
+
+**Legacy PowerPC.** SheepShaver has no restart path upstream: a Restart resets the nanokernel *inside* the emulator
 and reloads the same System. `OP_RESET` calls `ether_reset()` (`emul_op.cpp:286`), which is ours. An ordinary
 boot produces exactly one reset, so the first is the cold start and every later one is the guest going round.
 On a later one, `ether_reset()`:
@@ -85,7 +89,7 @@ On a later one, `ether_reset()`:
 3. otherwise leaves through `QuitEmulator()`: a different startup resets the board (`OkapiaReboot` path),
    Shut Down halts it.
 
-This replaced a board reset on every PowerPC restart (seven seconds of the Pi's own firmware) on
+This replaced a board reset on every legacy PowerPC restart (seven seconds of the Pi's own firmware) on
 2026-09-14. The in-place restart was verified under QEMU on Mac OS 7.6, then a shut down with the volume
 flag clean (`0100`).
 
