@@ -313,7 +313,7 @@ check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 	$(CXX) -o $@ $^
 
 check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
-       check_install check_blit check_fastseek fastseek.img check_okb_picks \
+       check_install check_blit check_fastseek check_fastseek_off fastseek.img check_okb_picks \
        check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
 	./check_geometry
 	./check_screen
@@ -333,6 +333,8 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_fpu
 	./check_fpu_core
 	./check_fastseek fastseek.img
+	./check_fastseek_off fastseek.img
+	./check_lib_stamp.sh
 	./check_okb_picks
 	@$(MAKE) --no-print-directory check-ppc
 
@@ -401,6 +403,24 @@ check_fastseek.o: check_fastseek.cpp
 check_fastseek: check_fastseek.o fs_fastseek_circle.o fs_ff.o fs_ffunicode.o
 	$(CXX) -o $@ $^
 
+# The same pool over the FatFs of a library built before circle-stdlib/0003:
+# ff.c copied with FF_USE_FASTSEEK 0 in its ffconf.h (it includes "ffconf.h"
+# from its own folder), fastseek_circle.cpp as the board compiles it.
+fastseek-off/fatfs/ff.c: $(FATFS_DIR)/ff.c $(FATFS_DIR)/ff.h $(FATFS_DIR)/ffconf.h $(FATFS_DIR)/diskio.h
+	mkdir -p fastseek-off/fatfs
+	cp $(FATFS_DIR)/ff.c $(FATFS_DIR)/ff.h $(FATFS_DIR)/diskio.h fastseek-off/fatfs/
+	sed 's/^#define FF_USE_FASTSEEK.*/#define FF_USE_FASTSEEK	0/' $(FATFS_DIR)/ffconf.h > fastseek-off/fatfs/ffconf.h
+	grep -q 'FF_USE_FASTSEEK.0' fastseek-off/fatfs/ffconf.h
+
+fs_ff_off.o: fastseek-off/fatfs/ff.c
+	$(CC) -O2 -w -Ifastseek-off/fatfs -MMD -MP -c -o $@ $<
+
+check_fastseek_off.o: check_fastseek_off.cpp fastseek-off/fatfs/ff.c
+	$(CXX) $(PLATFORM_CXXFLAGS) -Ifastseek-off -I$(CHOST) -MMD -MP -c -o $@ $<
+
+check_fastseek_off: check_fastseek_off.o fs_fastseek_circle.o fs_ff_off.o fs_ffunicode.o
+	$(CXX) -o $@ $^
+
 fastseek.img:
 	@command -v mformat >/dev/null || { echo "mtools missing: brew install mtools" >&2; exit 1; }
 	dd if=/dev/zero of=$@.tmp bs=1m count=0 seek=72 2>/dev/null
@@ -434,7 +454,8 @@ clean:
 	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_inventory check_rom check_card check_install check_blit \
-	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek fastseek.img check_okb_picks \
+	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek check_fastseek_off fastseek.img check_okb_picks \
 	      specimen*.ppm chooser*.ppm var*.ppm
+	rm -rf fastseek-off
 
 .PHONY: all view check clean

@@ -4,7 +4,7 @@
 
 > Building the desktop application, Pi/QEMU kernels and public website: tools, dependencies, targets and the patches
 > Okapia applies to its upstreams. Main files: `scripts/install-tools.sh`, `scripts/bootstrap.sh`,
-> `scripts/build-libs.sh`, `scripts/target.sh`, `scripts/env.sh`, `scripts/apply-patches.sh`,
+> `scripts/build-libs.sh`, `scripts/lib-stamp.sh`, `scripts/target.sh`, `scripts/env.sh`, `scripts/apply-patches.sh`,
 > `scripts/check-patch-series.sh`, `src/kernel/Makefile`.
 
 ## Using it
@@ -129,6 +129,9 @@ includes it) and `-o ARM_ALLOW_MULTI_CORE` (`CIRCLE_OPTIONS`, in the stamp too: 
 (`install/.okapia-patches`): the digest of the circle-stdlib patches and the revisions of circle-stdlib, Circle,
 circle-newlib and hostap. A target brought back with another stamp is cleaned and built again, and so is the active
 one — Circle tracks no headers, so after a pin moves its old objects would link against the new classes.
+`scripts/lib-stamp.sh` computes the stamp for both sides: `build-libs.sh` writes it, and the kernel's `libs-check`
+compares it before every link with the libraries `Config.mk` names, wherever they are (a revision git cannot read,
+in a copy without `.git`, is taken as recorded).
 
 ### The merged image
 
@@ -353,8 +356,12 @@ order from a scratch copy of the files it touches, not of each patch alone.
   `OKAPIA_JIT=1`.
 - **A library patch is in the sources before it is in the libraries.** `apply-patches.sh --check` and the kernel's
   `patches-check` look at `external/`, not at `libcirclenewlib.a`: a target restored from `build/libs/` was built
-  before the patch. `build-libs.sh` compares its stamp for that reason; on the active target, rebuild with
-  `make -C external/circle-stdlib newlib`, then relink the kernel.
+  before the patch. `build-libs.sh` compares its stamp for that reason, and the kernel's `libs-check` refuses to
+  link libraries whose stamp is not the tree's: `scripts/build-libs.sh <target>` rebuilds them. A copy of the tree
+  (`cp -c`) carries the libraries it was copied with, a stale `build/libs/<target>/` included; on 2026-12-13 one
+  linked a FatFs without fast seek and read every large file on a Pi 4 card as 0 bytes
+  ([Storage](../topics/storage.md#pitfalls)). Rewrite the copy's absolute paths before `build-libs.sh` there, or its
+  `mrproper` empties the original tree's newlib.
 - **`DEPTH` is compiled into `libcircle.a`**: `-DDEPTH=8` in an application Makefile does nothing.
 - **`config.h` declares, it never includes**; it comes before everything else.
 - **C++ exceptions**: Circle builds with `-fno-exceptions` (`Rules.mk:188`); the core adds `-fexceptions` per file.

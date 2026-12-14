@@ -29,12 +29,14 @@
 enum TLogSeverity { LogPanic, LogError, LogWarning, LogNotice, LogDebug };
 
 // Silent on purpose: these two files log freely, and a test that prints their
-// running commentary is a test nobody reads.
+// running commentary is a test nobody reads. A panic, which halts the board,
+// is counted instead, for a test to ask about (check_fastseek_off).
 class CLogger
 {
 public:
     static CLogger *Get (void) { static CLogger Instance; return &Instance; }
-    void Write (const char *, TLogSeverity, const char *, ...) {}
+    static unsigned &Panics (void) { static unsigned n; return n; }
+    void Write (const char *, TLogSeverity Severity, const char *, ...) { if (Severity == LogPanic) Panics ()++; }
 };
 
 #endif

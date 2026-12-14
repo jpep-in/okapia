@@ -18,7 +18,10 @@
  * - a closed file's map serves its next open without a FAT read, and is
  *   forgotten before f_unlink, f_truncate and FA_CREATE_ALWAYS of a large
  *   file, which can make the same file again at the same first cluster with
- *   the same size and another chain — shown happening behind their back.
+ *   the same size and another chain — shown happening behind their back;
+ * - an append open keeps its map with the pointer at the end, and nothing
+ *   panics: the check against a FatFs without fast seek (check_fastseek_off)
+ *   compares the pointer with where the open left it.
  *
  *   usage: check_fastseek <volume.img>      (the Makefile's rule; the image is only read)
  *
@@ -473,6 +476,15 @@ int main (int argc, char **argv)
            "unseen, the stale map would be taken: the case is real");
     Close (&File);
     FastSeekForget ();
+
+    // An append open starts at the end, and building its map leaves it there:
+    // not what a FatFs without fast seek does (check_fastseek_off), no panic
+    const FRESULT nAppend = Open (&File, AGAIN, FA_READ | FA_WRITE | FA_OPEN_APPEND, true);
+    Check (nAppend == FR_OK && File.cltbl != 0
+           && File.fptr == f_size (&File) && CLogger::Panics () == 0,
+           "an append open gets its map at the end, without a panic");
+    Close (&File);
+    Check (CLogger::Panics () == 0, "no panic over a FatFs with fast seek");
 
     if (s_nFailures == 0)
     {

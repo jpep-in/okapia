@@ -739,6 +739,16 @@ $(SHARED_OBJ)/okapia_input.o: $(KEYCODES_H)
 patches-check:
 	@out=$$(../../scripts/apply-patches.sh --check 2>&1) 	 || { printf '%s\n' "$$out" >&2; exit 1; }
 
+# The same for circle-stdlib, whose patches go into libraries rather than into
+# sources this build compiles: a tree whose libraries were built before a patch
+# says "applied" all the same. The libraries checked are the ones Config.mk
+# names, those the link takes, wherever they are. A FatFs without fast seek
+# under a fastseek_circle.cpp with it read every large file as 0 bytes and
+# could have grown a writable one to 4 GiB (docs/topics/storage.md, Pitfalls).
+.PHONY: libs-check
+libs-check:
+	@../../scripts/lib-stamp.sh --check $(abspath $(CIRCLEHOME)/../..)
+
 .PHONY: okapia objects shared merge
 # The merge links emu-<engine>/*.o, a glob, so an object whose source has left
 # the build — a file dropped from a list, a trace build followed by a normal
@@ -752,7 +762,7 @@ shared:  $(SHARED_OBJS)
 
 # The check goes here and not on `objects`: okapia is the default goal and it
 # re-enters make four times, so anywhere deeper would run it four times over.
-okapia: patches-check
+okapia: patches-check libs-check
 	@$(MAKE) --no-print-directory ENGINE=basilisk    objects
 	@$(MAKE) --no-print-directory ENGINE=sheepshaver objects
 	@$(MAKE) --no-print-directory shared

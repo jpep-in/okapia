@@ -41,19 +41,11 @@ case "$TARGET" in
     *) echo "usage: $(basename "$0") qemu|pi3|pi4|pi5" >&2; exit 1 ;;
 esac
 
-# The hole Circle reserves between the load address and the stacks, in MB. Not a
-# hardware limit (memorymap.h); circle-stdlib's default is 4 and Circle's own is
-# 2. The check is on _end, bss included, and it is a halt before any log exists
-# (sysinit.cpp), so it is set with room to spare: the 68k JIT alone adds 1.6 MB
-# of text and 4.9 MB of tables (docs/notes/research/jit-68k.md).
-KERNEL_MAX_SIZE_MB=16
+# KERNEL_MAX_SIZE_MB and CIRCLE_OPTIONS, what goes into the libraries besides
+# the board, and the stamp that records them: shared with the kernel's check.
+# shellcheck source=/dev/null
+. "${REPO_ROOT}/scripts/lib-stamp.sh"
 CONFIGURE_ARGS+=(--kernel-max-size "$KERNEL_MAX_SIZE_MB")
-
-# Circle's multi-core support, on every target: the compositor runs on core 1
-# (BoardWorker*, hal_circle.cpp; docs/project/architecture.md#multicore). It
-# makes CSpinLock a real lock and reserves a stack per core, so it is compiled
-# into Circle and newlib alike and goes into the stamp below.
-CIRCLE_OPTIONS=(ARM_ALLOW_MULTI_CORE)
 for option in "${CIRCLE_OPTIONS[@]}"; do
     CONFIGURE_ARGS+=(-o "$option")
 done
@@ -187,24 +179,13 @@ if [ "$CURRENT" != "$TARGET" ]; then
     fi
 fi
 
-# What the libraries were built from: the patches in patches/circle-stdlib and
-# the revision of every tree that goes into them. A restored build is only
-# finished if both still match. A patch added since — the _lseek fix was one —
-# would otherwise be missing from a board's libraries without a word, because
-# the source tree says "applied" either way; and after a pin moves, Circle's
-# objects, which track no headers, would link last version's code against this
-# version's classes. Kept in install/, which travels with the target.
+# What the libraries were built from (lib-stamp.sh). A restored build is only
+# finished if it still matches; src/kernel/Makefile refuses to link otherwise.
+# Kept in install/, which travels with the target.
 PATCH_STAMP="${STDLIB}/install/.okapia-patches"
 build_stamp ()
 {
-    local tree
-    cat "${REPO_ROOT}"/patches/circle-stdlib/*.patch 2>/dev/null | shasum | cut -d' ' -f1
-    # The reservation is compiled into newlib and Circle alike.
-    printf 'kernel-max-size %s\n' "$KERNEL_MAX_SIZE_MB"
-    printf 'option %s\n' "${CIRCLE_OPTIONS[@]}"
-    for tree in . libs/circle libs/circle-newlib libs/circle/addon/wlan/hostap; do
-        printf '%s %s\n' "$(git -C "${STDLIB}/${tree}" rev-parse HEAD 2>/dev/null)" "$tree"
-    done
+    okapia_lib_stamp "$REPO_ROOT" "$STDLIB"
 }
 
 check_libraries ()          # 0 when every library this project links is there

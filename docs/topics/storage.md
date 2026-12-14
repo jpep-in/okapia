@@ -165,6 +165,21 @@ truncation. `tests/host/check_fastseek` runs Circle's `ff.c` and the board's poo
 files written in turns so each is in pieces: 2,000 random reads must match the slow way with no FAT sector read by a
 seek, and each growing case must write every byte. Without the patch's three guards, seven of its checks fail.
 
+**The map needs a FatFs built with fast seek, and nothing in the link says which one it gets.** `fastseek_circle.cpp`
+is compiled against the patched `ffconf.h`; `libfatfs.a` is whatever `build-libs.sh` (or a copy of a tree) last built.
+Built before the patch, `ff.c` has no `CREATE_LINKMAP` branch, so `f_lseek(pFile, CREATE_LINKMAP)` is a plain seek to
+`0xFFFFFFFF` (`FSIZE_t` is 32 bits without exFAT): on a read-only file it clips at the size and returns `FR_OK`, the
+file pointer left at the end, so the next `fread` returns 0 bytes; on a writable one nothing clips and the seek
+**allocates clusters to 4 GiB − 1 or a full card**, a file grown for good at its close. The table is never touched,
+which is how the log tells: `Fast seek: <file>, … in 127 piece(s)` for every file, `Table[0]` still holding its own
+size. The two `FIL` layouts differ as well (`cltbl` only exists with fast seek), so the pointer lands in the first
+bytes of the library's sector buffer. The kernel's `libs-check` (`scripts/lib-stamp.sh --check`, before every link)
+refuses libraries whose stamp is not this tree's ([Build](../contributing/build.md#pitfalls)). Behind it,
+`FastSeekOpened` panics, halting the board, when building a map moved the file pointer: the card check opens every
+image read-only before the Mac opens one to write, so the halt comes before anything can grow. `check_fastseek_off`
+runs the pool over an `ff.c` copied without fast seek; `check_fastseek` holds that an append open, which starts at
+the end, does not panic.
+
 Measured on a Pi 4, Mac OS 9.2.2, the same kernel without and with fast seek (2026-12-12, checksums equal):
 
 | Measurement | Without | With | Reading |
@@ -329,6 +344,11 @@ Card 4's three HFS+ installs (8.5, 9.1, 9.2.2), shut down from Special, read `01
 - [x] The card check profiled step by step; whole-file reads unbuffered (the NK2 cached ROM too), link maps kept
       between opens of a file; host test, `run-test.sh` OK on QEMU (2026-12-13) —
       [The card check](#the-card-check-step-by-step); on a Pi 4 the boot to idle 36.8 → 29.5 s
+- [x] The kernel refuses circle-stdlib libraries built from other patches than the tree's (`libs-check`), after a Pi
+      4 kernel linked a FatFs without fast seek and read every file of 1 MB or more as 0 bytes, and the board halts
+      if one gets through anyway; host tests `check_lib_stamp.sh`, `check_fastseek_off`; Mac OS 8.6 from
+      `/speedo-s86.dsk` on the Pi 4 rig with the fixed kernel (2026-12-13) —
+      [Fast seek](#fast-seek-a-map-of-the-clusters-not-a-cache)
 - [ ] `hfsck`-level checks (MDB and B-trees) before trusting a repair on a damaged volume
 - [x] The `Mac OS ROM` read from HFS+ volumes, bare, partitioned or wrapped; host tests (2026-12-03)
 - [x] HFS wrappers at the startup check: the HFS+ volume's own state, size and free space; no repair of the wrapper
@@ -392,6 +412,15 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
   mistake cost two long investigations.
 - **A buffered `FILE` on the Pi is a card command per KB.** Circle's newlib has no `HAVE_BLKSIZE`, so `st_blksize` is
   ignored and every buffer is `BUFSIZ`, 1 KB; a large `fread` through it ran at 2 MB/s. Read a whole file unbuffered.
+- **Every large file reading 0 bytes is the libraries, not the card.** On 2026-12-13 a Pi 4 kernel built in a copy
+  of the tree linked a `libfatfs.a` from 2026-12-10, before `circle-stdlib/0003`: every file of 1 MB or more read as
+  0 bytes from its open (the PowerPC engine stopped at "No ROM", the console's `cat` printed nothing), while the disk
+  images worked because Basilisk seeks before each read. Writable opens did not grow anything that night only because
+  the card check had opened each image read-only first and the writable opens took the kept map; one more large file
+  than slots would have grown an image to 4 GiB. Suspect the libraries when every `Fast seek` line says 127 pieces;
+  the kernel now refuses to link them, and halts at the first large file if they get through
+  ([Fast seek](#fast-seek-a-map-of-the-clusters-not-a-cache)). That night's 68k Speedometer rows ran without fast seek
+  in effect: the kept map is ignored by such a FatFs, so every seek followed the FAT chain.
 
 ## Development notes
 
@@ -404,6 +433,9 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
 - **2026-09-15** — Card preparation moved to `card_okapia.cpp` for both engines; volumes past 2 GiB.
 - **2026-11-26** — An unrepaired dirty volume boots (7.0.1, 7.5.5, 8.1); the August refusal is not reproduced.
 - **2026-12-03** — HFS+ reader for the startup volume's ROM file; the wrapper seen by the startup check.
+- **2026-12-13** — Large files read as 0 bytes on the Pi bench rig: a FatFs without fast seek linked under
+  `fastseek_circle.cpp`. Reproduced on the host (read-only: 0 bytes; writable: the file grows to fill the volume);
+  the card's files were all at their sizes. `libs-check` and the halt in `FastSeekOpened` added.
 
 ## References
 

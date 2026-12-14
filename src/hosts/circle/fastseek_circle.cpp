@@ -147,7 +147,23 @@ void FastSeekOpened (FIL *pFile, const TCHAR *pPath)
     pSlot->nMountId = 0;
     pSlot->Table[0] = TABLE_WORDS;
     pFile->cltbl = pSlot->Table;
+    // At 0, or at the end for FA_OPEN_APPEND; building the map leaves it there
+    const FSIZE_t nPointer = pFile->fptr;
     const FRESULT Result = f_lseek (pFile, CREATE_LINKMAP);
+    // A FatFs built without fast seek takes CREATE_LINKMAP for an offset: the
+    // pointer is then at the end, every read returns 0 bytes, and a writable
+    // file has grown to 4 GiB - 1. The card check opens every image read-only
+    // before the Macintosh opens one to write, so stopping here stops before
+    // anything grows (docs/topics/storage.md). The kernel's libs-check is
+    // meant to make this unreachable.
+    if (pFile->fptr != nPointer)
+    {
+        CLogger::Get ()->Write (FROM, LogPanic, "Fast seek: FatFs was built without it (%s at %lu): "
+                                "the libraries are not this kernel's tree's, run scripts/build-libs.sh",
+                                pPath != 0 ? pPath : "?", (unsigned long) pFile->fptr);
+        pFile->cltbl = 0;
+        return;
+    }
     if (Result != FR_OK)
     {
         pFile->cltbl = 0;
