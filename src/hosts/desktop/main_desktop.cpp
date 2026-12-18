@@ -26,8 +26,8 @@
 //                           every 20 ms: slower than any Mouse setting's
 //                           acceleration, so that a test can aim at a menu
 //   --mac-fast DX,DY,MS     the same, 8 counts a step, to pin the pointer to an edge
-//   --mac-at X,Y,MS         the Mac's pointer put at X,Y (PowerPC engine only;
-//                           the 68k engine logs it and ignores it)
+//   --mac-at X,Y,MS         the Mac's pointer put at X,Y (PowerPC: absolute mode;
+//                           68k: MTemp and RawMouse written, as Basilisk's)
 //   --mac-button 1|0,MS     press (1) or release (0) the Mac's mouse button
 //   --screenshot FILE       a PNG of the screen when the run ends
 //   --screenshot-at MS      and another at MS, FILE with -MS before .png
@@ -103,6 +103,7 @@ struct TStep
 };
 
 void (*g_pMouseAt) (int, int);	// --mac-at, set by the PowerPC engine (input_okapia.cpp)
+void (*g_pMouseAt68k) (int, int);	// --mac-at, set by the 68k engine (input_okapia.cpp)
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
 static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
@@ -276,10 +277,11 @@ void DesktopScriptStep (void)
         case StepMacMove:
             HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d%s", p->nX, p->nY, p->Text[0] == 'F' ? " (fast)" : "");
             if (p->Text[0] == 'F') { s_nFastX += p->nX; s_nFastY += p->nY; break; }
-            if (p->Text[0] == 'A')	// --mac-at: the PowerPC engine's absolute mode only
+            if (p->Text[0] == 'A')	// --mac-at: each engine keeps its slot, the running one reads it
             {
                 if (g_pMouseAt) g_pMouseAt (p->nX, p->nY);
-                else HostLog (FROM, HostLogWarning, "Script: --mac-at %d,%d ignored: only the PowerPC engine places the pointer", p->nX, p->nY);
+                if (g_pMouseAt68k) g_pMouseAt68k (p->nX, p->nY);
+                if (!g_pMouseAt && !g_pMouseAt68k) HostLog (FROM, HostLogWarning, "Script: --mac-at %d,%d ignored: no engine places the pointer", p->nX, p->nY);
                 break;
             }
             s_nGlideX += p->nX;

@@ -126,6 +126,9 @@ static volatile unsigned s_bPostedMove;
 #else
 // Relative deltas, which have to be summed and not overwritten.
 static volatile int s_nPendingDX, s_nPendingDY;
+// --mac-at: the pointer put at X,Y in one go, as Basilisk's absolute mode does.
+static volatile int s_nAtX, s_nAtY;
+static volatile unsigned s_bAt;
 #endif
 
 /*
@@ -483,6 +486,23 @@ void InputMouseAt (int nX, int nY)
 // The engine's partial link keeps only OkapiaRunPowerPC global: the host reaches this through a pointer
 extern void (*g_pMouseAt) (int, int);
 static struct TMouseAtHook { TMouseAtHook () { g_pMouseAt = InputMouseAt; } } s_MouseAtHook;
+#endif
+#endif
+
+#ifndef SHEEPSHAVER
+// The pointer put at X,Y on the Mac's screen (the desktop host's --mac-at). The
+// 68k engine reports relative moves, which the Mac accelerates: a scripted click
+// could not aim. InputDrain() writes the position where adb.cpp's absolute mode
+// does (MTemp, RawMouse, CrsrNew), and the cursor task moves the pointer.
+void InputMouseAt (int nX, int nY)
+{
+    s_nAtX = nX;
+    s_nAtY = nY;
+    __atomic_store_n (&s_bAt, 1, __ATOMIC_RELEASE);
+}
+#ifdef OKAPIA_HOSTED
+extern void (*g_pMouseAt68k) (int, int);
+static struct TMouseAtHook { TMouseAtHook () { g_pMouseAt68k = InputMouseAt; } } s_MouseAtHook;
 #endif
 #endif
 
@@ -862,6 +882,14 @@ void InputDrain (void)
 #endif
     }
 #else
+    if (__atomic_exchange_n (&s_bAt, 0, __ATOMIC_ACQUIRE))	// --mac-at, on the emulation's thread
+    {
+        WriteMacInt16 (0x828, s_nAtY);	// MTemp
+        WriteMacInt16 (0x82a, s_nAtX);
+        WriteMacInt16 (0x82c, s_nAtY);	// RawMouse
+        WriteMacInt16 (0x82e, s_nAtX);
+        WriteMacInt8 (0x8ce, ReadMacInt8 (0x8cf));	// CrsrNew = CrsrCouple
+    }
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);
     int nDY = __atomic_exchange_n (&s_nPendingDY, 0, __ATOMIC_RELAXED);
     if (ROMVersion == ROM_VERSION_CLASSIC || ROMVersion == ROM_VERSION_II)
