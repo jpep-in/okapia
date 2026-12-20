@@ -507,6 +507,38 @@ static bool LockFolder (const char *pPath)
     return true;                        // held until the process ends
 }
 
+// Okapia writes in its workspace as a board writes on its card: the
+// preferences the boot menu hands its choices to the engine through, the PRAM,
+// the log, the Trampoline's products, the volumes. A folder it cannot write in
+// (another account's, locked) does not half work: it is turned away.
+bool HostWorkspaceWritable (const char *pHostPath)
+{
+    static const char *const s_Files[] =
+    {
+        "", "/Okapia_Prefs", "/BasiliskII_XPRAM", "/SheepShaver_XPRAM", "/trampoline-cache",
+    };
+    for (const char *pFile : s_Files)
+    {
+        char Path[PATH_MAX];
+        snprintf (Path, sizeof Path, "%s%s", pHostPath, pFile);
+        if (access (Path, W_OK) != 0 && (pFile[0] == '\0' || errno != ENOENT))
+        {
+            fprintf (stderr, "okapia: %s: cannot write (%s)\n", Path, strerror (errno));
+            return false;
+        }
+    }
+    return true;
+}
+
+static void ReadOnlyWorkspaceSaid (const char *pPath)
+{
+    char Text[PATH_MAX + 256];
+    snprintf (Text, sizeof Text, "Okapia cannot write in %s. It keeps its settings, the PRAM, "
+              "its log and the volumes there: give your account write access to the folder, "
+              "or choose another one.", pPath);
+    SDL_ShowSimpleMessageBox (SDL_MESSAGEBOX_ERROR, "This Okapia Workspace is read-only", Text, 0);
+}
+
 static bool CopyFolder (const char *pFrom, const char *pTo)
 {
     // A throwaway copy for a test, as run-test.sh and screenshot.sh use: the
@@ -714,7 +746,7 @@ void DesktopStartForMenu (THostWindowMode Mode, unsigned nWidth, unsigned nHeigh
 bool HostWorkspaceSet (const char *pHostPath)
 {
     char Real[PATH_MAX];
-    if (realpath (pHostPath, Real) == 0 || !LockFolder (Real))
+    if (realpath (pHostPath, Real) == 0 || !HostWorkspaceWritable (Real) || !LockFolder (Real))
     {
         return false;
     }
@@ -1000,6 +1032,18 @@ int main (int argc, char **argv)
             return 1;
         }
         s_bWelcome = true;              // nothing to open: the welcome page
+    }
+    if (Folder[0] != '\0' && pWorkDir == 0 && !HostWorkspaceWritable (Folder))
+    {
+        if (bHeadless)
+        {
+            SDL_Quit ();
+            return 1;
+        }
+        // Said once, then the welcome page, where another folder is chosen.
+        ReadOnlyWorkspaceSaid (Folder);
+        Folder[0] = '\0';
+        s_bWelcome = true;
     }
     if (Folder[0] == '\0')
     {

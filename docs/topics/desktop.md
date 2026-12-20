@@ -160,6 +160,14 @@ The layout is the card's: `Okapia_Prefs`, the ROMs, the disk images, `BasiliskII
 `config.txt`, its firmware) are ignored. The folder is locked while Okapia runs, so a second Okapia on the same
 folder is refused.
 
+**A workspace must be writable** (`HostWorkspaceWritable`, `main_desktop.cpp`): the folder, and `Okapia_Prefs`,
+the two XPRAM files and `trampoline-cache/` when they exist. One that is not (another account's folder, a locked
+copy) is refused rather than half used: at start a dialog says so and the welcome page opens instead (headless: a
+line on stderr, exit 1); from the welcome page its status line says so (`welcome_read_only`). Half used, it failed
+far from the cause: the boot menu hands its choices to the engine through `Okapia_Prefs`, so a PowerPC choice for
+a universal System was lost and the engine started the previous volume; the NanoKernel 2 route cannot write the
+Trampoline's products, so Mac OS 9.1 and later quit; and the log, the only one to say so, was not written either.
+
 **The menu.** It is the Pi's, page for page.
 
 - **How to open it**: hold Option while the window is grey, or tick *Show this menu at startup*.

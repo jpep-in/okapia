@@ -215,6 +215,9 @@ enum THostPick
 };
 // The host's own chooser, titled. A host path, or false when cancelled.
 bool HostPick (THostPick What, const char *pTitle, char *pOut, unsigned nSize);
+// Whether Okapia can write in this folder and the files it keeps there: one it
+// cannot is never a workspace (HostWorkspaceSet refuses it too).
+bool HostWorkspaceWritable (const char *pHostPath);
 // The card is now this folder: CardPath() and HostCardLocation() follow.
 bool HostWorkspaceSet (const char *pHostPath);
 // A file brought into the card, under its own name or a free one: answers the

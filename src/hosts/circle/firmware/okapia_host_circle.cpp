@@ -354,6 +354,7 @@ THostRemove HostFileRemove (const char *pPath)
 bool HostHasWelcome (void)                                  { return false; }
 const char *HostLanguage (void)                             { return 0; }
 bool HostPick (THostPick, const char *, char *, unsigned)   { return false; }
+bool HostWorkspaceWritable (const char *)                   { return false; }
 bool HostWorkspaceSet (const char *)                        { return false; }
 bool HostCopyToCard (const char *, char *, unsigned)        { return false; }
 void HostWorkspaceStart (void)                              {}

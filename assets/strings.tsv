@@ -273,6 +273,7 @@ welcome_pick_open	Choose an Okapia Workspace	Choisir un Okapia Workspace
 welcome_pick_create	Create an Okapia Workspace	Créer un Okapia Workspace
 welcome_new_name	Okapia Workspace	Okapia Workspace
 welcome_not_created	Not created, the folder exists and is not empty: {}	Non créé, le dossier existe et n’est pas vide : {}
+welcome_read_only	Okapia cannot write in this folder: {}	Okapia ne peut pas écrire dans ce dossier : {}
 welcome_pick_rom	Choose a Macintosh ROM	Choisir une ROM de Macintosh
 welcome_pick_system	Choose a disk image or a CD	Choisir une image disque ou un CD
 welcome_and_more	and more	et d’autres

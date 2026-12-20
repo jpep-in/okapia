@@ -3146,7 +3146,12 @@ static void WelcomeTargetFromVolume (void)
 
 static void WelcomeUse (const char *pHost)
 {
-    if (HostWorkspaceSet (pHost))
+    if (!HostWorkspaceWritable (pHost))
+    {
+        Fill1 (s_Welcome.Status, sizeof s_Welcome.Status, StrWelcomeReadOnly, BaseName (pHost));
+        HostLog (FROM, HostLogWarning, "Welcome: %s is read-only, not a workspace", pHost);
+    }
+    else if (HostWorkspaceSet (pHost))
     {
         s_Welcome.Status[0] = '\0';
         snprintf (s_Welcome.Workspace, sizeof s_Welcome.Workspace, "%s", pHost);
