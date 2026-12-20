@@ -257,10 +257,15 @@ named or the Mac never logged `Macintosh idle` (both engines log it; a System wi
 failing copy is kept. Given an image (`qemu/sd-contents/boot71.img`), it builds its own throwaway card;
 `OKAPIA_ENGINE=powerpc` starts that image on the PowerPC engine.
 
-The structure is judged by a full `fsck_hfs -n`, whose findings are compared with the same check of the volume
-before the run: Mac OS leaves non-zero reserved catalog fields and unerased freed B-tree nodes on healthy volumes.
+The structure is judged by a full check whose findings are compared with the same check of the volume before the
+run: `tests/host/hfs_check` for HFS standard, a full `fsck_hfs -n` for HFS+. `hfs_check` reads the volume through
+libhfs and checks both B-trees (layout, leaf chain, key order, index, node map), the catalog (IDs, threads,
+parents, valences, the next catalog ID) and the allocation (every fork's extents against its lengths, overlaps, the
+volume bitmap); `check_hfs_check` damages a volume one way at a time and expects each finding. Mac OS leaves
+non-zero reserved catalog fields and unerased freed B-tree nodes on healthy volumes, which `fsck_hfs` reports.
 The MDB's file and folder counts (`drFilCnt`, `drDirCnt`, `drNmRtDirs`), which libhfs's scavenge does not recount,
-are reported as minor and do not fail the verdict; a stale next catalog ID (`drNxtCNID`) always does. In use means
+are reported as minor and do not fail the verdict; a stale next catalog ID (`drNxtCNID`) always does. A volume
+nothing could check (a checker that crashed, an MFS volume) is INCONCLUSIVE, never OK. In use means
 drAtrb bit 8 clear **or bit 11 set**: Mac OS 7.6 and later set bit 11 on the boot volume while mounted and leave bit 8
 alone. A volume left in use that nothing scavenged fails the verdict; bit 11 still set after the scavenge, with
 nothing structural, passes it, since Mac OS clears it itself (below). An HFS+ volume is judged by its own header's
@@ -385,8 +390,10 @@ On a Pi 3 (Ethernet over USB) downloads will be slow.
 - **QEMU's drive defaults to `cache=writeback`**, which invents a durability hole hardware does not have; both run
   scripts pass `cache=writethrough`.
 - **`fsck_hfs` on macOS speaks HFS standard poorly**: it called the reference image corrupt and could not repair it,
-  B-tree rebuild included. Treat it as a hint; Disk First Aid inside the guest is the period-correct check, and a
-  volume that boots is worth more.
+  B-tree rebuild included. On macOS 27.2.1 (`hfs-753.41.1`) every full check of an HFS standard volume ends in a trap
+  before its first line (status 133), and `run-test.sh` printed "fsck says ok" over the silence until 2026-12-20;
+  `-q` still answers, from the clean flag alone. HFS standard is checked with `tests/host/hfs_check` since. Disk
+  First Aid inside the guest is the period-correct check, and a volume that boots is worth more.
 - **A volume the file layer cannot read whole still looks repairable.** Without the `_lseek` fix, a 3 GB volume was
   found "marked in use", scavenged and "repaired and marked clean" by a kernel that could not read its second
   gigabyte. A read that fails cleanly is not harmless when the next step writes.

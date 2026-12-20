@@ -50,6 +50,9 @@ okapia_require_target "$REPO_ROOT" qemu "$(basename "$0")" || exit 1
 
 [ -f "$KERNEL" ] || { echo "No kernel at $KERNEL — build it first." >&2; exit 1; }
 [ -f "$SD" ]     || { echo "No SD card at $SD — run make-sd-image.sh." >&2; exit 1; }
+# The structural check of an HFS standard volume (fsck_findings below).
+make -s -C "${REPO_ROOT}/tests/host" hfs_check >/dev/null 2>&1 \
+    || { echo "Cannot build tests/host/hfs_check: make -C tests/host hfs_check says why." >&2; exit 1; }
 
 # hdiutil refuses an extensionless raw image ("image non reconnue"), so the copy
 # lives in a temp directory under a name it will accept.
@@ -188,17 +191,55 @@ volume_flag() {
     fi
 }
 
-# What a full fsck_hfs finds, one line per kind of finding, the numbers in
-# brackets dropped. Not -q: that only reads the MDB's clean flag ("QUICKCHECK
-# ONLY") and passes a structure it never looked at. A full check finds things
-# Mac OS leaves on a healthy volume too (non-zero reserved catalog fields, a
-# used-then-freed node not erased), so findings are judged against the same
-# check of the volume as it was before the run.
-#   $1 = raw device
+# What a full check of the volume finds, one line per kind of finding:
+# "bad: ...", "minor: ...", or "unchecked: ..." when nothing could check it. A
+# full check finds things Mac OS leaves on a healthy volume too, so findings
+# are judged against the same check of the volume as it was before the run.
+#
+# HFS standard goes to tests/host/hfs_check: on macOS 27.2.1 every full
+# fsck_hfs of an HFS standard volume ends in a trap (SIGTRAP, status 133)
+# before its first line, and until 2026-12-20 this script took the silence for
+# "nothing found". HFS+, bare or in its wrapper, still goes to a full
+# fsck_hfs -n, numbers in brackets dropped. Not -q: that only reads the clean
+# flag ("QUICKCHECK ONLY") and passes a structure it never looked at.
+#   $1 = image file
+HFS_CHECK="${REPO_ROOT}/tests/host/hfs_check"
 fsck_findings() {
-    { fsck_hfs -n -d "$1" 2>&1 || true; } \
+    local OUT STATUS DEV
+    volume_flag "$1"
+    if [ "$VOL_KIND" = "hfs" ]; then
+        OUT="$("$HFS_CHECK" "$1" 2>/dev/null)" && STATUS=0 || STATUS=$?
+        if [ "$STATUS" -gt 3 ]; then
+            echo "unchecked: hfs_check failed (status ${STATUS})"
+        else
+            printf '%s\n' "$OUT" | sed '/^$/d' | sort -u
+        fi
+        return 0
+    fi
+    # Without the explicit raw class hdiutil answers "image non reconnue": a
+    # bare volume has no header for it to sniff.
+    DEV="$(hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage \
+        "$1" 2>/dev/null | head -1 | awk '{print $1}')" || DEV=""
+    if [ -z "$DEV" ]; then
+        echo "unchecked: hdiutil could not attach the image"
+        return 0
+    fi
+    OUT="$(fsck_hfs -n -d "$DEV" 2>&1)" && STATUS=0 || STATUS=$?
+    hdiutil detach "$DEV" -quiet 2>/dev/null || true
+    if [ "$STATUS" -ge 128 ]; then
+        echo "unchecked: fsck_hfs stopped by signal $((STATUS - 128))"
+        return 0
+    fi
+    printf '%s\n' "$OUT" \
         | grep -E '^   |^	invalid MDB' | grep -vE 'Executing fsck_hfs|The volume name is|Verify Status|^ +\(|^ +CBTStat' \
-        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/ (node = [0-9]*)$//' | sort -u || true
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/ (node = [0-9]*)$//' | sort -u \
+        | while IFS= read -r LINE; do
+              if printf '%s\n' "$LINE" | grep -qE "$MINOR_FINDINGS"; then
+                  echo "minor: $LINE"
+              else
+                  echo "bad: $LINE"
+              fi
+          done || true
 }
 
 # Said, and not counted as damage. The MDB's file and folder counts: fsck_hfs
@@ -215,7 +256,7 @@ MINOR_FINDINGS='^(Master Directory Block needs minor repair|invalid MDB (drNmRtD
 # volume on the master card (read only, through a copy for the latter).
 BASELINE=""
 baseline_findings() {
-    local SRC="" DEV=""
+    local SRC=""
     if [ -n "$IMAGE" ]; then
         SRC="$IMAGE"
     elif [ -n "$BOOT_VOLUME" ]; then
@@ -224,21 +265,17 @@ baseline_findings() {
     else
         return 0
     fi
-    DEV="$(hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage \
-        "$SRC" 2>/dev/null | head -1 | awk '{print $1}')" || DEV=""
-    [ -n "$DEV" ] || return 0
-    BASELINE="$(fsck_findings "$DEV")"
-    hdiutil detach "$DEV" -quiet 2>/dev/null || true
+    BASELINE="$(fsck_findings "$SRC")"
 }
 baseline_findings
 if [ -n "$BASELINE" ]; then
-    printf 'before    : fsck finds on the volume as it was: %s\n' "$(printf '%s' "$BASELINE" | paste -sd ';' -)"
+    printf 'before    : the check finds on the volume as it was: %s\n' "$(printf '%s' "$BASELINE" | paste -sd ';' -)"
 fi
 
 # A small helper: report the volume state on the card as it stands.
 #   $1 = label
-# Sets VOL_FLAG, VOL_INUSE ("yes", "bit11": bit 8 set and bit 11 too, or "no"), VOL_FSCK ("ok" / "minor" / "bad" / "?") and
-# VOL_NEW, what fsck finds that it did not find before the run.
+# Sets VOL_FLAG, VOL_INUSE ("yes", "bit11": bit 8 set and bit 11 too, or "no"), VOL_FSCK ("ok" / "minor" / "bad" / "?",
+# not checked) and VOL_NEW, what the check finds that it did not find before the run.
 inspect_card() {
     VOL_FLAG="?" ; VOL_FSCK="?" ; VOL_INUSE="?" ; VOL_NEW=""
 
@@ -282,15 +319,16 @@ inspect_card() {
         VOL_INUSE="bit11"
     fi
 
-    # Without the explicit raw class hdiutil answers "image non reconnue": a
-    # bare HFS volume has no header for it to sniff.
-    IMAGE_DEV="$(hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage \
-        "$GUEST_IMAGE" 2>/dev/null | head -1 | awk '{print $1}')" || IMAGE_DEV=""
-    if [ -n "$IMAGE_DEV" ]; then
-        VOL_NEW="$(comm -13 <(printf '%s\n' "$BASELINE") <(fsck_findings "$IMAGE_DEV") | sed '/^$/d')"
+    local AFTER
+    AFTER="$(fsck_findings "$GUEST_IMAGE")"
+    if printf '%s\n' "$AFTER" | grep -q '^unchecked:'; then
+        VOL_FSCK="?"
+        VOL_NEW="$(printf '%s\n' "$AFTER" | grep '^unchecked:')"
+    else
+        VOL_NEW="$(comm -13 <(printf '%s\n' "$BASELINE") <(printf '%s\n' "$AFTER") | sed '/^$/d')"
         if [ -z "$VOL_NEW" ]; then
             VOL_FSCK="ok"
-        elif [ -z "$(printf '%s\n' "$VOL_NEW" | grep -vE "$MINOR_FINDINGS" || true)" ]; then
+        elif [ -z "$(printf '%s\n' "$VOL_NEW" | grep -v '^minor:' || true)" ]; then
             VOL_FSCK="minor"
         else
             VOL_FSCK="bad"
@@ -306,7 +344,7 @@ inspect_card() {
 # the verdict comes after the recovery below.
 inspect_card || exit 1
 KILL_INUSE="$VOL_INUSE"
-printf '\nafter kill: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
+printf '\nafter kill: %s flag %s (%s), the check says %s\n' "$VOL_KIND" "$VOL_FLAG" \
     "$(case "$VOL_INUSE" in (no) echo 'clean' ;; (bit11) echo 'in use by bit 11, as expected' ;; (*) echo 'in use, as expected' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
@@ -364,12 +402,17 @@ rm -f "$RECOVER_LOG"
 # This is the property that matters. A hard kill may leave the volume marked in
 # use; what it must never leave is structural damage that survives the repair.
 inspect_card || exit 1
-printf 'after repair: %s flag %s (%s), fsck says %s\n' "$VOL_KIND" "$VOL_FLAG" \
+printf 'after repair: %s flag %s (%s), the check says %s\n' "$VOL_KIND" "$VOL_FLAG" \
     "$(case "$VOL_INUSE" in (no) echo 'clean' ;; (bit11) echo 'in use by bit 11' ;; (*) echo 'in use' ;; esac)" "$VOL_FSCK"
 [ -z "$VOL_NEW" ] || printf '            new: %s\n' "$(printf '%s' "$VOL_NEW" | paste -sd ';' -)"
 
 if [ "$VOL_FSCK" = "bad" ]; then
     echo "VERDICT   : FAILED — the volume is still damaged after repair" >&2
+    RESULT=1
+elif [ "$VOL_FSCK" = "?" ]; then
+    # Nothing looked at the structure: a clean flag alone proves nothing.
+    echo "VERDICT   : INCONCLUSIVE — the volume's structure was not checked" >&2
+    echo "            ($(printf '%s' "$VOL_NEW" | sed 's/^unchecked: //')). Nothing is proved." >&2
     RESULT=1
 elif [ "$VOL_INUSE" = "yes" ] && [ "$PLUS_LEFT" != "yes" ]; then
     # Bit 8 still clear: the repair saw a volume in use and did not scavenge it.

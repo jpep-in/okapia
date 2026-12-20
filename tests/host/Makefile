@@ -270,6 +270,20 @@ check_net: check_net.o p_net_config_okapia.o p_net_clock.o
 check_clock: $(LIBOBJS) check_clock.o
 	$(CXX) -o $@ $^
 
+# The structural check scripts/run-test.sh runs on an HFS standard volume, which
+# macOS's fsck_hfs no longer checks (it traps since macOS 27.2.1).
+hfs_check.o: hfs_check.cpp
+	$(CXX) -O2 -Wall -Wextra -Wno-deprecated-register -std=c++14 -I$(LIBHFS) -MMD -MP -c -o $@ $<
+
+hfs_check: hfs_check.o $(HFS_OBJS)
+	$(CXX) -o $@ $^
+
+check_hfs_check.o: check_hfs_check.cpp
+	$(CXX) -O2 -Wall -Wextra -std=c++14 -I$(LIBHFS) -MMD -MP -c -o $@ $<
+
+check_hfs_check: check_hfs_check.o $(HFS_OBJS) hfs_check
+	$(CXX) -o $@ check_hfs_check.o $(HFS_OBJS)
+
 # The subject of scripts/check-large-volume.sh: not a check on its own, since
 # the defect it exposes lives in the kernel's C library, not on this machine.
 make_large_volume.o: make_large_volume.cpp
@@ -312,9 +326,15 @@ check_fpu_core.o: check_fpu_core.cpp
 check_fpu_core: check_fpu_core.o fc_fpu_softfloat.o $(SOFTFLOAT_OBJS)
 	$(CXX) -o $@ $^
 
-check: check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
+# The tests compile against the submodules as they stand: a series not applied
+# gives a binary of the upstream code, which crashed (check_addressing24 read
+# 0xAB123456 unmasked, 2026-12-20) instead of failing. Checked first.
+patches-check:
+	$(ROOT)/scripts/apply-patches.sh --check >/dev/null
+
+check: patches-check check_geometry check_screen check_chooser check_pages check_platform check_prefs_file check_inventory check_rom check_card \
        check_install check_blit check_fastseek check_fastseek_off fastseek.img check_okb_picks \
-       check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core
+       check_encoding check_addressing24 check_net check_clock check_fpu check_fpu_core check_hfs_check
 	./check_geometry
 	./check_screen
 	./check_chooser
@@ -329,6 +349,7 @@ check: check_geometry check_screen check_chooser check_pages check_platform chec
 	./check_blit
 	./check_encoding
 	./check_addressing24
+	./check_hfs_check
 	./check_net
 	./check_clock
 	./check_fpu
@@ -380,7 +401,7 @@ check-ppc:
 	   [ -x ppc-jit-test/$$b ] || continue; o=$$(ppc-jit-test/$$b --fp-unavailable 2>/dev/null); r=$$?; \
 	   echo "$$o" | grep FP-UNAVAILABLE | sed "s/^/check-ppc: $$b: /"; [ $$r = 0 ] || exit 1; done
 
-.PHONY: check-ppc
+.PHONY: patches-check check-ppc
 
 # FatFs's fast seek as the board has it (patches/circle-stdlib/0003): Circle's
 # ff.c compiled here, the board's fastseek_circle.cpp over it, and an empty FAT32
@@ -455,7 +476,7 @@ clean:
 	$(MAKE) -C $(PPC_JIT_TEST) OUT=$(CURDIR)/ppc-jit-test clean
 	rm -f *.o *.d render_specimen render_chooser render_pages render_website check_geometry check_screen \
 	      check_chooser check_pages check_platform check_platform.tmp check_prefs_file check_inventory check_rom check_card check_install check_blit \
-	      check_encoding check_addressing24 check_fpu check_fpu_core make_large_volume check_fastseek check_fastseek_off fastseek.img check_okb_picks \
+	      check_encoding check_addressing24 check_fpu check_fpu_core hfs_check check_hfs_check make_large_volume check_fastseek check_fastseek_off fastseek.img check_okb_picks \
 	      specimen*.ppm chooser*.ppm var*.ppm
 	rm -rf fastseek-off
 

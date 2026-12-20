@@ -362,6 +362,9 @@ the emulator quitting by itself.
       and `run-test.sh` judges a PowerPC card or image with it; a run that never idled is INCONCLUSIVE (2026-11-28)
 - [x] `run-test.sh` judges the structure with a full `fsck_hfs -n` against the volume as it was, and reads drAtrb
       bit 11 as in use (2026-11-28)
+- [x] HFS standard checked by `tests/host/hfs_check` (libhfs), since `fsck_hfs` traps on it; a volume nothing
+      checked is INCONCLUSIVE (2026-12-20)
+- [x] `make -C tests/host check` refuses submodules whose patches are not all applied (2026-12-20)
 - [ ] Log rotation that keeps the chime and early boot lines of a session readable after a restart
 
 ## Pitfalls
@@ -381,6 +384,12 @@ the emulator quitting by itself.
 - **`fsck_hfs -q` reads the clean flag and nothing else** ("QUICKCHECK ONLY"): until 2026-11-28 `run-test.sh` used
   it, so its "fsck says ok" never looked at a B-tree. A full `fsck_hfs -n` also reports what Mac OS leaves on a healthy
   volume (non-zero reserved catalog fields, freed B-tree nodes not erased): compare with the volume before the run.
+- **A checker that crashes says nothing, and nothing is not "ok"**: `fsck_hfs` traps on every full check of an HFS
+  standard volume since macOS 27.2.1, and `run-test.sh` read the empty output as a clean volume. A check's silence
+  counts only with its exit status.
+- **The host tests compile against the submodules as they stand.** With `external/macemu`'s series half applied,
+  `check_addressing24` built the upstream accessors and died of a segmentation fault reading `$AB123456` unmasked,
+  which looked like a defect of the test; `make check` now runs `apply-patches.sh --check` first.
 - **Mac OS 7.6 and later mark the boot volume in use with drAtrb bit 11 and leave bit 8 set** (TN1150's
   `kHFSBootVolumeInconsistentBit`): `0900` after a pulled plug is a volume in use, which a test reading bit 8 alone
   calls clean. The repair read bit 8 alone too, and libhfs scavenged only without it, until `patches/hfsutils/0001`.
