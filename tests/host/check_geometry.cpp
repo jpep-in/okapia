@@ -486,6 +486,18 @@ static void CheckTruncation (unsigned nScale16)
                 b.nBottom - (Box.nY + (int) Box.nHeight - 1) <= 0
                     ? 0 : b.nBottom - (Box.nY + (int) Box.nHeight - 1), 0);
     }
+
+    // A no-break space (U+00A0, French « » and : ;) is not a place to break:
+    // the line breaks at the space before the word it binds. With room for
+    // "x bbbbbbbb" and no more, the old wrapper broke after the b's (two
+    // lines); the right one breaks after the x, and the b's and c's, too long
+    // together, then break where they stand (three).
+    {
+        const unsigned nWidth = GfxTextWidth (T.pBodyFont, "x bbbbbbbb") + 1;
+        const unsigned nHigh  = GfxTextWrapHeight (T.pBodyFont, nWidth, "x bbbbbbbb\xc2\xa0" "cccccccc",
+                                                   T.M.nLineHeight);
+        Expect ("lines around a no-break space", (int) (nHigh / T.M.nLineHeight), 3);
+    }
 }
 
 int main (void)

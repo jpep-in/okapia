@@ -1226,7 +1226,9 @@ static unsigned TextWrap (TSurface *pSurface, const TOkapiaFont *pFont, const TR
             PenStep (&Next, nIndex);
         }
 
-        if (nCode == ' ')
+        // A break only at a real space: NextChar draws a no-break space
+        // (U+00A0) as one, and French puts it inside « » and before : ; ? !
+        if (nCode == ' ' && *pBefore == ' ')
         {
             pBreak = p;
             Pen = Next;
