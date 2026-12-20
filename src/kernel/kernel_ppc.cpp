@@ -565,22 +565,57 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
 
     // The processor the Macintosh is told it has, before InitAll: PatchROM,
     // the nanokernel's data, Gestalt and the Name Registry all read PVR. The
-    // decoder does not, so a 750 still executes vector forms if code asks.
-    const int nCpuPpc = (int) PrefsFindInt32 ("cpuppc");
-    if (nCpuPpc == 750)
+    // decoder does not, so a 750 still executes vector forms if code asks:
+    // the choice changes what Mac OS and its programs see, not the speed of
+    // the emulation. Every processor SheepShaver's tables describe
+    // (rom_patches.cpp's cache table, name_registry.cpp's "PowerPC,…" node);
+    // the low half is a revision of the chip.
+    static const struct { int nModel; uint32 nPVR; } s_Cpus[] =
     {
-        PVR = 0x00080000;           // upstream's 750 (BeOS/main_beos.cpp)
+        { 601,  0x00010001 }, { 603,  0x00060101 },     // 603 means a 603e
+        { 604,  0x00040103 }, { 6049, 0x00090202 },     // 6049: a 604e
+        { 750,  0x00080000 },                           // upstream's 750 (BeOS/main_beos.cpp)
+        { 7400, 0x000c0000 },
+    };
+    int nCpuPpc = (int) PrefsFindInt32 ("cpuppc");
+    if (PrefsFindBool ("cpuppcauto") || nCpuPpc == 0)
+    {
+        // Auto: the newest processor the startup System names, measured in
+        // Apple System Profiler (docs/topics/engine-powerpc.md): 8.1 to 8.6
+        // show a G4 as "Unknown type" and know the G3; before 7.6 there is
+        // nothing to show it, and a 604e starts everything there.
+        THfsSystemVersion Version;
+        const char *pVolume = CardBootVolume ();
+        const unsigned nCode = pVolume[0] != '\0' && HfsSystemVersion (pVolume, &Version)
+                             ? Version.nMajor * 100 + Version.nMinor * 10 + Version.nBugfix : 0;
+        nCpuPpc = nCode == 0 || nCode >= 900 ? 7400 : nCode >= 800 ? 750 : 6049;
+        CLogger::Get ()->Write (FROM, LogNotice, "cpuppc auto: System %u, a PowerPC %d", nCode, nCpuPpc);
     }
-    else
+    extern uint32 nk2_version;
+    if (nk2_version && nCpuPpc != 7400)
     {
-        if (nCpuPpc != 7400)
+        // Mac OS 9 on the NanoKernel 2 route stops at a black screen with any
+        // other processor ("Into the 68K fire", then nothing): a G4 until that
+        // is understood, whatever was asked.
+        CLogger::Get ()->Write (FROM, LogWarning, "cpuppc %d: a NanoKernel 2 ROM starts only with a 7400 here",
+                                nCpuPpc);
+        nCpuPpc = 7400;
+    }
+    PVR = 0;
+    for (const auto &C : s_Cpus)
+    {
+        if (C.nModel == nCpuPpc)
         {
-            CLogger::Get ()->Write (FROM, LogWarning, "cpuppc %d is neither 750 nor 7400: a 7400", nCpuPpc);
+            PVR = C.nPVR;
         }
+    }
+    if (PVR == 0)
+    {
+        CLogger::Get ()->Write (FROM, LogWarning, "cpuppc %d is not a processor Okapia knows: a 7400", nCpuPpc);
+        nCpuPpc = 7400;
         PVR = 0x000c0000;
     }
-    CLogger::Get ()->Write (FROM, LogNotice, "Processor: PowerPC %s (PVR %08X)",
-                            nCpuPpc == 750 ? "750" : "7400", (unsigned) PVR);
+    CLogger::Get ()->Write (FROM, LogNotice, "Processor: PowerPC %d (PVR %08X)", nCpuPpc, (unsigned) PVR);
 
     CLogger::Get ()->Write (FROM, LogNotice, "Initialising the emulator");
     if (!InitAll (0))

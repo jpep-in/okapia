@@ -139,6 +139,28 @@ that brought a way adding its form at their head, so that every way stays readab
   `PrefsFindBool("jit68k") && 0` (`emul_op.cpp:298-299`), defaults to false (`prefs_items.cpp:108`), and its cache
   allocation is under `#if 0` (`main_unix.cpp:1022-1043`).
 
+### The processor it presents
+
+The decoder executes every instruction, AltiVec included, whatever the processor reported; `PVR` reaches only what
+the Macintosh is told: the ROM's cache table (`rom_patches.cpp:955`), Gestalt `cput` (`rom_patches.cpp:2028`),
+DriverServicesLib, the Name Registry's `PowerPC,…` node (`name_registry.cpp:146`) and the NanoKernel 2's
+`ProcessorInfo`. `kernel_ppc.cpp` sets it before `InitAll`: `cpuppcauto` (default) reads the startup volume's System
+and presents a 604e (`6049`) below 8.0, a 750 from 8.0, a 7400 from 9.0; otherwise `cpuppc`. Measured on the desktop
+on 2026-12-20, each System started with each processor and Apple System Profiler's *Processor info* read:
+
+| System | 601 | 603e | 604 | 604e | 750 | 7400 |
+|---|---|---|---|---|---|---|
+| 7.5.3, 7.5.5 | starts | starts | starts | starts | starts | starts (no Profiler before 7.6) |
+| 8.1 (English) | PowerPC 601 | 603e | 604 | 604e | PowerPC G3 | Unknown type |
+| 8.1 (French) | hangs at startup | 603e | 604 | 604e | G3 | Inconnu |
+| 8.5 | PowerPC 601 | 603e | 604 | 604e | G3 | Unknown type |
+| 8.6 (two retail volumes) | hangs at startup | 603e | 604 | 604e | G3 | Unknown type |
+| 9.0.4, 9.1, 9.2.2 | black screen | black screen | black screen | black screen | black screen | PowerPC G4 |
+
+7.6 and 8.0 were not tested (no volume); neither was the 8.6 shipped with the first G4s. The black screen on Mac OS
+9 is Okapia's, not Mac OS 9's, which ran on G3s: the NanoKernel 2 route stops after "Into the 68K fire" with any
+other `PVR`, so `kernel_ppc.cpp` presents a 7400 to a NanoKernel 2 ROM whatever was asked, with a warning.
+
 ### Periodic seam
 
 kpx_cpu never returns while the Mac runs, and upstream always had a thread beside it. `patches/macemu/0004`
@@ -344,6 +366,10 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [x] A `cpuppc` preference, the guest's processor a 750 or a 7400 (default 7400): 7.6.1 boots with a 750 and
       OkapiaBench reads `cput 00000108`, its checks those of the 7400
       ([plan](../notes/research/jit-ppc.md#the-guests-processor-cpuppc), 2026-11-28)
+- [x] The processor by System: `cpuppcauto` (default) presents a 604e, a G3 or a G4, the boot menu's **PowerPC
+      CPU** chooses; every System from 7.5.3 to 9.2.2 starts on Auto
+      ([matrix](#the-processor-it-presents), 2026-12-20)
+- [ ] Mac OS 9 on the NanoKernel 2 route with a 750: a black screen after "Into the 68K fire"
 - [x] Boot-finished signal: `Macintosh idle` from the ROM's `SynchIdleTime` patch, `IdlePatchReport()` saying
       whether it went in (2026-11-28)
 - [x] A boot from a New World ROM file, nothing supplied: Mac OS 8.6 from its own `Mac OS ROM` 1.4, the 8.5 CD from

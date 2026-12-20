@@ -47,7 +47,10 @@ Read the [68K engine notes](../topics/engine-68k.md#the-translator-okapia_jit_ar
 
 Okapia’s PowerPC engine emulates a **PowerPC 7400 (G4)** by default, including its **AltiVec** vector instructions.
 Mac OS 9.2.2 uses those instructions to blend anti-aliased text. Visibility of the feature to classic software
-depends on the System and ROM. A G3/750 profile is available through `cpuppc 750`.
+depends on the System and ROM. The boot menu's **Settings → PowerPC CPU** chooses what the Macintosh is told it has;
+**Auto** presents a 604e up to Mac OS 7.6.1, a G3 to Mac OS 8.0–8.6 (whose Apple System Profiler shows a G4 as
+"Unknown type") and a G4 to Mac OS 9. The choice changes what Mac OS and its programs see, not the speed of the
+emulation.
 
 The PowerPC engine has its own optional **AArch64 JIT**. On both hosts, build with `OKAPIA_JIT_PPC=1` and enable
 `jitppc true`. The translator runs supported instructions in host code, including selected AltiVec loads and

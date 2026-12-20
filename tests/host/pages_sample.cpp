@@ -38,6 +38,7 @@ void SettingsSample (TSettings *p)
     // The PowerPC one built in and off: both states on one page.
     p->V.bJitPpc = false;
     p->bJitPpcAvailable = true;
+    p->V.nCpuPpc = 0;                   // Auto
     // Everything but USB, which is what a Pi 3 offers — the awkward case, since
     // it is the one where an entry has to be there and unusable.
     p->nSoundAvailable = (1u << SoundOff) | (1u << SoundHDMI) | (1u << SoundJack);

@@ -49,7 +49,7 @@ struct TFirmwareStartup
     char Sound[16];                 // the device is chosen as the engine starts
     bool bNoSound;
     int  nBootDriver;
-    int  nCpuPpc;                   // the PowerPC engine's processor: InitAll reads it
+    int  nCpuPpc;                   // the PowerPC engine's processor, 0 for cpuppcauto: InitAll reads it
     bool bJitPpc;                   // its translator: fixed at init_emul_ppc
 };
 void FirmwareStartupRead (TFirmwareStartup *pOut);

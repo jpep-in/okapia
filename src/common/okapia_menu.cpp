@@ -517,6 +517,7 @@ static void LoadSettings (TSettings *pSettings)
     // Read when the PowerPC engine starts and fixed until the board resets: a
     // change in the window of an in-place restart resets it (FirmwareStartupSame).
     pSettings->V.bJitPpc = PrefsFindBool ("jitppc");
+    pSettings->V.nCpuPpc = PrefsFindBool ("cpuppcauto") ? 0 : (int) PrefsFindInt32 ("cpuppc");
 #ifdef OKAPIA_TRANSLATOR_PPC
     pSettings->bJitPpcAvailable = true;
 #else
@@ -567,6 +568,11 @@ static void StoreSettings (const TSettings *pSettings)
     PrefsReplaceBool ("bootmenu", pSettings->V.bBootMenu);
     PrefsReplaceBool ("jit", pSettings->V.bJit);
     PrefsReplaceBool ("jitppc", pSettings->V.bJitPpc);
+    PrefsReplaceBool ("cpuppcauto", pSettings->V.nCpuPpc == 0);
+    if (pSettings->V.nCpuPpc != 0)
+    {
+        PrefsReplaceInt32 ("cpuppc", pSettings->V.nCpuPpc);
+    }
     PrefsReplaceString ("extfs", pSettings->V.bShared
                                  ? (pSettings->V.SharedPath[0] != '\0'
                                     ? pSettings->V.SharedPath : SHARED_PATH)
@@ -575,7 +581,7 @@ static void StoreSettings (const TSettings *pSettings)
 
     HostLog (FROM, HostLogNotice,
                             "Settings: %u MB, sound %s, language %s, %s, %s, "
-                            "jit %s, jitppc %s",
+                            "jit %s, jitppc %s, cpuppc %d",
                             pSettings->V.nMemoryMB,
                             SOUND_NAMES[pSettings->V.nSound],
                             StringsCode ((TLanguage) pSettings->V.nLanguage),
@@ -584,7 +590,7 @@ static void StoreSettings (const TSettings *pSettings)
                             pSettings->V.bBootMenu ? "boot menu always"
                                                    : "boot menu on Option",
                             pSettings->V.bJit ? "on" : "off",
-                            pSettings->V.bJitPpc ? "on" : "off");
+                            pSettings->V.bJitPpc ? "on" : "off", pSettings->V.nCpuPpc);
 }
 
 /*
@@ -1147,7 +1153,7 @@ void FirmwareStartupRead (TFirmwareStartup *pOut)
     snprintf (pOut->Sound, sizeof pOut->Sound, "%s", pSound != 0 ? pSound : "");
     pOut->bNoSound    = PrefsFindBool ("nosound");
     pOut->nBootDriver = (int) PrefsFindInt32 ("bootdriver");
-    pOut->nCpuPpc     = (int) PrefsFindInt32 ("cpuppc");
+    pOut->nCpuPpc     = PrefsFindBool ("cpuppcauto") ? 0 : (int) PrefsFindInt32 ("cpuppc");
     pOut->bJitPpc     = PrefsFindBool ("jitppc");
 }
 
@@ -1693,6 +1699,7 @@ static void ChooserChanged (TScreen *pScreen)
 // Answered by the settings page and handled by the window, which owns the
 // alerts. Far from the page chrome's and the chooser's answers.
 static const int AnswerClockHelp = 2000;
+static const int AnswerCpuHelp   = 2004;
 
 static int SettingsAdapter (int nIndex)
 {
@@ -1719,6 +1726,9 @@ static int SettingsAdapter (int nIndex)
 
     case SettingsClockHelp:
         return AnswerClockHelp;
+
+    case SettingsCpuHelp:
+        return AnswerCpuHelp;
 
     case SettingsClock:
         // What the page shows is what the clock does: the hour moves with
@@ -2206,6 +2216,10 @@ static TFirmwareResult RunScreens (TSurface *pOutput, const TTheme *pTheme)
         case AnswerClockHelp:
             Tell (pOutput, &Shadow, pTheme, StrClockGroup,
                   HostClockIsHosts () ? StrClockHelpDesktop : StrClockHelp);
+            break;
+
+        case AnswerCpuHelp:
+            Tell (pOutput, &Shadow, pTheme, StrCpuPpc, StrCpuHelp);
             break;
 
         case PageAnswerBootMenu:

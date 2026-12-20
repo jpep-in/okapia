@@ -71,9 +71,12 @@ End to the ends, and the rectangle is `ThemeSliderLegend()` taller than a field 
 
 **Settings**: memory, screen refresh (frameskip), mouse resolution, sound output and language, two to a row; beside
 the memory, the two engines' experimental translators, **JIT** (`jit`) followed by "(68K only)" and **JIT** (`jitppc`)
-followed by "(PowerPC only)"; then
-two groups, framed and named as the Views control panel of System 7 frames its own: **Folder sharing** (share, the
-folder on the card, the volume's name on the Mac) and **Date & Time** (below). A setting that needs an Okapia restart
+followed by "(PowerPC only)"; under them **PowerPC CPU** (`cpuppcauto`, `cpuppc`: Auto, 604e, G3, G4) and its (i),
+which says what Auto picks and that the choice changes no speed
+([PowerPC engine](engine-powerpc.md#the-processor-it-presents)); then the sound, and on a desktop the network on a
+fourth row; then two groups, framed and named as the Views control panel of System 7 frames its own: **Folder
+sharing** (share, the folder on the card and the volume's name on the Mac, on one line since the desktop's fourth row
+took the second) and **Date & Time** (below). A setting that needs an Okapia restart
 (only memory) is marked `*` and Start becomes **Save and restart**, with "* Restart required" beside it. There is deliberately no resolution: Mac OS owns the screen
 mode (Monitors).
 
@@ -438,6 +441,11 @@ levels — note, caution, stop — because they are a promise about consequences
   because Helvetica declares an ascent of 11 and draws É on 12 rows: cells are now sized on the glyphs.
 - **2026-09-02** — The specimen paginates: a document is paginated, and four rounds were lost trimming content
   to fit one page.
+- **2026-12-20** — The PowerPC processor joined Settings, between the translators and the sound: a fourth row at
+  the left overflowed 640×480, and the right column is where the PowerPC engine's other setting already is. The
+  folder sharing went onto one line to give a desktop's network its fourth row. `cpuppcauto` is a key of its own
+  rather than `cpuppc 0`: every card saved before held `cpuppc 7400`, the old default, and would never have reached
+  Auto.
 - **2026-11-12** — The chooser, the settings and the information pane became pages of one tabbed window, and a fourth
   page for the network. Settings lost Save and Cancel to the window's Start; the information pane lost Back.
 - **2026-11-12** — A fifth page, Date & Time. The zone and the time server went into Settings first and pushed the

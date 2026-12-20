@@ -427,7 +427,7 @@ static int Find (TWidgetType Type, const char *pText)
 // The nth pop-up on the page, in layout order — which is the order they are
 // read in, and the only stable way to name one: their text is their value.
 // The nth popup down the settings page, in the order it lays them out:
-// 0 memory, 1 screen refresh, 2 mouse, 3 sound, 4 language. Positional, so
+// 0 memory, 1 mouse, 2 PowerPC processor, 3 language, 4 sound. Positional, so
 // inserting a row shifts everything below it — which is exactly what happened
 // when the mouse row arrived, and the four failures all said "sound" while
 // meaning "the row above sound".
@@ -597,8 +597,8 @@ int main (void)
     // Off is first, so a value that cannot be read leaves the machine silent —
     // a device claimed and not working is what froze the guest once already.
     Expect (SoundOff == 0, "sound off is the first value");
-    Choose (Popup (2), SoundHDMI);
-    SettingsOperate (&s_Settings, Popup (2));
+    Choose (Popup (4), SoundHDMI);
+    SettingsOperate (&s_Settings, Popup (4));
     Expect (s_Settings.V.nSound == SoundHDMI, "the HDMI output can be chosen");
 
     // A board without USB audio shows the entry and greys it. An option that
@@ -608,11 +608,51 @@ int main (void)
     {
         TWidget *pW = 0;
         SettingsWidgets (&pW);
-        const TWidget &Menu = pW[Popup (2)];
+        const TWidget &Menu = pW[Popup (4)];
         Expect ((Menu.pItems[SoundUSB].nState & StateDisabled) != 0,
                 "without USB, the entry is there and disabled");
         Expect ((Menu.pItems[SoundJack].nState & StateDisabled) == 0,
                 "and the headphone jack is not");
+    }
+
+    // The PowerPC processor: Auto, 604e, G3, G4, in the right column between
+    // the translators and the sound, its (i) after it.
+    {
+        TWidget *pW = 0;
+        const unsigned n = SettingsWidgets (&pW);
+        const int nCpu = Popup (2);
+        const int nSound = Popup (4);
+        Expect (pW[nCpu].nItems == 4 && pW[nCpu].nChoice == 0, "the processor offers four, Auto chosen");
+        Expect (pW[nCpu].Rect.nX == pW[nSound].Rect.nX
+                && pW[nCpu].Rect.nY < pW[nSound].Rect.nY, "above the sound, in its column");
+        Choose (nCpu, 2);
+        SettingsOperate (&s_Settings, nCpu);
+        Expect (s_Settings.V.nCpuPpc == 750, "the G3 is cpuppc 750");
+        Expect (!SettingsNeedsRestart (&s_Settings), "and asks for no restart");
+        int nHelp = -1;
+        for (unsigned i = 0; i < n && nHelp < 0; i++)
+        {
+            if (pW[i].Type == WidgetIconButton && pW[i].Paint == OkapiaPaintInfo) nHelp = (int) i;
+        }
+        Expect (nHelp >= 0 && pW[nHelp].Rect.nX > pW[nCpu].Rect.nX
+                && pW[nHelp].Rect.nY >= pW[nCpu].Rect.nY
+                && pW[nHelp].Rect.nY < pW[nCpu].Rect.nY + (int) pW[nCpu].Rect.nHeight,
+                "an (i) after it on its line");
+        Expect (nHelp >= 0 && SettingsOperate (&s_Settings, nHelp) == SettingsCpuHelp,
+                "which asks for the note on what the choice changes");
+
+        // A model the file holds and the menu does not offer is shown as itself.
+        TSettings Other;
+        SettingsSample (&Other);
+        Other.V.nCpuPpc = 604;
+        Other.Opened = Other.V;
+        SettingsDraw (&s_Surface, &Other);
+        SettingsWidgets (&pW);
+        const TWidget &M = pW[Popup (2)];
+        Expect (M.nItems == 5 && M.nChoice == 4 && strcmp (M.pItems[4].pText, "PowerPC 604") == 0,
+                "a file's 604 is a fifth line, chosen");
+        s_Settings.V.nCpuPpc = 0;
+        SettingsDraw (&s_Surface, &s_Settings);
     }
 
     // The 68k engine's translator, read at every start of the Macintosh.

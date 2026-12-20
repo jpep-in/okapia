@@ -137,6 +137,9 @@ language	Language	Langue
 jit	JIT	JIT
 only_68k	(68K only)	(68K seulement)
 only_ppc	(PowerPC only)	(PowerPC seulement)
+cpu_ppc	PowerPC CPU	Processeur PPC
+cpu_auto	Auto	Auto
+cpu_help	Auto chooses the processor from the startup System:\n– up to Mac OS 7.6.1: PowerPC 604e\n– Mac OS 8.0 to 8.6: PowerPC G3. These versions do not recognise the G4: Apple System Profiler shows it as “Unknown type”.\n– Mac OS 9: PowerPC G4\n\nThe choice does not change the speed of the emulation.\n\nIt changes what Mac OS and programs see:\n– with a G4, programs that have AltiVec routines use them\n– some programs do not install without a G3 or a G4\n\nMac OS 9 starts here only with a G4. Okapia therefore presents a G4 to Mac OS 9, whatever the choice.	Auto choisit le processeur selon le système de démarrage :\n– jusqu’à Mac OS 7.6.1 : PowerPC 604e\n– Mac OS 8.0 à 8.6 : PowerPC G3. Ces versions ne reconnaissent pas le G4 : Apple System Profiler l’affiche comme « inconnu ».\n– Mac OS 9 : PowerPC G4\n\nLe choix ne change pas la vitesse de l’émulation.\n\nIl change ce que voient Mac OS et les logiciels :\n– avec un G4, les logiciels qui ont des routines AltiVec les utilisent\n– certains logiciels ne s’installent pas sans G3 ou G4\n\nMac OS 9 ne démarre ici qu’avec un G4. Okapia présente donc un G4 à Mac OS 9, quel que soit le choix.
 boot_menu	Show this menu at startup	Afficher ce menu au démarrage
 boot_menu_hint	Press Alt during startup to show this menu	Appuyez sur Alt pendant le démarrage pour afficher ce menu
 boot_menu_hint_desktop	Hold Option at startup to show this menu	Maintenez Option au démarrage pour afficher ce menu

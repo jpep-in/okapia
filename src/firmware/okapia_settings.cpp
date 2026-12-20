@@ -9,6 +9,7 @@
 #include "okapia_page.h"
 #include "okapia_strings.h"
 #include "okapia_datetime.h"
+#include "okapia_icons.h"
 
 static const unsigned MAX_WIDGETS = 40;
 static TWidget s_Widgets[MAX_WIDGETS];
@@ -21,6 +22,8 @@ static int s_nLanguage = -1;
 static int s_nNetwork  = -1;
 static int s_nJit      = -1;
 static int s_nJitPpc   = -1;
+static int s_nCpuPpc   = -1;
+static int s_nCpuHelp  = -1;
 static int s_nShared   = -1;
 static int s_nPath     = -1;
 static int s_nName     = -1;
@@ -54,6 +57,49 @@ static unsigned   s_SoundMap[SoundOutputCount];
 static unsigned   s_nSoundShown = SoundOutputCount;
 static TListItem  s_LanguageItems[LanguageCount];
 static TListItem  s_NetworkItems[2];
+
+// The PowerPC processors offered, Auto first; a fifth line names a model the
+// file holds and the menu does not offer (601, 603, 604 — a test's), so the
+// menu says what pressing Start will do rather than the nearest thing.
+static const int CPU_PPC[]       = { 0, 6049, 750, 7400 };
+static const char *const CPU_PPC_TEXT[] = { 0, "PowerPC 604e", "PowerPC G3", "PowerPC G4" };
+static const unsigned CPU_PPC_COUNT = sizeof CPU_PPC / sizeof CPU_PPC[0];
+static char       s_CpuOther[24];
+static TListItem  s_CpuItems[CPU_PPC_COUNT + 1];
+static unsigned   s_nCpuShown = CPU_PPC_COUNT;
+
+static void CpuItems (const TSettings *pSettings)
+{
+    for (unsigned i = 0; i < CPU_PPC_COUNT; i++)
+    {
+        s_CpuItems[i] = {};
+        s_CpuItems[i].pText = i == 0 ? Str (StrCpuAuto) : CPU_PPC_TEXT[i];
+    }
+    s_nCpuShown = CPU_PPC_COUNT;
+    for (unsigned i = 0; i < CPU_PPC_COUNT; i++)
+    {
+        if (CPU_PPC[i] == pSettings->V.nCpuPpc)
+        {
+            return;
+        }
+    }
+    unsigned n = StrAppend (s_CpuOther, sizeof s_CpuOther, 0, "PowerPC ");
+    StrAppendNumber (s_CpuOther, sizeof s_CpuOther, n, (unsigned) pSettings->V.nCpuPpc);
+    s_CpuItems[s_nCpuShown] = {};
+    s_CpuItems[s_nCpuShown++].pText = s_CpuOther;
+}
+
+static int CpuIndex (int nCpu)
+{
+    for (unsigned i = 0; i < CPU_PPC_COUNT; i++)
+    {
+        if (CPU_PPC[i] == nCpu)
+        {
+            return (int) i;
+        }
+    }
+    return (int) CPU_PPC_COUNT;         // the fifth line, the file's own
+}
 
 // The nearest offered value, so a card carrying something we do not list — set
 // by hand, or by a later version — comes back as the closest thing on the menu
@@ -220,6 +266,10 @@ void SettingsSync (TSettings *pSettings)
     }
     WidgetSetState (&s_Widgets[s_nJitPpc], nJitPpc);
 
+    CpuItems (pSettings);
+    s_Widgets[s_nCpuPpc].nItems  = s_nCpuShown;
+    s_Widgets[s_nCpuPpc].nChoice = CpuIndex (pSettings->V.nCpuPpc);
+
     WidgetSetState (&s_Widgets[s_nShared],
                     pSettings->V.bShared ? StateChecked : StateNormal);
 
@@ -319,17 +369,21 @@ void SettingsDraw (TSurface *pSurface, TSettings *pSettings)
 
     // The Okapia things, two to a row: five menus on five rows left no room for
     // the groups under them at 640x480. Each column measures its own labels.
+    // The right column: the translators, the processor under them (both the
+    // PowerPC Macintosh's), the sound, and a desktop's network on a fourth row.
     static const TStringId Left[]  = { StrMemory, StrMouseDpi, StrLanguage };
-    static const TStringId Right[] = { StrSound, StrTabNetwork };
+    static const TStringId Right[] = { StrCpuPpc, StrSound, StrTabNetwork };
     const unsigned nLeft  = Widest (pTheme, Left, 3, " *");
-    const unsigned nRight = Widest (pTheme, Right, pSettings->bNetworkOffered ? 2 : 1, 0);
+    const unsigned nRight = Widest (pTheme, Right, pSettings->bNetworkOffered ? 3 : 2, 0);
+    const unsigned nRows  = pSettings->bNetworkOffered ? 4 : 3;
 
     // One label carries the mark, so one buffer holds it. It has to outlive
     // this function: a component keeps the pointer it was given.
     static char Marked[48];
     StrAppend (Marked, sizeof Marked, StrAppend (Marked, sizeof Marked, 0, Str (StrMemory)), " *");
 
-    for (unsigned nRow = 0; nRow < 3; nRow++)
+    s_nNetwork = -1;
+    for (unsigned nRow = 0; nRow < nRows; nRow++)
     {
         const TRect Band = LayoutRow (&Layout, nPopup, StateFocused);
         const unsigned nHalf = (Band.nWidth - 2 * pTheme->M.nGap) / 2;
@@ -344,26 +398,40 @@ void SettingsDraw (TSurface *pSurface, TSettings *pSettings)
             break;
 
         case 1:
+        {
             Popup (&s_Page, Labelled (&s_Page, A, nLeft, Str (StrMouseDpi)), &s_nMouse,
                    s_MouseItems, MOUSE_DPI_COUNT);
+            // The menu, then (i): what the choice changes and what Auto picks,
+            // which no label here has room to say.
+            // The menu starts where the sound's does, the icon taken off its end.
+            const unsigned nIcon = pTheme->M.nLineHeight;
+            const TRect Rest = Labelled (&s_Page, B, nRight, Str (StrCpuPpc));
+            const unsigned nMenu = Rest.nWidth - nIcon - pTheme->M.nGap;
+            s_nCpuHelp = (int) s_Page.nCount;
+            PageAdd (&s_Page, WidgetIconButton,
+                     Rect (Rest.nX + (int) (nMenu + pTheme->M.nGap), B.nY + (int) (B.nHeight - nIcon) / 2,
+                           nIcon, nIcon), 0, StateNormal)->Paint = OkapiaPaintInfo;
+            CpuItems (pSettings);
+            Popup (&s_Page, Rect (Rest.nX, Rest.nY, nMenu, Rest.nHeight), &s_nCpuPpc,
+                   s_CpuItems, s_nCpuShown);
+            break;
+        }
+
+        case 2:
+            Popup (&s_Page, Labelled (&s_Page, A, nLeft, Str (StrLanguage)), &s_nLanguage,
+                   s_LanguageItems, LanguageCount);
             SoundItems (pSettings);
             Popup (&s_Page, Labelled (&s_Page, B, nRight, Str (StrSound)), &s_nSound,
                    s_SoundItems, s_nSoundShown);
             break;
 
         default:
-            Popup (&s_Page, Labelled (&s_Page, A, nLeft, Str (StrLanguage)), &s_nLanguage,
-                   s_LanguageItems, LanguageCount);
-            s_nNetwork = -1;
-            if (pSettings->bNetworkOffered)
-            {
-                s_NetworkItems[0] = {};
-                s_NetworkItems[0].pText = Str (StrNetOff);
-                s_NetworkItems[1] = {};
-                s_NetworkItems[1].pText = Str (StrNetShared);
-                Popup (&s_Page, Labelled (&s_Page, B, nRight, Str (StrTabNetwork)), &s_nNetwork,
-                       s_NetworkItems, 2);
-            }
+            s_NetworkItems[0] = {};
+            s_NetworkItems[0].pText = Str (StrNetOff);
+            s_NetworkItems[1] = {};
+            s_NetworkItems[1].pText = Str (StrNetShared);
+            Popup (&s_Page, Labelled (&s_Page, B, nRight, Str (StrTabNetwork)), &s_nNetwork,
+                   s_NetworkItems, 2);
             break;
         }
         LayoutRowGap (&Layout);
@@ -373,14 +441,14 @@ void SettingsDraw (TSurface *pSurface, TSettings *pSettings)
 
     // The two groups share one label column, so their fields line up.
     // The tick boxes stand in that column too, so they count with their box.
-    static const TStringId Inner[] = { StrVolumeName, StrTimeZone };
-    unsigned nInner = Widest (pTheme, Inner, 2, 0);
+    static const TStringId Inner[] = { StrTimeZone };
+    unsigned nInner = Widest (pTheme, Inner, 1, 0);
     static const TStringId Ticks[] = { StrShare, StrNetTime };
     const unsigned nTicks = Widest (pTheme, Ticks, 2, 0) + pTheme->M.nCheckSize + pTheme->M.nGap;
     nInner = nTicks > nInner ? nTicks : nInner;
 
-    // The shared folder: whether and where on one line, what the Macintosh
-    // calls it on the next — three controls and one idea, framed as one.
+    // The shared folder: whether, where, and what the Macintosh calls it, on
+    // one line — three controls and one idea, framed as one.
     {
         TPageGroup Group;
         PageGroupBegin (&s_Page, &Group, Str (StrSharedGroup));
@@ -395,17 +463,26 @@ void SettingsDraw (TSurface *pSurface, TSettings *pSettings)
                      nTick, pTheme->M.nCheckSize);
         s_nShared = (int) s_Page.nCount;
         PageAdd (&s_Page, WidgetCheckbox, Tick, Str (StrShare), StateNormal);
+        // The path, then the name on the same line: a desktop's fourth row of
+        // menus above (its network) took the second line's room at 640x480.
+        const TRect Rest = RowRest (&Band, StateFocused);
+        const unsigned nName = GfxTextWidth (pTheme->pBodyFont, Str (StrVolumeName)) + pTheme->M.nGap;
+        const unsigned nField = (Rest.nWidth - nName - pTheme->M.nGap) / 2;
         s_nPath = (int) s_Page.nCount;
-        TWidget *p = PageAdd (&s_Page, WidgetField, RowRest (&Band, StateFocused),
+        TWidget *p = PageAdd (&s_Page, WidgetField, Rect (Rest.nX, Rest.nY, nField, Rest.nHeight),
                               pSettings->V.SharedPath, StateNormal);
         p->pEdit     = pSettings->V.SharedPath;
         p->nEditSize = SETTINGS_PATH;
-        LayoutRowGap (&Layout);
-
-        const TRect R = Labelled (&s_Page, LayoutRow (&Layout, pTheme->M.nFieldHeight, StateFocused),
-                                  nInner, Str (StrVolumeName));
+        const int nNameX = Rest.nX + (int) (nField + pTheme->M.nGap);
+        PageAdd (&s_Page, WidgetLabel,
+                 Rect (nNameX, Rest.nY + (int) (Rest.nHeight - pTheme->M.nLineHeight) / 2,
+                       nName, pTheme->M.nLineHeight),
+                 Str (StrVolumeName), StateNormal);
         s_nName = (int) s_Page.nCount;
-        p = PageAdd (&s_Page, WidgetField, R, pSettings->V.SharedName, StateNormal);
+        p = PageAdd (&s_Page, WidgetField,
+                     Rect (nNameX + (int) nName, Rest.nY,
+                           Rest.nWidth - nField - pTheme->M.nGap - nName, Rest.nHeight),
+                     pSettings->V.SharedName, StateNormal);
         p->pEdit     = pSettings->V.SharedName;
         p->nEditSize = SETTINGS_NAME;
         PageGroupEnd (&s_Page, &Group);
@@ -502,6 +579,18 @@ TSettingsAction SettingsOperate (TSettings *pSettings, int nIndex)
         {
             pSettings->V.bJitPpc = !pSettings->V.bJitPpc;
         }
+    }
+    else if (nIndex == s_nCpuPpc)
+    {
+        const int n = s_Widgets[s_nCpuPpc].nChoice;
+        if (n >= 0 && n < (int) CPU_PPC_COUNT)
+        {
+            pSettings->V.nCpuPpc = CPU_PPC[n];
+        }
+    }
+    else if (nIndex == s_nCpuHelp)
+    {
+        return SettingsCpuHelp;
     }
     else if (nIndex == s_nShared)
     {

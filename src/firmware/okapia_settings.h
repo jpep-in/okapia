@@ -64,6 +64,11 @@ struct TSettingsValues
     // engine starts; a change at an in-place restart resets the board
     // (FirmwareStartupSame). Here for the same reason as bJit.
     bool     bJitPpc;
+    // The processor the PowerPC Macintosh is told it has: 0 for Auto
+    // (preference cpuppcauto), else the model in cpuppc (6049 is a 604e). Here because what
+    // Apple System Profiler says of a G4 under Mac OS 8 is the first thing
+    // anyone checks, and the answer depends on the System chosen.
+    int      nCpuPpc;
     bool     bShared;                   // the shared folder is offered at all
     char     SharedPath[SETTINGS_PATH]; // where it is on the card
     char     SharedName[SETTINGS_NAME]; // what the Mac calls it on the desktop
@@ -111,7 +116,8 @@ enum TSettingsAction
     SettingsRelayout,
     // The zone or the time server changed: the clock may be told at once.
     SettingsClock,
-    SettingsClockHelp                   // the date's (i): say how the clock is kept
+    SettingsClockHelp,                  // the date's (i): say how the clock is kept
+    SettingsCpuHelp                     // the processor's (i): say what the choice changes
 };
 
 // Whether what has been changed needs the board to start again — as opposed to

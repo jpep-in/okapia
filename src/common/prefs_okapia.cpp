@@ -120,7 +120,10 @@ prefs_desc platform_prefs_items[] = {
 	// The processor the PowerPC Macintosh is told it has (its PVR). Declared in
 	// both engines' lists: the firmware reads and saves the 68k's, and an
 	// undeclared key would be dropped there and never compared at a restart.
-	{"cpuppc", TYPE_INT32, false, "the processor the PowerPC Macintosh reports: 750 (G3) or 7400 (G4)"},
+	{"cpuppc", TYPE_INT32, false, "the processor the PowerPC Macintosh reports when cpuppcauto is false: 6049 (604e), 750 (G3) or 7400 (G4)"},
+	// Declared in both lists for the same reason. A key of its own, as modelidauto,
+	// because every card saved before it holds "cpuppc 7400", the old default.
+	{"cpuppcauto", TYPE_BOOLEAN, false, "present the processor the startup System knows best: 604e, G3 or G4"},
 	// The PowerPC translator (patches/macemu/0027), experimental. Declared in
 	// both engines' lists, as cpuppc: the PowerPC engine copies it onto
 	// SheepShaver's own "jit", which the card's 68k "jit" would otherwise set.
@@ -249,8 +252,10 @@ void AddPlatformPrefsDefaults(void)
 	PrefsReplaceInt32("cpu", 4);		// 68040
 	// What upstream SheepShaver reports whenever it emulates (main_unix.cpp);
 	// write_prefs writes every declared integer, so without a default every
-	// save would write "cpuppc 0"
+	// save would write "cpuppc 0". Used only with cpuppcauto false.
 	PrefsReplaceInt32("cpuppc", 7400);
+	// The processor the startup System knows best (kernel_ppc.cpp).
+	PrefsReplaceBool("cpuppcauto", true);
 	PrefsReplaceBool("fpu", true);		// a 68040 always has one
 
 #ifdef CIRCLE_QEMU
