@@ -429,6 +429,11 @@ the host and the menu stay undefined and meet the shared objects at the final li
   pointer had last been over it. `CaptureAt` asks the system (`SDL_GetGlobalMouseState`, less the window's
   position). Measured on 2026-12-20: a click sent to the window at 300,568 with the pointer elsewhere came as
   602,368; a real click at 307,538 is placed at 307,538, and stays there across Finder and back.
+- **Every click takes its position from the system** (`HandleEvent`, uncaptured): the stale position above also hit
+  the menus, a chooser or another application having been over the window; and `HostPick` raises the window when
+  the chooser closes, an inactive window's first click being only the one that activates it. Reported 2026-12-20:
+  the welcome page's Continue took two clicks after a workspace was chosen; not reproduced with scripted clicks,
+  which move the pointer before each.
 - **The first move after a capture is not the hand's**: captured, SDL takes the hidden pointer to the window's
   centre and macOS counts that jump in the next delta (-266,154 for a capture at 252,538 of a 1024x768 window, the
   jump being -260,154); come back by Command-Tab after moving over a window that covered Okapia, the first delta

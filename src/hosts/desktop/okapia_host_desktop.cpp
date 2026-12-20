@@ -1433,6 +1433,14 @@ static void SDLCALL PickOnMainThread (void *pData)
     SDL_DestroyProperties (Props);
 }
 
+static void SDLCALL RaiseOnMainThread (void *)
+{
+    if (s_pWindow != 0)
+    {
+        SDL_RaiseWindow (s_pWindow);
+    }
+}
+
 bool HostPick (THostPick What, const char *pTitle, char *pOut, unsigned nSize)
 {
     if (DesktopScriptPick (pOut, nSize))
@@ -1453,6 +1461,9 @@ bool HostPick (THostPick What, const char *pTitle, char *pOut, unsigned nSize)
     }
     SDL_WaitSemaphore (Job.pDone);
     SDL_DestroySemaphore (Job.pDone);
+    // The window made key again: a chooser that leaves it inactive turns the
+    // next click into the one that activates it, which macOS does not pass on.
+    SDL_RunOnMainThread (RaiseOnMainThread, 0, false);
     (void) PickAnswered;
     return Job.bChosen;
 }
@@ -1591,6 +1602,20 @@ const char *HostCardLocation (void)
 static void HandleEvent (SDL_Event &Event)
 {
     const bool bMac = s_bMacInput;
+    if ((Event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || Event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+        && s_pWindow != 0 && !s_bCaptured)
+    {
+        // Where the button really is: SDL gives it the last position a motion
+        // reported, and none reaches the window while a chooser or another
+        // application is over it, so the first click after one landed where
+        // the pointer had been before (the welcome page's Continue took two).
+        float fGX, fGY;
+        int nWX, nWY;
+        SDL_GetGlobalMouseState (&fGX, &fGY);
+        SDL_GetWindowPosition (s_pWindow, &nWX, &nWY);
+        Event.button.x = fGX - (float) nWX;
+        Event.button.y = fGY - (float) nWY;
+    }
     if (!bMac && s_pRenderer != 0)
     {
         SDL_ConvertEventToRenderCoordinates (s_pRenderer, &Event);
