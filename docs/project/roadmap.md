@@ -65,7 +65,8 @@ releases. Details live in [Releases](../contributing/release.md) and [Website](.
 
 ## Known defects
 
-Found and not yet fixed — each is tracked in its topic:
+Found and not yet fixed — each is tracked in its topic; [Known issues](known-issues.md) lists them all, by
+platform and date, to be tried again:
 
 - **System 7.1: one crash with odd sound from the jack** ([Sound](../topics/sound.md),
   [68k engine](../topics/engine-68k.md)); System 7.0 and 7.1 have no sound without the Sound Manager 3

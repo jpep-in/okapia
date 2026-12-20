@@ -408,10 +408,10 @@ the host and the menu stay undefined and meet the shared objects at the final li
 - [x] Window size from the Display page: sizes, Fill the screen, full screen, typed; no mouse resizing (2026-11-22)
 - [x] Full screen's menu bar shown by Control-Command, hidden by a click (2026-11-22)
 - [x] Engine switch after a PowerPC restart: the new process starts the menu's answer (2026-11-22)
-- [ ] Restart from Mac OS back to the menu, tried by hand (68k: `MacRestarted()`; PowerPC: `reboot()`)
-- [ ] Mac OS 8.6's sound: no source ever opened (`0 sources`) while 7.6.1 on the PowerPC plays
+- [x] Restart from Mac OS back to the menu, tried by hand (68k: `MacRestarted()`; PowerPC: `reboot()`) (2026-12-20)
 - [ ] The Mac's resolution following the window live: a guest-side extension (Display Manager), a study
-- [ ] The Macintosh's own sound heard (only the chime was checked), and traffic through slirp from a Mac OS with TCP/IP
+- [x] The Macintosh's own sound heard, Mac OS 8.6 included (by hand, 2026-12-20)
+- [ ] Traffic through slirp from a Mac OS with TCP/IP
 - [x] A flush policy for the disk images (2026-11-26): `sys_unix_desktop.cpp` compiles upstream's `sys_unix.cpp`
       with `Sys_write` and `Sys_close` renamed, a barrier (`F_BARRIERFSYNC`) after every write to a writable image
       and `F_FULLFSYNC` at its close; a write the host does not confirm is a failed write for the guest. A volume

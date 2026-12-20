@@ -37,6 +37,7 @@ the "Pitfalls" section there is what previous sessions paid for.
 | [Decisions](project/decisions.md) | What is settled, why, and what would reopen it |
 | [Architecture](project/architecture.md) | Layers, the merged image, what exists once, memory, timing, repository layout |
 | [Roadmap](project/roadmap.md) | Where each topic stands, and the milestones |
+| [Known issues](project/known-issues.md) | Defects seen and not fixed, to try again, by platform and date |
 | [Glossary](project/glossary.md) | The vocabulary of the Macintosh, Circle and the two emulators |
 
 ### Using Okapia
