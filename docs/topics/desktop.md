@@ -187,7 +187,14 @@ Trampoline's products, so Mac OS 9.1 and later quit; and the log, the only one t
 **The Macintosh.** The startup volume's System starts as on the Pi, in the window, through the same compositor (an
 integer scale, centred).
 
-- **Mouse**: a click in the window gives the pointer to the Macintosh; Control-Command gives it back.
+- **Mouse**: a click in the window gives the pointer to the Macintosh, put where the host's was (`CaptureAt`:
+  the window's point taken to the Mac's screen by `MacPoint`, then `DesktopMacMouseAt`, the `--mac-at` path), not
+  where the Mac left its own, the top-left corner at a session's first click; Control-Command gives it back, the
+  host's put where the Mac's is (`Release`, from `Mouse` read by `DesktopMacMouseWhere`): captured, SDL keeps the
+  hidden host pointer at the window's centre, and SDL's own release puts it back by its count of the moves, which
+  the Mac's acceleration does not follow. Leaving Okapia (Command-Tab, another application) gives it back the same
+  way; coming back with the host's pointer over the window gives it to the Mac again, there, and a click does
+  otherwise.
 - **Keyboard**: goes to the Macintosh as a USB keyboard's reports, through the Pi's table (`BasiliskII.keycodes`
   included).
 - **Command is the Macintosh's.** The application's own shortcuts — Quit, Hide, Minimize and the rest SDL puts in
@@ -417,6 +424,17 @@ the host and the menu stay undefined and meet the shared objects at the final li
 
 ## Pitfalls
 
+- **A click's coordinates are not where it happened**: SDL gives a button the last position a motion reported, and
+  a window that is not active is told of no motion, so the click that brings Okapia back carried wherever the
+  pointer had last been over it. `CaptureAt` asks the system (`SDL_GetGlobalMouseState`, less the window's
+  position). Measured on 2026-12-20: a click sent to the window at 300,568 with the pointer elsewhere came as
+  602,368; a real click at 307,538 is placed at 307,538, and stays there across Finder and back.
+- **The first move after a capture is not the hand's**: captured, SDL takes the hidden pointer to the window's
+  centre and macOS counts that jump in the next delta (-266,154 for a capture at 252,538 of a 1024x768 window, the
+  jump being -260,154); come back by Command-Tab after moving over a window that covered Okapia, the first delta
+  was -240,101, matching none of the places involved. The Mac's pointer leapt from where it had just been put.
+  `s_bDropFirstMove` drops that one report after every capture (measured 2026-12-20: the next one, -4,-1, is the
+  hand's). `SDL_HINT_MOUSE_RELATIVE_MODE_CENTER` 0 did not stop the jump on macOS.
 - **Pointer events are already in the output's coordinates.** `HandleEvent` passes every event through
   `SDL_ConvertEventToRenderCoordinates`; when the welcome page went to device pixels, multiplying its events by the
   density as well put every click and the pointer at twice their place (2026-11-22). Only the hit test's areas and

@@ -486,6 +486,15 @@ void InputMouseAt (int nX, int nY)
 // The engine's partial link keeps only OkapiaRunPowerPC global: the host reaches this through a pointer
 extern void (*g_pMouseAt) (int, int);
 static struct TMouseAtHook { TMouseAtHook () { g_pMouseAt = InputMouseAt; } } s_MouseAtHook;
+// Where the pointer is: Mouse ($830), which Mac OS keeps on this engine too
+static bool InputMouseWhere (int *pX, int *pY)
+{
+    *pY = (int16) ReadMacInt16 (0x830);
+    *pX = (int16) ReadMacInt16 (0x832);
+    return true;
+}
+extern bool (*g_pMouseWhere) (int *, int *);
+static struct TMouseWhereHook { TMouseWhereHook () { g_pMouseWhere = InputMouseWhere; } } s_MouseWhereHook;
 #endif
 #endif
 
@@ -503,6 +512,15 @@ void InputMouseAt (int nX, int nY)
 #ifdef OKAPIA_HOSTED
 extern void (*g_pMouseAt68k) (int, int);
 static struct TMouseAtHook { TMouseAtHook () { g_pMouseAt68k = InputMouseAt; } } s_MouseAtHook;
+// Where the pointer is: Mouse ($830), on every ROM
+static bool InputMouseWhere (int *pX, int *pY)
+{
+    *pY = (int16) ReadMacInt16 (0x830);
+    *pX = (int16) ReadMacInt16 (0x832);
+    return true;
+}
+extern bool (*g_pMouseWhere68k) (int *, int *);
+static struct TMouseWhereHook { TMouseWhereHook () { g_pMouseWhere68k = InputMouseWhere; } } s_MouseWhereHook;
 #endif
 #endif
 

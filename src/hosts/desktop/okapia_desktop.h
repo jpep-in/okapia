@@ -54,6 +54,10 @@ bool DesktopMacHasInput (void);
 // What the Macintosh is sent, as the Pi's USB devices send it (board_desktop.cpp).
 void DesktopMacKeys (unsigned char ucModifiers, const unsigned char Keys[6]);
 void DesktopMacMouse (unsigned nButtons, int nDX, int nDY);
+// The Macintosh's pointer put at X,Y of its screen, by the engine running (main_desktop.cpp).
+void DesktopMacMouseAt (int nX, int nY);
+// Where the Macintosh's pointer is on its screen (main_desktop.cpp).
+bool DesktopMacMouseWhere (int *pX, int *pY);
 // A script's keys, for whichever has the keyboard.
 void DesktopTypeChar (unsigned char c);
 void DesktopPressUsage (unsigned char ucUsage, unsigned nModifiers, unsigned nChar);

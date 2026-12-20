@@ -1155,6 +1155,100 @@ static void ShowSize (unsigned nWidth, unsigned nHeight)
     SDL_SetTextureScaleMode (s_pTexture, bFits ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
 }
 
+// The point of the Macintosh's screen under a point of the window, clamped to
+// it: the Mac's own pixels when the renderer shows its rectangle alone
+// (ShowSize), the output's otherwise, where the screen sits at s_nMacX, s_nMacY.
+static bool MacPoint (float fWindowX, float fWindowY, int *pX, int *pY)
+{
+    const unsigned nW = s_nMacW, nH = s_nMacH;
+    const unsigned nScale = s_nMacScale != 0 ? s_nMacScale : 1;
+    float fX, fY;
+    if (s_pRenderer == 0 || nW == 0 || nH == 0
+        || !SDL_RenderCoordinatesFromWindow (s_pRenderer, fWindowX, fWindowY, &fX, &fY))
+    {
+        return false;
+    }
+    if (s_nShownW != nW || s_nShownH != nH)
+    {
+        fX = (fX - (float) s_nMacX) / (float) nScale;
+        fY = (fY - (float) s_nMacY) / (float) nScale;
+    }
+    const int nX = (int) fX, nY = (int) fY;
+    *pX = nX < 0 ? 0 : nX >= (int) nW ? (int) nW - 1 : nX;
+    *pY = nY < 0 ? 0 : nY >= (int) nH ? (int) nH - 1 : nY;
+    return true;
+}
+
+// The pointer given to the Macintosh where the host's is, rather than where the
+// Mac left its own: the top-left corner at the first click of a session. Asked
+// of the system, not taken from the click: SDL gives a button the last position
+// a motion reported, and an inactive window is told of none, so coming back to
+// Okapia by a click carried wherever the pointer had last been over it.
+static bool PointerOverWindow (void)
+{
+    float fGX, fGY;
+    int nWX, nWY, nW, nH;
+    SDL_GetGlobalMouseState (&fGX, &fGY);
+    SDL_GetWindowPosition (s_pWindow, &nWX, &nWY);
+    SDL_GetWindowSize (s_pWindow, &nW, &nH);
+    return fGX >= (float) nWX && fGY >= (float) nWY && fGX < (float) (nWX + nW) && fGY < (float) (nWY + nH);
+}
+
+// The first move reported after a capture is not the hand's alone, and is
+// dropped. Captured, SDL takes the hidden pointer to the window's centre and
+// macOS counts that jump in the next delta (-266,154 for a capture at 252,538
+// of a 1024x768 window, the jump being -260,154); come back by Command-Tab after
+// moving over a window that covered Okapia, the first delta was -240,101, a
+// jump to none of the places involved. Either way the Mac's pointer leapt from
+// where it had just been put; the move lost is a report's worth of the hand.
+static bool s_bDropFirstMove;
+
+static void CaptureAt (void)
+{
+    float fGX, fGY;
+    int nWX, nWY;
+    SDL_GetGlobalMouseState (&fGX, &fGY);
+    SDL_GetWindowPosition (s_pWindow, &nWX, &nWY);
+    int nX, nY;
+    if (MacPoint (fGX - (float) nWX, fGY - (float) nWY, &nX, &nY))
+    {
+        HostLog ("desktop", HostLogNotice, "The pointer given to the Macintosh at %d,%d (window %.0f,%.0f)",
+                 nX, nY, fGX - (float) nWX, fGY - (float) nWY);
+        DesktopMacMouseAt (nX, nY);
+    }
+    s_bDropFirstMove = true;
+    Capture (true);
+}
+
+// Control-Command: the pointer given back to the host where the Macintosh's is.
+// SDL would put it back where its own count of the moves says, which the Mac's
+// acceleration does not follow.
+static void Release (void)
+{
+    Capture (false);
+    int nX, nY;
+    const unsigned nW = s_nMacW, nScale = s_nMacScale != 0 ? s_nMacScale : 1;
+    if (s_pRenderer == 0 || nW == 0 || !DesktopMacMouseWhere (&nX, &nY))
+    {
+        return;
+    }
+    float fX = (float) nX + 0.5f, fY = (float) nY + 0.5f;
+    if (s_nShownW != nW || s_nShownH != s_nMacH)
+    {
+        fX = (float) s_nMacX + fX * (float) nScale;
+        fY = (float) s_nMacY + fY * (float) nScale;
+    }
+    float fWX, fWY;
+    if (SDL_RenderCoordinatesToWindow (s_pRenderer, fX, fY, &fWX, &fWY))
+    {
+        SDL_WarpMouseInWindow (s_pWindow, fWX, fWY);
+    }
+}
+
+// Okapia left with the pointer the Macintosh's (Command-Tab, a click in another
+// application): given back to the host until Okapia is active again.
+static bool s_bCapturedBeforeLeaving;
+
 static void ShowSizeAgain (unsigned nWidth, unsigned nHeight)
 {
     s_nShownW = s_nShownH = 0;
@@ -1527,7 +1621,7 @@ static void HandleEvent (SDL_Event &Event)
             if (Event.type == SDL_EVENT_KEY_DOWN && (Mod & SDL_KMOD_CTRL) && (Mod & SDL_KMOD_GUI)
                 && s_bCaptured)
             {
-                Capture (false);
+                Release ();
             }
         }
         if (Event.type == SDL_EVENT_KEY_DOWN && (Event.key.mod & SDL_KMOD_CTRL)
@@ -1600,8 +1694,14 @@ static void HandleEvent (SDL_Event &Event)
         {
             if (s_bCaptured)
             {
-                s_fCarryX += Event.motion.xrel;
-                s_fCarryY += Event.motion.yrel;
+                if (s_bDropFirstMove)
+                {
+                    s_bDropFirstMove = false;
+                    break;
+                }
+                const float fXRel = Event.motion.xrel, fYRel = Event.motion.yrel;
+                s_fCarryX += fXRel;
+                s_fCarryY += fYRel;
                 const int nDX = (int) s_fCarryX, nDY = (int) s_fCarryY;
                 s_fCarryX -= (float) nDX;
                 s_fCarryY -= (float) nDY;
@@ -1661,7 +1761,8 @@ static void HandleEvent (SDL_Event &Event)
             {
                 if (Event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
                 {
-                    Capture (true);     // the click that takes the pointer is not the Mac's
+                    // The click that takes the pointer is not the Mac's.
+                    CaptureAt ();
                 }
                 break;
             }
@@ -1710,6 +1811,32 @@ static void HandleEvent (SDL_Event &Event)
 
     case SDL_EVENT_WINDOW_EXPOSED:
         s_bDirty = true;
+        break;
+
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        // Given back as Control-Command does, the host's pointer put where the
+        // Mac's is: the hidden one moved apart from it while captured, and
+        // coming back would make the Mac's jump to it.
+        s_bCapturedBeforeLeaving = bMac && s_bCaptured;
+        if (s_bCapturedBeforeLeaving)
+        {
+            Release ();
+        }
+        else
+        {
+            Capture (false);
+        }
+        break;
+
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        // Back with the host's pointer over the Macintosh: it is the Mac's
+        // again, there. Elsewhere, or come back by a click (which macOS does
+        // not pass on: it only activates the window), the next click takes it.
+        if (s_bCapturedBeforeLeaving && bMac && !s_bCaptured && PointerOverWindow ())
+        {
+            CaptureAt ();
+        }
+        s_bCapturedBeforeLeaving = false;
         break;
 
     case SDL_EVENT_WINDOW_RESIZED:

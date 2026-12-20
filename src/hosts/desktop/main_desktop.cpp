@@ -104,6 +104,35 @@ struct TStep
 
 void (*g_pMouseAt) (int, int);	// --mac-at, set by the PowerPC engine (input_okapia.cpp)
 void (*g_pMouseAt68k) (int, int);	// --mac-at, set by the 68k engine (input_okapia.cpp)
+
+bool (*g_pMouseWhere) (int *, int *);	// the Mac's pointer, read by the PowerPC engine (input_okapia.cpp)
+bool (*g_pMouseWhere68k) (int *, int *);	// the same, by the 68k engine
+static volatile bool s_bPowerPCRuns;	// which engine the loop below runs
+
+// The Mac's pointer put at X,Y of its screen by the engine running: --mac-at,
+// and the click or the return to Okapia that gives the Macintosh the pointer
+// (okapia_host_desktop.cpp, CaptureAt).
+void DesktopMacMouseAt (int nX, int nY)
+{
+    void (*pAt) (int, int) = s_bPowerPCRuns ? g_pMouseAt : g_pMouseAt68k;
+    if (pAt != 0)
+    {
+        pAt (nX, nY);
+    }
+    else
+    {
+        HostLog (FROM, HostLogWarning, "The Mac's pointer at %d,%d: no engine places it", nX, nY);
+    }
+}
+
+// Where the Mac's pointer is on its screen, for the host's when Control-Command
+// gives it back (okapia_host_desktop.cpp, Release).
+bool DesktopMacMouseWhere (int *pX, int *pY)
+{
+    bool (*pWhere) (int *, int *) = s_bPowerPCRuns ? g_pMouseWhere : g_pMouseWhere68k;
+    return pWhere != 0 && pWhere (pX, pY);
+}
+
 static TStep    s_Steps[128];
 static unsigned s_nSteps;
 static int      s_nGlideX, s_nGlideY;     // what --mac-move has still to go
@@ -277,11 +306,9 @@ void DesktopScriptStep (void)
         case StepMacMove:
             HostLog (FROM, HostLogNotice, "Script: Mac mouse by %d,%d%s", p->nX, p->nY, p->Text[0] == 'F' ? " (fast)" : "");
             if (p->Text[0] == 'F') { s_nFastX += p->nX; s_nFastY += p->nY; break; }
-            if (p->Text[0] == 'A')	// --mac-at: each engine keeps its slot, the running one reads it
+            if (p->Text[0] == 'A')	// --mac-at
             {
-                if (g_pMouseAt) g_pMouseAt (p->nX, p->nY);
-                if (g_pMouseAt68k) g_pMouseAt68k (p->nX, p->nY);
-                if (!g_pMouseAt && !g_pMouseAt68k) HostLog (FROM, HostLogWarning, "Script: --mac-at %d,%d ignored: no engine places the pointer", p->nX, p->nY);
+                DesktopMacMouseAt (p->nX, p->nY);
                 break;
             }
             s_nGlideX += p->nX;
@@ -581,6 +608,7 @@ static int SDLCALL EngineThread (void *)
     bool bPowerPC = false, bSwitched = false;
     for (;;)
     {
+        s_bPowerPCRuns = bPowerPC;
         const TOkapiaExit Exit = bPowerPC ? OkapiaRunPowerPC (bSwitched ? 1 : 0)
                                           : OkapiaRun68k (bSwitched ? 1 : 0);
         bSwitched = false;
