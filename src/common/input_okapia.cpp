@@ -888,6 +888,15 @@ void InputDrain (void)
         WriteMacInt16 (0x82a, s_nAtX);
         WriteMacInt16 (0x82c, s_nAtY);	// RawMouse
         WriteMacInt16 (0x82e, s_nAtX);
+        if (ROMVersion == ROM_VERSION_CLASSIC || ROMVersion == ROM_VERSION_II)
+        {
+            // The SE's and Mac II's cursor task only adds the accelerated
+            // MTemp - RawMouse to Mouse, which is zero here; the 32-bit ROMs
+            // copy RawMouse into Mouse even then (Mouse.a, DoPin). So the
+            // position itself goes in too.
+            WriteMacInt16 (0x830, s_nAtY);	// Mouse
+            WriteMacInt16 (0x832, s_nAtX);
+        }
         WriteMacInt8 (0x8ce, ReadMacInt8 (0x8cf));	// CrsrNew = CrsrCouple
     }
     int nDX = __atomic_exchange_n (&s_nPendingDX, 0, __ATOMIC_RELAXED);

@@ -161,7 +161,10 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
 - **The SE's pointer was far too fast**: the host's points were Mac pixels at a 2x scale, and these ROMs accelerate
   at the VBL, from `MTemp - RawMouse` (`Mouse.a:170`), with no Cursor Device Manager to be told the resolution. `InputDrain()`
   divides the moves by the compositor's scale on the `$0276` and `$0178` ROMs. Basilisk's absolute mode writes
-  `MTemp` and `RawMouse` together, so on these ROMs it moves nothing.
+  `MTemp` and `RawMouse` together, so on these ROMs it moves nothing: their cursor task adds the move to `Mouse` and
+  never copies `RawMouse` there, as the 32-bit ROMs' `DoPin` does (`Mouse.a`). The desktop's `--mac-at` writes
+  `Mouse` too on them (2026-12-20), which opened the SE's Special menu under 1.1 and 3.0 and placed the Mac II's
+  pointer under 6.0.8.
 - **Switching off an SE**: it has no soft power. System 4.0's Shutdown Manager ends in `_SysError` 42,
   `shutDownAlert` ("you may now switch off", `ShutDownMgr.a:634`); 3.0 to 3.3's Finder unmounts every volume and
   restarts through the ROM; 2.1's Finder 5.0 does nothing from a hard disk; 1.x has no Shut Down. The probe quits on
