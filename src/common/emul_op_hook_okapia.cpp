@@ -45,6 +45,8 @@ extern void m68k_emulop_return (void);
 // which reads as "the Macintosh would not start" and is nothing of the kind.
 extern int quit_program;
 
+extern void FinderMenuArm (void);        // finder_menu_okapia.cpp
+
 static unsigned s_nResets  = 0;
 static bool     s_bRestart = false;
 
@@ -57,6 +59,7 @@ void MacRestartArm (void)
     s_bRestart = false;
     quit_program = 0;
     OldROMStarts = 0;       // emul_op.cpp's count of the same, on the SE and Mac II ROMs
+    FinderMenuArm ();
 }
 
 bool MacRestarted (void)
@@ -66,8 +69,26 @@ bool MacRestarted (void)
 
 extern "C" void __real__Z6EmulOptP13M68kRegisters (uint16 opcode, M68kRegisters *r);
 
+// finder_menu_okapia.cpp: Okapia's own opcode, which upstream would call bogus
+extern bool FinderMenuEmulOp (uint16 opcode, M68kRegisters *r);
+
+/*
+ *  A restart Okapia makes itself (the Restart it adds to an old Finder), once
+ *  the volumes are unmounted: the same way out as Mac OS going round.
+ */
+void MacRestartNow (void)
+{
+    CLogger::Get ()->Write (FROM, LogNotice, "The Macintosh restarted");
+    s_bRestart = true;
+    m68k_emulop_return ();
+}
+
 extern "C" void __wrap__Z6EmulOptP13M68kRegisters (uint16 opcode, M68kRegisters *r)
 {
+    if (FinderMenuEmulOp (opcode, r))
+    {
+        return;
+    }
     __real__Z6EmulOptP13M68kRegisters (opcode, r);
 
     // One comparison per EmulOp, against a constant. Everything else — the VBL,
@@ -98,3 +119,4 @@ extern "C" void __wrap__Z6EmulOptP13M68kRegisters (uint16 opcode, M68kRegisters 
         }
     }
 }
+

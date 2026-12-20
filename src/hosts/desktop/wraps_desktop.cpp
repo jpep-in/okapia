@@ -40,6 +40,20 @@ void EmulOp (uint16 opcode, M68kRegisters *r)
 {
     __wrap__Z6EmulOptP13M68kRegisters (opcode, r);
 }
+
+// ShutDownTrap: the traps a ROM with no soft power reports (emul_op_hook_okapia.cpp).
+void OkapiaRealShutDownTrap (uint16 opcode, uint32 sp, uint32 d0);
+extern "C" void __wrap__Z12ShutDownTraptjj (uint16 opcode, uint32 sp, uint32 d0);
+
+extern "C" void __real__Z12ShutDownTraptjj (uint16 opcode, uint32 sp, uint32 d0)
+{
+    OkapiaRealShutDownTrap (opcode, sp, d0);
+}
+
+void ShutDownTrap (uint16 opcode, uint32 sp, uint32 d0)
+{
+    __wrap__Z12ShutDownTraptjj (opcode, sp, d0);
+}
 #endif
 
 #ifdef SHEEPSHAVER

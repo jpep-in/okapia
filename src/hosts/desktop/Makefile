@@ -98,7 +98,7 @@ COMMON_SRCS   = $(COMMON)/okapia_menu.cpp $(COMMON)/okapia_rom.cpp $(COMMON)/oka
 # and chime: sound_desktop.cpp; board_net: board_net_desktop.cpp), the JIT glue
 # and the trace files.
 PLATFORM_SRCS = $(addprefix $(CIRCLE)/,audio_okapia.cpp card_okapia.cpp ether_okapia.cpp compositor_okapia.cpp \
-                cpu_ticks_okapia.cpp emul_op_hook_okapia.cpp extfs_sync_okapia.cpp \
+                cpu_ticks_okapia.cpp emul_op_hook_okapia.cpp finder_menu_okapia.cpp extfs_sync_okapia.cpp \
                 hfs_volume_okapia.cpp input_okapia.cpp main_okapia.cpp \
                 mac_encoding_okapia.cpp mac_executing_okapia.cpp net_config_okapia.cpp prefs_okapia.cpp \
                 rom_chime.cpp tick_okapia.cpp guest_clock.cpp \
@@ -338,7 +338,7 @@ $(OBJ)/p_%.o: $(CHOST)/compat/%.cpp | $(OBJ) $(STR_IDS) $(KEYCODES_H) $(MACROMAN
 # The hooks the Pi puts in with --wrap, which Apple's linker does not have
 # (docs/notes/research/desktop-host.md): the definition is renamed in the one
 # file that holds it, and wraps_desktop.cpp gives the old name to the hook.
-$(OBJ)/up_emul_op.o: UPDEFS = -DEmulOp=OkapiaRealEmulOp
+$(OBJ)/up_emul_op.o: UPDEFS = -DEmulOp=OkapiaRealEmulOp -DShutDownTrap=OkapiaRealShutDownTrap
 $(OBJ)/up_extfs.o: UPDEFS = -DPrefsFindString=OkapiaCardPrefsString
 $(OBJ)/re_extfs_unix.o: UPDEFS = -Dextfs_write=OkapiaRealExtfsWrite \
     -Dhost_encoding_to_macroman=OkapiaUnixHostToMac -Dmacroman_to_host_encoding=OkapiaUnixMacToHost

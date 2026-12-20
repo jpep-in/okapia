@@ -101,6 +101,20 @@ the interpreter takes two steps — `quit_program` is tested by the outer loop w
 in an inner loop only `SPCFLAG_BRK` interrupts. Doing one step only is a silent hang where the Mac powers off,
 the emulator runs on, and `ExitAll()` — the only thing that closes the disk image — is never reached.
 
+**The Finders that cannot.** The Finder of System 1.x has no Shut Down and no Restart, that of 2.0 to 3.3 no
+Restart; on the SE nothing else ends a session but closing the window, a pulled plug. `finder_menu_okapia.cpp`
+adds what is missing to the Finder's Special menu, its menu 5: found by its number and its shape (no separator:
+both; a separator before the last command: Restart, put before Shut Down), never by its words, and named in
+Okapia's language. The first `_DrawMenuBar` of the application `FinderName` names, which the core reports on these
+ROMs (`ShutDownTrap`, `patches/macemu/0042`, wrapped), appends them with `_AppendMenu` and tail-patches
+`_MenuSelect` once a boot through a stub in the System heap ending in Okapia's opcode `$71FF`. Chosen, the
+command does what Shut Down does, the Macintosh doing it from the Finder's event loop: every open resource file
+written (`_UpdateResFile`), every volume flushed, then unmounted; Okapia then quits (exit code 3) or restarts the
+Macintosh (`MacRestartNow()`, as Mac OS going round). A flush that fails leaves everything mounted and the
+Macintosh running. From 2.0 to 3.3 the Finder's own Shut Down, one item lower once Restart is in, is taken over
+too: the menu's shape is the same in all of them and does not tell a 2.x Finder, whose Shut Down does nothing from a
+hard disk, from a 3.x one. Measured on 2026-12-20, 1.0 to 4.0 (4.0 untouched) ([early Systems](../notes/research/macii-rom.md#what-the-probe-found-in-the-engine)).
+
 **PowerPC.** `QuitEmulator()` stops the tick and calls `exit_emul_ppc()`, then **`XPRAMExit()` and
 `DiskExit()` only**. `ExitAll()` hangs there, measured: it closes thirteen drivers and several go through the
 Macintosh, which is the interpreter just taken down. Upstream survives the same order because it exits the
@@ -139,6 +153,8 @@ re-entering the Toolbox needs — telling the ROM the mouse resolution, for inst
       or made read-only at a restart, now resets the board; so does a change of `cpuppc`, `cpuppcauto` or `jitppc`, all fixed at the
       engine's start (2026-11-28)
 - [x] Clean shut down on both engines, disk closed, display blanked (2026-09-14)
+- [x] Restart and Shut Down added to the Special menu of the Finders that lack them, System 1.x to 3.3 on the SE ROM
+      (2026-12-20)
 - [x] Startup chime at power-on and at every restart (2026-09-14)
 - [x] `Macintosh idle` boot signal on the 68k engine
 - [ ] Appliance start: power on → black screen → Happy Mac → Finder, no log on HDMI
@@ -150,6 +166,13 @@ re-entering the Toolbox needs — telling the ROM the mouse resolution, for inst
       board (a second `InitAll()` over a torn-down nanokernel is untested upstream)
 
 ## Pitfalls
+
+- **The Finder 1.x writes its DeskTop only as it closes it**: it keeps the file's resource map read-only (attributes
+  `$A0`, changes waiting), so `_UpdateResFile` answers -199, and a volume flushed past it comes back as "needs minor
+  repairs. All documents in folders will move back to the disk window". A pulled plug does not, the volume's
+  information never being written. Equal dates were not enough (tried with `_HSetFileInfo`): the map has to be
+  written. `UnmountAll()` lifts the read-only bit on a map with changes waiting that is neither the System's nor the
+  application's, and the Resource Manager writes it as the close would.
 
 - **`CActLED::Blink()` is two blocking delays**, 200 ms on and 500 ms off per blink (`actled.cpp:95`). One call
   per second in an event loop stopped it for seven tenths of every second; `Blink (2)` in the board's

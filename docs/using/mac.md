@@ -70,7 +70,8 @@ The workspace’s **shared** folder can appear inside the classic Macintosh as a
 ## End a session
 
 Inside the classic Macintosh, choose **Special → Shut Down** before closing Okapia. Let Mac OS finish writing its disks.
-For a System without the usual Shut Down command, follow the [early System shutdown notes](../notes/research/macii-rom.md#what-the-probe-found-in-the-engine).
+System 1 has no Shut Down and Systems 1 to 3.3 no Restart: Okapia adds them to the Finder's **Special** menu, and
+they write and close the disks as the later Systems' do.
 
 Want to take the same kind of setup to a dedicated machine? Follow [the Raspberry Pi guide](pi.md).
 

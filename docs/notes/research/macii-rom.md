@@ -122,6 +122,14 @@ Finder 4.1 runs off into memory; all three run an application set as the shell.
 
 ## What the probe found in the engine
 
+- **The Finders' Special menus, measured** (2026-12-20, the Finder's menus logged at `_DrawMenuBar`): menu 5 from
+  1.0 to 3.3, menu 15 in 4.0. 1.0: Clean Up, Empty Trash, Erase Disk; 1.1 adds Set Startup; 2.0 to 3.3: Clean Up,
+  Empty Trash, Erase Disk, Set Startup, Use MiniFinder…, a separator, Shut Down; 4.0 ends on Restart and Shut Down.
+  What `finder_menu_okapia.cpp` adds is decided from that shape alone ([Startup and
+  shutdown](../../topics/startup-and-shutdown.md#shut-down)).
+- **The System 2.0 volume asks for minor repairs at every start**, with or without Okapia's Shut Down: repaired, then
+  shut down cleanly or with the plug pulled, it asks again. A property of that image or of its Finder, not of
+  the shutdown; 2.1, 3.x and 1.x come back without it.
 - **ExtFS calls Gestalt unconditionally** (`extfs.cpp`, `InstallExtFS()`): Gestalt came with System 6.0.4, and the
   call is an unimplemented trap before it, system error 12 with the Finder on screen. Okapia shares a folder by
   default, so every System before 6.0.4 stopped there, on any ROM. Fix: no ExtFS when `SysVersion` (`$15A`) is below

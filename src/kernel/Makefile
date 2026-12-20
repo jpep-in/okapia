@@ -524,7 +524,7 @@ ENGINEPPC_WRAPS = --wrap=memmove
 # (TRACE_SRCS), and a --wrap on the PowerPC partial link, which defines none,
 # would bind that half's Sys_read and Sys_write to the 68k's wrapper and the
 # 68k's copy of sys_unix.cpp. The merge refuses such a link (check-wraps.sh).
-ENGINE68K_WRAPS =
+ENGINE68K_WRAPS = --wrap=_Z12ShutDownTraptjj
 ifeq ($(OKAPIA_TRACE),1)
 ENGINE68K_WRAPS += --wrap=_Z8Sys_readPvS_lm --wrap=_Z9Sys_writePvS_lm --wrap=_Z9Exceptionij \
                 --wrap=_Z9op_illg_1j --wrap=_Z16fpuop_arithmeticjj \
