@@ -564,17 +564,20 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
     }
 
     // The processor the Macintosh is told it has, before InitAll: PatchROM,
-    // the nanokernel's data, Gestalt and the Name Registry all read PVR. The
-    // decoder does not, so a 750 still executes vector forms if code asks:
-    // the choice changes what Mac OS and its programs see, not the speed of
-    // the emulation. Every processor SheepShaver's tables describe
+    // the nanokernel's data, Gestalt and the Name Registry all read PVR, and
+    // on the NanoKernel 2 route so does the decoder: without AltiVec (all but
+    // the 7400), a vector instruction is illegal there, as on the processor,
+    // and the kernel's boot-time test for AltiVec gives the true answer. On
+    // the older route a 750 still executes vector forms if code asks. The
+    // choice changes what Mac OS and its programs see, not the speed of the
+    // emulation. Every processor SheepShaver's tables describe
     // (rom_patches.cpp's cache table, name_registry.cpp's "PowerPC,…" node);
     // the low half is a revision of the chip.
     static const struct { int nModel; uint32 nPVR; } s_Cpus[] =
     {
         { 601,  0x00010001 }, { 603,  0x00060101 },     // 603 means a 603e
         { 604,  0x00040103 }, { 6049, 0x00090202 },     // 6049: a 604e
-        { 750,  0x00080000 },                           // upstream's 750 (BeOS/main_beos.cpp)
+        { 750,  0x00080202 },                           // the revision open_firmware.cpp's cpu-version names
         { 7400, 0x000c0000 },
     };
     int nCpuPpc = (int) PrefsFindInt32 ("cpuppc");
@@ -592,14 +595,13 @@ TOkapiaExit CKernelPPC::Run (bool bSwitched)
         CLogger::Get ()->Write (FROM, LogNotice, "cpuppc auto: System %u, a PowerPC %d", nCode, nCpuPpc);
     }
     extern uint32 nk2_version;
-    if (nk2_version && nCpuPpc != 7400)
+    if (nk2_version && nCpuPpc == 601)
     {
-        // Mac OS 9 on the NanoKernel 2 route stops at a black screen with any
-        // other processor ("Into the 68K fire", then nothing): a G4 until that
-        // is understood, whatever was asked.
-        CLogger::Get ()->Write (FROM, LogWarning, "cpuppc %d: a NanoKernel 2 ROM starts only with a 7400 here",
-                                nCpuPpc);
-        nCpuPpc = 7400;
+        // A NanoKernel 2 ROM never ran on a 601: Mac OS 9 stays on a grey
+        // screen, the kernel meeting instructions the 601 lacks. A G3, the
+        // oldest processor of the machines that ROM was written for.
+        CLogger::Get ()->Write (FROM, LogWarning, "cpuppc 601: a NanoKernel 2 ROM needs a 603 or later, a 750");
+        nCpuPpc = 750;
     }
     PVR = 0;
     for (const auto &C : s_Cpus)

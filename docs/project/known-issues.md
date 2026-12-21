@@ -14,7 +14,7 @@ confirmed gone is removed here and checked in its topic's *Status*, with the dat
 | A 68k restart from System 7.6.1 to 7.1.2, chosen in the boot menu, froze in the ROM | Pi 4 | 2026-11-11 | [Startup and shutdown](../topics/startup-and-shutdown.md#status) |
 | Wi-Fi drops 3 to 4 s after joining while the Macintosh starts, then rejoins within 8 s | Pi 4 | 2026-11-11 | [Network](../topics/network.md#pitfalls) |
 | Under the 68k translator, Speedometer's first pass is slower than the next ones (K'Whet 85 then 97), no longer for the FPU's sake | Pi (QEMU) | 2026-11-16 | [Benchmarks](../contributing/benchmarks.md), [68k engine](../topics/engine-68k.md#status) |
-| Mac OS 9 on the NanoKernel 2 route stops on a black screen after "Into the 68K fire" with a 750 (G3); Okapia presents a 7400 to that route meanwhile | Both | 2026-12-20 | [PowerPC engine](../topics/engine-powerpc.md#status) |
+| Mac OS 9.2.2 as a 7400 draws `cqd_convert` and `qd_text@32` with other pixels than as a 750 or a 604e (OkapiaBench checksums): AltiVec paths, an emulation error or a legitimate rounding difference | Desktop | 2026-12-21 | [PowerPC engine](../topics/engine-powerpc.md#status) |
 | The System 2.0 test volume asks for minor repairs at every start, repaired or not, shut down cleanly or not; likely the image's own | Both (SE ROM) | 2026-12-20 | [Early Systems](../notes/research/macii-rom.md#what-the-probe-found-in-the-engine) |
 
 ## Limits, not defects

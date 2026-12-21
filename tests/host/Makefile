@@ -400,6 +400,9 @@ check-ppc:
 	@for b in testppc testppc-nocache testppc-jit; do \
 	   [ -x ppc-jit-test/$$b ] || continue; o=$$(ppc-jit-test/$$b --fp-unavailable 2>/dev/null); r=$$?; \
 	   echo "$$o" | grep FP-UNAVAILABLE | sed "s/^/check-ppc: $$b: /"; [ $$r = 0 ] || exit 1; done
+	@for b in testppc testppc-nocache testppc-jit; do \
+	   [ -x ppc-jit-test/$$b ] || continue; o=$$(ppc-jit-test/$$b --vmx-illegal 2>/dev/null); r=$$?; \
+	   echo "$$o" | grep VMX-ILLEGAL | sed "s/^/check-ppc: $$b: /"; [ $$r = 0 ] || exit 1; done
 
 .PHONY: patches-check check-ppc
 

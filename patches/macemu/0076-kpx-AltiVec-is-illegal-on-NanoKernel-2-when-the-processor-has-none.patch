@@ -1,0 +1,185 @@
+kpx: AltiVec is illegal on NanoKernel 2 when the processor has none
+
+Mac OS 9 on the NanoKernel 2 route stopped on a black screen after "Into
+the 68K fire" whenever Okapia presented a 750 (G3), and Okapia presented
+a 7400 to that route whatever was asked.
+
+The kernel tests for AltiVec at boot by running lvewx and stvewx on a
+word (ROM+0x3113dc in Mac OS ROM 9.2.2): on a processor without it they
+are illegal instructions, the program exception leaves the word as it
+was, and bit 0x00080000 stays clear in the kernel's flags. kpx executed
+them whatever the PVR said, so the kernel believed a 750 had AltiVec and
+gave the blue task, the 68k emulator's, a vector save area (its +472,
+copied to the emulator's context at +216). Mac OS asked Gestalt instead,
+whose 'ppcf' comes from the PVR: no vector instructions on a 750, so the
+boot code (ROM+0x1162) never allocated the page in which the emulator
+saves vector state at a 68k exception (EDP+0xe0). The first 68k
+exception that found a save area and no page took the emulator's crash
+call (twui 15 at ROM+0x46e8fc), and the 68k code restarted in a loop,
+inside the Name Registry calls of the boot.
+
+On this route, an AltiVec instruction on a processor without AltiVec
+now decodes as the illegal entry, and nk2_illegal raises the program
+exception with SRR1[12] (illegal instruction), as that processor would.
+decode() is the one place the interpreter, its single steps and the
+translator's fallback all go through; the translator declines the form,
+so that it reaches decode(). The older route is unchanged: there a 750
+still executes vector forms if code asks.
+
+Measured on the desktop (2026-12-21): Mac OS 9.0.4, 9.1 and 9.2.2 start
+to the Finder as a 750, interpreted and, for 9.2.2, translated; 9.2.2 as
+a 604e too; 9.2.2 as a 7400 and 8.6 as a 750 as before.
+
+diff --git a/SheepShaver/jit-test/testppc.cpp b/SheepShaver/jit-test/testppc.cpp
+index dbe60a6..f06ca89 100644
+--- a/SheepShaver/jit-test/testppc.cpp
++++ b/SheepShaver/jit-test/testppc.cpp
+@@ -587,6 +587,61 @@ static int run_fp_unavailable(void)
+ 	return failed;
+ }
+ 
++// --vmx-illegal (patches/macemu 0076): on the NanoKernel 2 route a processor
++// without AltiVec takes an AltiVec instruction as illegal, a program exception
++// (vector 0x700, SRR1[12]) before it runs. NanoKernel 2 tests for AltiVec that
++// way at boot, with lvewx and stvewx; a 7400 runs them. The block is addi,
++// lvewx, blr: as a 750, the exception comes at lvewx with v0 untouched; as a
++// 7400, lvewx loads the word and the block returns.
++static int run_vmx_illegal(void)
++{
++	extern uint32 nk2_version, nk2_rom_base, nk2_msr, nk2_spr[];
++	const uint32 code = RAM_GUEST + CODE_OFFSET;
++	const uint32 vector = RAM_GUEST + 0x100000 + 0x300000 + 0x700;
++	const uint32 word = RAM_GUEST + 0x80000;
++	int failed = 0;
++	for (int g4 = 0; g4 <= 1; g4++) {
++		memset(RAMBaseHost, 0, RAM_SIZE);
++		put_word(code, 0x38630001);						// addi r3,r3,1
++		put_word(code + 4, 0x7c00488e);					// lvewx v0,0,r9
++		put_word(code + 8, 0x4e800020);					// blr
++		put_word(RAM_GUEST + RETURN_OFFSET, EXEC_RETURN);
++		put_word(vector, EXEC_RETURN);
++		put_word(word, 0x12345678);
++		nk2_version = 1;
++		nk2_rom_base = RAM_GUEST + 0x100000;
++		nk2_msr = 0x3032;
++		nk2_spr[26] = nk2_spr[27] = 0;
++		PVR = g4 ? 0x000c0000 : 0x00080202;
++
++		test_cpu *cpu = new test_cpu;
++		current_cpu = cpu;
++		cpu->r_gpr(1) = RAM_GUEST + RAM_SIZE - 0x4000;
++		cpu->r_gpr(3) = 0;
++		cpu->r_gpr(9) = word;
++		cpu->r_lr() = RAM_GUEST + RETURN_OFFSET;
++		cpu->execute(code);
++		const uint32 pc = cpu->r_pc(), r3 = cpu->r_gpr(3), srr0 = nk2_spr[26], srr1 = nk2_spr[27];
++		const uint32 v0 = cpu->vr(0).w[0] | cpu->vr(0).w[1] | cpu->vr(0).w[2] | cpu->vr(0).w[3];
++		delete cpu;
++		current_cpu = NULL;
++		nk2_version = 0;
++		nk2_rom_base = 0;
++		PVR = 0x000c0000;
++
++		bool ok;
++		if (g4)
++			ok = pc == RAM_GUEST + RETURN_OFFSET && r3 == 1 && v0 == 0x12345678;
++		else
++			ok = pc == vector && srr0 == code + 4 && (srr1 & 0x00080000) && r3 == 1 && v0 == 0;
++		printf("VMX-ILLEGAL %s pc=%08x srr0=%08x srr1=%08x r3=%u v0=%08x %s\n", g4 ? "7400" : "750", pc, srr0, srr1,
++			   r3, v0, ok ? "ok" : g4 ? "WRONG: lvewx should run" : "WRONG: no illegal-instruction exception at lvewx");
++		if (!ok)
++			failed = 1;
++	}
++	return failed;
++}
++
+ static void usage(void)
+ {
+ 	fprintf(stderr, "usage: testppc [KEY=HEX]... --hex 'W W ...'  |  testppc --file VECTORS  |  testppc --stream int|fp SEED BLOCKS\n");
+@@ -621,6 +676,8 @@ int main(int argc, char **argv)
+ 		return run_restart_rounding();
+ 	if (argc == 2 && strcmp(argv[1], "--fp-unavailable") == 0)
+ 		return run_fp_unavailable();
++	if (argc == 2 && strcmp(argv[1], "--vmx-illegal") == 0)
++		return run_vmx_illegal();
+ 	if (argc == 5 && strcmp(argv[1], "--stream") == 0)
+ 		return run_stream(strcmp(argv[2], "fp") == 0, strtoull(argv[3], NULL, 10), strtoul(argv[4], NULL, 10));
+ 
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+index d37a979..c428410 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/jit_arm64/ppc-jit-arm64.cpp
+@@ -4405,6 +4405,8 @@ int translate_native(uint32 op)
+ // PPC_JIT_DECLINE: a primary opcode alone, or with its extended opcode
+ bool declined(uint32 op)
+ {
++	if (powerpc_cpu::nk2_vmx_illegal(op))
++		return true;	// AltiVec without AltiVec: decode() gives the illegal handler, which raises the exception
+ 	for (unsigned i = 0; i < sw.n_decline; i++) {
+ 		const uint32 d = sw.decline[i];
+ 		if ((d & 0xffff) != op >> 26)
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+index 6219daa..a60743c 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp
+@@ -385,6 +385,8 @@ private:
+ 
+ 	// Get instruction info for opcode
+ 	const instr_info_t *decode(uint32 opcode) {
++		if (nk2_vmx_illegal(opcode))
++			return &ii_table[0];	// "invalid", the table's first entry
+ 		return &ii_table[ii_index_table[get_ii_index(opcode)]];
+ 	}
+ 
+@@ -453,6 +455,36 @@ public:
+ 		}
+ 		return false;
+ 	}
++	// The AltiVec instructions: primary 4 (arithmetic, permutes, compares, mfvscr,
++	// mtvscr) and, in primary 31, the vector loads and stores, lvsl, lvsr and the
++	// data-stream hints. A processor without AltiVec, a 750 and every one before
++	// it, takes each of them as an illegal instruction
++	static bool is_vmx_opcode(uint32 opcode) {
++		const uint32 primary = opcode >> 26;
++		if (primary == 4) return true;
++		if (primary != 31) return false;
++		switch ((opcode >> 1) & 0x3ff) {
++		case 6: case 7: case 38: case 39: case 71: case 103: case 359:	// lvsl lvebx lvsr lvehx lvewx lvx lvxl
++		case 135: case 167: case 199: case 231: case 487:		// stvebx stvehx stvewx stvx stvxl
++		case 342: case 374: case 822:					// dst dstst dss
++			return true;
++		}
++		return false;
++	}
++	// NanoKernel 2 presenting a processor without AltiVec (by its PVR, as
++	// Gestalt reads it): an AltiVec instruction is illegal there, as on that
++	// processor. The kernel tests for AltiVec that way at boot (lvewx, stvewx,
++	// ROM+0x3113dc in Mac OS ROM 9.2.2): run on a 750, they told it AltiVec
++	// was there, it gave the 68k emulator's task a vector save area, and the
++	// emulator crashed on the first 68k exception, Mac OS 9 having found no
++	// AltiVec in Gestalt and given it no page for that state
++	static bool nk2_vmx_illegal(uint32 opcode) {
++		extern uint32 nk2_version, PVR;
++		if (!nk2_version || !is_vmx_opcode(opcode))
++			return false;
++		const uint32 v = PVR >> 16;
++		return !(v == 0x000c || v == 0x800c || (v >= 0x8000 && v <= 0x8002));	// 7400, 7410, 7450, 7455, 7457
++	}
+ protected:
+ 	static void call_execute_illegal(powerpc_cpu * cpu, uint32 opcode);
+ 	template< class RA, class RB, class RC, class CA, class OE, class Rc >
+diff --git a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+index 6af4117..a112d78 100644
+--- a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
++++ b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp
+@@ -110,6 +110,10 @@ bool powerpc_cpu::nk2_illegal(uint32 opcode)
+ {
+ 	const uint32 primary = opcode >> 26, xo = (opcode >> 1) & 0x3ff;
+ 	const int rd = (opcode >> 21) & 31, ra = (opcode >> 16) & 31, rb = (opcode >> 11) & 31;
++	if (nk2_vmx_illegal(opcode)) {	// no AltiVec: a program exception, SRR1[12] (illegal instruction)
++		nk2_raise_exception(0x700, pc(), 0x00080000);
++		return true;
++	}
+ 	if (opcode == 0x00000a01) {	// ScreenConsole_putchar: the kernel's log, then its first instruction (a lwz)
+ 		const int c = gpr(29) & 0xff;
+ 		if (c == 13 || c == 10 || nk2_console_line_len == (int)sizeof(nk2_console_line) - 1) {

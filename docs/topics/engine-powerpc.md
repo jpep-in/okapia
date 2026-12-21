@@ -141,12 +141,15 @@ that brought a way adding its form at their head, so that every way stays readab
 
 ### The processor it presents
 
-The decoder executes every instruction, AltiVec included, whatever the processor reported; `PVR` reaches only what
-the Macintosh is told: the ROM's cache table (`rom_patches.cpp:955`), Gestalt `cput` (`rom_patches.cpp:2028`),
-DriverServicesLib, the Name Registry's `PowerPC,…` node (`name_registry.cpp:146`) and the NanoKernel 2's
-`ProcessorInfo`. `kernel_ppc.cpp` sets it before `InitAll`: `cpuppcauto` (default) reads the startup volume's System
-and presents a 604e (`6049`) below 8.0, a 750 from 8.0, a 7400 from 9.0; otherwise `cpuppc`. Measured on the desktop
-on 2026-12-20, each System started with each processor and Apple System Profiler's *Processor info* read:
+`PVR` reaches what the Macintosh is told: the ROM's cache table (`rom_patches.cpp:955`), Gestalt `cput` and `ppcf`
+(`rom_patches.cpp:2028`, the ROM's Gestalt from `ProcessorInfo`), DriverServicesLib, the Name Registry's `PowerPC,…`
+node (`name_registry.cpp:146`) and the NanoKernel 2's `ProcessorInfo`. The decoder executes every instruction whatever
+the processor, except on the NanoKernel 2 route, where a processor without AltiVec (all but the 7400) takes an AltiVec
+instruction as illegal, as the real one does (`0076`, `ppc-cpu.hpp`'s `nk2_vmx_illegal`). The 750 is revision 2.2,
+`0x00080202`, the `cpu-version` the Open Firmware tree already gave (`open_firmware.cpp`). `kernel_ppc.cpp` sets it
+before `InitAll`: `cpuppcauto` (default) reads the startup volume's System and presents a 604e (`6049`) below 8.0, a 750
+from 8.0, a 7400 from 9.0; otherwise `cpuppc`. Measured on the desktop on 2026-12-20, each System started with each
+processor and Apple System Profiler's *Processor info* read:
 
 | System | 601 | 603e | 604 | 604e | 750 | 7400 |
 |---|---|---|---|---|---|---|
@@ -155,11 +158,17 @@ on 2026-12-20, each System started with each processor and Apple System Profiler
 | 8.1 (French) | hangs at startup | 603e | 604 | 604e | G3 | Inconnu |
 | 8.5 | PowerPC 601 | 603e | 604 | 604e | G3 | Unknown type |
 | 8.6 (two retail volumes) | hangs at startup | 603e | 604 | 604e | G3 | Unknown type |
-| 9.0.4, 9.1, 9.2.2 | black screen | black screen | black screen | black screen | black screen | PowerPC G4 |
+| 9.0.4, 9.1, 9.2.2 | grey screen: a 750 is presented | Finder | Finder | Finder | Finder | PowerPC G4 |
 
-7.6 and 8.0 were not tested (no volume); neither was the 8.6 shipped with the first G4s. The black screen on Mac OS
-9 is Okapia's, not Mac OS 9's, which ran on G3s: the NanoKernel 2 route stops after "Into the 68K fire" with any
-other `PVR`, so `kernel_ppc.cpp` presents a 7400 to a NanoKernel 2 ROM whatever was asked, with a warning.
+7.6 and 8.0 were not tested (no volume); neither was the 8.6 shipped with the first G4s. Mac OS 9 used to stop on a
+black screen after "Into the 68K fire" with anything but a 7400, and Okapia presented a 7400 to a NanoKernel 2 ROM
+whatever was asked. The kernel tests for AltiVec at boot by running `lvewx` and `stvewx` (ROM+0x3113dc in Mac OS ROM
+9.2.2): kpx ran them on any processor, so the kernel gave the 68k emulator's task a vector save area, while Mac OS,
+whose Gestalt `ppcf` said no AltiVec, gave the emulator no page to save vector state in (ROM+0x1162); the first 68k
+exception took the emulator's crash call (`twui 15`, ROM+0x46e8fc) and the 68k boot restarted in a loop
+([reading](#pitfalls), 2026-12-21). Since `0076`, each processor but the 601 starts 9.0.4, 9.1 and 9.2.2 to the Finder
+(the desktop, 2026-12-21; Apple System Profiler not read). The 601 stops on a grey screen, the kernel meeting
+instructions it lacks: no New World Macintosh had one, and `kernel_ppc.cpp` presents a 750 instead, with a warning.
 
 ### Periodic seam
 
@@ -369,7 +378,13 @@ setting from `SPVolCtl` — see [Input](input.md).
 - [x] The processor by System: `cpuppcauto` (default) presents a 604e, a G3 or a G4, the boot menu's **PowerPC
       CPU** chooses; every System from 7.5.3 to 9.2.2 starts on Auto
       ([matrix](#the-processor-it-presents), 2026-12-20)
-- [ ] Mac OS 9 on the NanoKernel 2 route with a 750: a black screen after "Into the 68K fire"
+- [x] Mac OS 9 on the NanoKernel 2 route with a 750: 9.0.4, 9.1 and 9.2.2 to the Finder, interpreted and
+      translated; AltiVec illegal there without AltiVec (`0076`), and the 7400 no longer forced
+      ([matrix](#the-processor-it-presents), 2026-12-21). OkapiaBench on 9.2.2, interpreted, one run each on the
+      desktop: 604e, 750 and 7400 within 1 % of each other on every family (processor 43.9, 43.7,
+      44.0 s), as expected of one interpreter; Gestalt `cput` 109, 108, 10c and `ppcf` 3, 3, 3b. The 7400's
+      checksums differ from the two others' on `cqd_convert` and `qd_text@32`, where Mac OS takes its AltiVec
+      paths ([to confirm](../project/known-issues.md))
 - [x] Boot-finished signal: `Macintosh idle` from the ROM's `SynchIdleTime` patch, `IdlePatchReport()` saying
       whether it went in (2026-11-28)
 - [x] A boot from a New World ROM file, nothing supplied: Mac OS 8.6 from its own `Mac OS ROM` 1.4, the 8.5 CD from
@@ -392,6 +407,13 @@ setting from `SPVolCtl` — see [Input](input.md).
 
 ## Pitfalls
 
+- **A processor the Macintosh is told about must behave as that processor where the system probes it.** NanoKernel 2
+  learns AltiVec by executing it and Mac OS by asking Gestalt; when the two disagree, the kernel keeps vector state
+  for a task the 68k emulator has no page for, and Mac OS 9 loops in its boot on a black screen. Found with
+  watchpoints on the guest's loads (the kernel's `ProcessorInfo` copy at KDP+0xf20, Gestalt's `ppcf`, the
+  emulator's context at EDP+0x4d8) and lies to one reader at a time: the reader whose lie fixes the boot is the
+  culprit. Still unlike a real one: SPR 0 (the 601's MQ) answers on every processor, so the kernel's flags say MQ on
+  a G3 and a G4 too; harmless so far.
 - **`vm_do_get_real_address` stays one window, inline.** A bank, device or route added to the routing goes into
   `vm_do_get_real_address_routed` (`vm.hpp`, `0075`), never into the inline function, and `VmDirectWindow()`
   (`main_okapia.cpp`) must leave it outside the window: an address the window covers never reaches the routing, so a
